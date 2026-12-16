@@ -10,20 +10,6 @@ const MAX_SESSION_SIDE_FILES: usize = 2_000;
 
 pub(super) struct ClaudeSessions;
 
-/// 账号切换工具 reclaude 的账号目录：`~/.rec/claude/accounts/<账号>/config`。
-/// 它只给 CLI 进程设 `CLAUDE_CONFIG_DIR`，应用进程看不到，只能按目录找。
-fn reclaude_config_dirs(home: &Path) -> Vec<PathBuf> {
-    let Ok(accounts) = fs::read_dir(home.join(".rec").join("claude").join("accounts")) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = accounts
-        .flatten()
-        .map(|account| account.path().join("config"))
-        .collect();
-    dirs.sort();
-    dirs
-}
-
 impl CliSessionStore for ClaudeSessions {
     fn id(&self) -> &'static str {
         "claude"
@@ -37,9 +23,9 @@ impl CliSessionStore for ClaudeSessions {
         vec![dir.join("projects")]
     }
 
-    /// - 查找 / 索引：供应商配置目录、`CLAUDE_CONFIG_DIR`、`~/.claude`、reclaude 各账号、登录账号。
+    /// - 查找 / 索引：供应商配置目录、`CLAUDE_CONFIG_DIR`、`~/.claude`、额外账号目录、登录账号。
     /// - 列表 / 迁移：`CLAUDE_CONFIG_DIR`（没设则 `~/.claude`）、登录账号。迁移会移动文件，
-    ///   不去碰 reclaude 自己管理的目录。
+    ///   不去碰别的工具管理的额外账号目录。
     /// - 用量：`~/.claude`、登录账号。扩大范围会改变历史总数，保持原口径。
     fn roots(&self, ctx: &RootContext, purpose: RootPurpose) -> Vec<SessionScanRoot> {
         let env_dir = ctx.env_dir("CLAUDE_CONFIG_DIR");
@@ -53,7 +39,7 @@ impl CliSessionStore for ClaudeSessions {
                 .into_iter()
                 .chain(env_dir)
                 .chain(default_dir)
-                .chain(ctx.home().map(reclaude_config_dirs).unwrap_or_default())
+                .chain(ctx.extra_account_dirs(self.id()))
                 .collect(),
         };
         let mut roots = plain(dirs.iter().flat_map(|dir| self.dir_roots(dir)));

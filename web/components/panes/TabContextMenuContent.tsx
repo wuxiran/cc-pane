@@ -290,7 +290,7 @@ export default function TabContextMenuContent({
                 <CopyPlus /> {t("cloneTerminal")}
               </ContextMenuItem>
             )}
-            {/* rec 切换 Claude 账号后，原位重开本标签内的本机 Claude 会话并续接原对话。 */}
+            {/* 切换 Claude 账号后，原位重开本标签内的本机 Claude 会话并续接原对话。 */}
             {forkSource?.cliTool === "claude" && !forkSource.ssh && !forkSource.wsl && tab.sessionId && (
               <ContextMenuItem onClick={() => { void import("@/hooks/relaunchClaudeTerminals").then((m) => m.confirmAndRelaunchClaudeTerminals({ tabId: tab.id })).catch((error) => handleError(error, "relaunch claude tab")); }}>
                 <RotateCw /> {t("relaunchClaudeTab")}

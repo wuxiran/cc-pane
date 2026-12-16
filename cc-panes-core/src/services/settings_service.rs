@@ -172,6 +172,13 @@ impl SettingsService {
         next.main_window = current.main_window.clone();
         next.wallpaper.keep_legacy_from(&current.wallpaper);
         next.merge_missing_defaults();
+        // Only check an actual change: a hand-edited bad entry must not block other settings.
+        if next.account_dirs != current.account_dirs {
+            if let Some(home) = dirs::home_dir() {
+                crate::services::account_dirs::validate(&next.account_dirs, &home)
+                    .map_err(anyhow::Error::msg)?;
+            }
+        }
         // Hold the same cross-process lock across the OS change, atomic
         // config replacement and possible rollback. Never register on reload.
         if let Some((_, new)) = registration {
@@ -418,6 +425,54 @@ mod tests {
         assert!(!web.remote_approval_enabled());
         assert!(web.update_web_settings(AppSettings::default()).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid = [");
+    }
+
+    /// 旧配置没有这一节也能加载；保存时整理空白与空项，再读回来不变。
+    #[test]
+    fn account_dirs_default_to_empty_and_round_trip() {
+        use crate::services::account_dirs::claude_settings;
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_config_path(&dir);
+        std::fs::write(&path, "settingsVersion = 1\n").unwrap();
+        let service = SettingsService::new_with_config_path(path.clone());
+        let mut next = service.get_settings();
+        assert!(next.account_dirs.clis.is_empty());
+
+        next.account_dirs = claude_settings(
+            &[" ~/accounts/*/config ", "", "~/accounts/*/config"],
+            Some(" ~/accounts/current "),
+        );
+        next.account_dirs
+            .clis
+            .insert("codex".into(), Default::default());
+        service.update_settings(next).unwrap();
+        let expected = claude_settings(&["~/accounts/*/config"], Some("~/accounts/current"));
+        assert_eq!(service.get_settings().account_dirs, expected);
+        let reloaded = SettingsService::new_with_config_path(path);
+        assert_eq!(reloaded.get_settings().account_dirs, expected);
+    }
+
+    /// 新写入的不合法目录会被拒绝；手改文件留下的坏条目不妨碍保存别的设置。
+    #[test]
+    fn invalid_account_dirs_are_rejected_only_when_they_change() {
+        use crate::services::account_dirs::claude_settings;
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_config_path(&dir);
+        std::fs::write(&path, "[accountDirs.clis.claude]\ndirs = [\"~/**\"]\n").unwrap();
+        let service = SettingsService::new_with_config_path(path);
+        let mut next = service.get_settings();
+        assert_eq!(next.account_dirs, claude_settings(&["~/**"], None));
+        next.proxy.enabled = true;
+        service.update_settings(next.clone()).unwrap();
+
+        next.account_dirs = claude_settings(&["relative/dir"], None);
+        assert!(service.update_settings(next.clone()).is_err());
+        assert_eq!(
+            service.get_settings().account_dirs,
+            claude_settings(&["~/**"], None)
+        );
+        next.account_dirs = claude_settings(&["~/accounts/*/config"], None);
+        service.update_settings(next).unwrap();
     }
 
     #[test]

@@ -14,8 +14,8 @@ pub enum TrustRequest<'a> {
         launch_dirs: &'a [PathBuf],
         /// 用户登记过的项目与工作空间目录；只有落在其中的启动目录才可信任。
         registered_dirs: &'a [PathBuf],
-        /// 本次供应商下该 CLI 各登录账号的配置目录。
-        login_dirs: &'a [PathBuf],
+        /// 默认位置之外该 CLI 的其他配置目录（登录账号、用户配置的额外账号目录）。
+        config_dirs: &'a [PathBuf],
     },
     /// 在 WSL 发行版内启动。
     Wsl {
@@ -169,7 +169,7 @@ mod tests {
                 home: home.path(),
                 launch_dirs: &dirs,
                 registered_dirs: &dirs,
-                login_dirs: &[],
+                config_dirs: &[],
             });
         }
         assert_eq!(

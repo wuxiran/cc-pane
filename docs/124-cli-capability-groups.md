@@ -89,13 +89,21 @@ pub struct LaunchArgs {
 
 | 用途 | Claude | Codex |
 | --- | --- | --- |
-| 查找（按 id） | 供应商目录、`CLAUDE_CONFIG_DIR`、`~/.claude`、reclaude 各账号、登录账号 | `CODEX_HOME` 或 `~/.codex`、登录账号、旧隔离目录 |
+| 查找（按 id） | 供应商目录、`CLAUDE_CONFIG_DIR`、`~/.claude`、额外账号目录、登录账号 | `CODEX_HOME` 或 `~/.codex`、登录账号、旧隔离目录 |
 | 索引 | 同上（无供应商目录） | `CODEX_HOME` 或 `~/.codex`、登录账号 |
 | 列表 / 迁移 | `CLAUDE_CONFIG_DIR` 或 `~/.claude`、登录账号 | 同索引 |
 | 用量 | `~/.claude`、登录账号 | `~/.codex`、`CODEX_HOME`、登录账号、旧隔离目录 |
 
 索引另加 hook 学到的目录和运行中 WSL 的默认目录。用量的 `CODEX_HOME` 是在 `~/.codex` 之外加扫，
-两边相对路径相同的文件只算一次。Claude 用量不看 `CLAUDE_CONFIG_DIR` 与 reclaude 目录，扩大它需要单独决定。
+两边相对路径相同的文件只算一次。Claude 用量不看 `CLAUDE_CONFIG_DIR` 与额外账号目录，扩大它需要单独决定。
+
+**额外账号目录**由用户在「设置 → CLI」里配（`accountDirs.clis.<CLI id>`，默认空，目前只有 Claude 使用），
+规则在 `services/account_dirs.rs`，store 与适配器只接收解析好的目录：
+
+- `dirs`：配置目录，绝对路径或以 `~/` 开头，最多一个只匹配单层名字的 `*`（例 `~/accounts/*/config`）。
+  不存在的跳过；拒绝 `**`、`..`、根目录、主目录及其上级。
+- `currentAccountFile`（可选）：内容是当前账号名的文件。账号名替换 `*` 得到当前账号目录，「重启并续接」据此复制会话；
+  内容含路径分隔符或 `..` 时当作没有当前账号。
 
 ## 防回退
 

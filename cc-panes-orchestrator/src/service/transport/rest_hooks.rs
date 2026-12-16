@@ -288,7 +288,7 @@ pub async fn handle_hook_event(
     }
 
     // 转录目录自动发现：hook 带的 transcript_path 告诉我们这个 CLI 实际把会话记录写在哪
-    // （reclaude / 自定义 CLAUDE_CONFIG_DIR / CODEX_HOME），会话索引据此补扫，侧栏才拿得到标题。
+    // （自定义 CLAUDE_CONFIG_DIR / CODEX_HOME），会话索引据此补扫，侧栏才拿得到标题。
     let turn = crate::session_prompt::read_hook_turn(
         state.local_terminal_service.cli_registry(),
         &state.launch_history_service,

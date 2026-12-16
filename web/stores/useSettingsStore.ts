@@ -193,6 +193,7 @@ function withCCChanSettings(settings: AppSettings): AppSettingsWithCCChan {
         ...maybeSettings.cliLaunchers?.overrides,
       },
     },
+    accountDirs: { clis: { ...maybeSettings.accountDirs?.clis } },
     layoutSwitcher: {
       ...DEFAULT_LAYOUT_SWITCHER_SETTINGS,
       ...settings.layoutSwitcher,
@@ -415,6 +416,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       removeFillerWords: true,
     },
     cliLaunchers: DEFAULT_CLI_LAUNCHER_SETTINGS,
+    accountDirs: { clis: {} },
     layoutSwitcher: DEFAULT_LAYOUT_SWITCHER_SETTINGS,
     mainWindow: { width: null, height: null, x: null, y: null, maximized: null },
     webAccess: DEFAULT_WEB_ACCESS_SETTINGS,

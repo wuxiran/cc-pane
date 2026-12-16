@@ -1145,6 +1145,23 @@
   "cliInstalled": "已安装",
   "cliNotInstalled": "未安装",
   "cliToolSelect": "选择 CLI",
+  "accountDirs": {
+    "title": "Claude Code 额外账号目录",
+    "description": "如果你用多个配置目录切换账号，在这里列出它们。列出后，查找会话、会话索引、自动信任已登记目录和每日用量都会包含这些目录。历史用量会一并补算，总数可能变多。",
+    "dirs": "添加目录",
+    "dirsDesc": "填 CLI 的配置目录，不是会话文件夹。必须是绝对路径或以 ~/ 开头；可以用一个 * 匹配一层目录名。不存在的目录会自动跳过。",
+    "add": "添加",
+    "remove": "移除 {{dir}}",
+    "pointer": "当前账号文件（可选）",
+    "pointerDesc": "内容为当前账号名的文件。账号名会替换上面目录里的 *，得到当前账号的目录；切换账号后「重启并续接」会把会话复制到那里。留空则不复制。",
+    "errors": {
+      "notAbsolute": "请填绝对路径，或以 ~/ 开头的路径",
+      "parentDir": "路径里不能有 ..",
+      "wildcard": "只能用一个 *，且只匹配一层目录，不支持 **",
+      "tooBroad": "不能填根目录或主目录本身",
+      "pointerWildcard": "当前账号文件的路径里不能有 *"
+    }
+  },
   "cliLaunchersTitle": "CLI 启动命令",
   "cliLaunchersDesc": "为每个 CLI 工具指定本机启动命令。留空时使用默认命令和 PATH 检测结果；此设置只影响新启动的本机会话。",
   "cliLauncherCommand": "启动命令",

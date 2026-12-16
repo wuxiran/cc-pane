@@ -549,8 +549,9 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         settings_service.clone(),
     ));
     session_index_service.set_provider_service(provider_service.clone());
-    // 会话列表（Claude / Codex 历史）也扫各登录账号目录。
+    // 会话列表（Claude / Codex 历史）也扫各登录账号目录；按会话 id 查找时还看设置里的额外账号目录。
     cc_panes_core::services::login_account::register_account_root_source(&provider_service);
+    cc_panes_core::services::account_dirs::register_settings_source(&settings_service);
     session_index_service.set_background_write_gate(db_access.background_gate());
     session_index_service.start_background_tasks();
     if db_access.is_restricted() {

@@ -11,6 +11,7 @@ const AgentChatSection = lazyWithRetry(() => import("./AgentChatSection"), "Agen
 const SetupGuideChecklist = lazyWithRetry(() => import("@/components/onboarding/SetupGuideChecklist"), "SetupGuideChecklist");
 const BrowserImportSection = lazyWithRetry(() => import("./BrowserImportSection"), "BrowserImportSection");
 const CCChanSettings = lazyWithRetry(() => import("./CCChanSettings"), "CCChanSettings");
+const AccountDirsSection = lazyWithRetry(() => import("./AccountDirsSection"), "AccountDirsSection");
 const CliLaunchersSection = lazyWithRetry(() => import("./CliLaunchersSection"), "CliLaunchersSection");
 const ExperimentalSection = lazyWithRetry(() => import("./ExperimentalSection"), "ExperimentalSection");
 const PrivacySection = lazyWithRetry(() => import("./PrivacySection"), "PrivacySection");
@@ -84,7 +85,12 @@ function Pane({ paneId, draft, updateDraft }: SettingsPaneContentProps) {
     case "browser":
       return <BrowserImportSection />;
     case "cli-launchers":
-      return <CliLaunchersSection value={draft.cliLaunchers} onChange={(cliLaunchers) => updateDraft({ ...draft, cliLaunchers })} />;
+      return (
+        <>
+          <CliLaunchersSection value={draft.cliLaunchers} onChange={(cliLaunchers) => updateDraft({ ...draft, cliLaunchers })} />
+          <AccountDirsSection value={draft.accountDirs} onChange={(accountDirs) => updateDraft({ ...draft, accountDirs })} />
+        </>
+      );
     case "agent-chat":
       return (
         <AgentChatSection

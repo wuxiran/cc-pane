@@ -1,17 +1,19 @@
-//! 切换 rec（reclaude）账号后，把 Claude 会话的 transcript 复制到当前账号目录，
+//! 切换 Claude 账号后，把会话的 transcript 复制到当前账号目录，
 //! 让重启后的 `claude --resume <uuid>` 在新账号下也能续接原对话。
 //!
-//! rec 的布局：`~/.rec/claude/current` 存当前账号 id，每个账号的 Claude 配置目录是
-//! `~/.rec/claude/accounts/<id>/config`，transcript 在 `<config>/projects/<项目目录>/<uuid>.jsonl`，
-//! 子 agent 记录在同级的 `<uuid>/` 目录。各账号的 `projects/` 互不相通。
+//! 当前账号由设置里的额外账号目录与指针文件决定（见 [`super::account_dirs`]），没配置就没有账号切换。
+//! transcript 在 `<配置目录>/projects/<项目目录>/<uuid>.jsonl`，子 agent 记录在同级的 `<uuid>/` 目录。
+//! 各账号的 `projects/` 互不相通。
 //!
 //! 只复制不移动：旧账号保留原件，复制失败也不会丢对话。
 
+use crate::models::settings::AccountDirSettings;
 use serde::Serialize;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::account_dirs;
 use super::cli_sessions::{session_roots, store, RootContext, RootPurpose};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -43,29 +45,12 @@ pub struct TranscriptMigrationResult {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrepareClaudeRelaunchResult {
-    /// rec 当前账号 id；未安装 rec 时为 None（此时不做迁移，退化为普通重启）。
+    /// 当前账号名；没配置或读不到时为 None（此时不做迁移，退化为普通重启）。
     pub account_id: Option<String>,
     pub results: Vec<TranscriptMigrationResult>,
 }
 
-/// rec 的根目录 `~/.rec/claude`。
-fn rec_claude_root(home: &Path) -> PathBuf {
-    home.join(".rec").join("claude")
-}
-
-/// 读取 rec 当前账号：返回 (账号 id, 该账号的 Claude 配置目录)。
-pub fn current_rec_account(home: &Path) -> Option<(String, PathBuf)> {
-    let root = rec_claude_root(home);
-    let id = fs::read_to_string(root.join("current")).ok()?;
-    let id = id.trim();
-    if id.is_empty() || !is_safe_component(id) {
-        return None;
-    }
-    let config_dir = root.join("accounts").join(id).join("config");
-    config_dir.is_dir().then(|| (id.to_string(), config_dir))
-}
-
-/// 只允许 uuid / 账号 id 这类单段名字，防止 `..`、分隔符造成路径穿越。
+/// 只允许 uuid 这类单段名字，防止 `..`、分隔符造成路径穿越。
 fn is_safe_component(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -151,13 +136,17 @@ fn copy_transcript(source: &Path, target_projects: &Path) -> io::Result<bool> {
 
 /// 把一批 Claude 会话的 transcript 迁到 `target_config_dir`（某个账号的 Claude 配置目录）。
 pub fn migrate_transcripts(
+    settings: &AccountDirSettings,
     home: &Path,
     resume_ids: &[String],
     target_config_dir: &Path,
 ) -> Vec<TranscriptMigrationResult> {
     let target_projects = target_config_dir.join("projects");
     let roots: Vec<PathBuf> = store("claude")
-        .map(|store| session_roots(store, &RootContext::for_home(home), RootPurpose::Lookup))
+        .map(|store| {
+            let ctx = RootContext::for_home(home).with_extra_account_dirs(settings.clone());
+            session_roots(store, &ctx, RootPurpose::Lookup)
+        })
         .unwrap_or_default()
         .into_iter()
         .map(|root| root.dir)
@@ -203,22 +192,29 @@ pub fn migrate_transcripts(
         .collect()
 }
 
-/// 重启 Claude 会话前调用：读取 rec 当前账号，把这些会话的 transcript 复制过去。
-pub fn prepare_claude_relaunch(resume_ids: &[String]) -> PrepareClaudeRelaunchResult {
+/// 重启 Claude 会话前调用：找出当前账号，把这些会话的 transcript 复制过去。
+pub fn prepare_claude_relaunch(
+    settings: &AccountDirSettings,
+    resume_ids: &[String],
+) -> PrepareClaudeRelaunchResult {
     let Some(home) = dirs::home_dir() else {
         return PrepareClaudeRelaunchResult {
             account_id: None,
             results: Vec::new(),
         };
     };
-    prepare_claude_relaunch_in(&home, resume_ids)
+    prepare_claude_relaunch_in(settings, &home, resume_ids)
 }
 
-fn prepare_claude_relaunch_in(home: &Path, resume_ids: &[String]) -> PrepareClaudeRelaunchResult {
-    match current_rec_account(home) {
+fn prepare_claude_relaunch_in(
+    settings: &AccountDirSettings,
+    home: &Path,
+    resume_ids: &[String],
+) -> PrepareClaudeRelaunchResult {
+    match account_dirs::current_account(settings, "claude", home) {
         Some((account_id, config_dir)) => PrepareClaudeRelaunchResult {
             account_id: Some(account_id),
-            results: migrate_transcripts(home, resume_ids, &config_dir),
+            results: migrate_transcripts(settings, home, resume_ids, &config_dir),
         },
         None => PrepareClaudeRelaunchResult {
             account_id: None,
@@ -235,9 +231,14 @@ mod tests {
     const PROJ: &str = "-Users-me-proj";
 
     fn account_projects(home: &Path, id: &str) -> PathBuf {
-        home.join(".rec/claude/accounts")
-            .join(id)
-            .join("config/projects")
+        home.join("accounts").join(id).join("config/projects")
+    }
+
+    fn prepare(home: &Path, ids: &[&str]) -> PrepareClaudeRelaunchResult {
+        let settings =
+            account_dirs::claude_settings(&["~/accounts/*/config"], Some("~/accounts/current"));
+        let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        prepare_claude_relaunch_in(&settings, home, &ids)
     }
 
     fn write(path: &Path, content: &str) {
@@ -249,7 +250,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         fs::create_dir_all(account_projects(home.path(), "old")).unwrap();
         fs::create_dir_all(account_projects(home.path(), "new")).unwrap();
-        write(&home.path().join(".rec/claude/current"), "new\n");
+        write(&home.path().join("accounts/current"), "new\n");
         home
     }
 
@@ -260,7 +261,7 @@ mod tests {
         write(&old.join("abc-1.jsonl"), "old-chat");
         write(&old.join("abc-1/subagents/a.jsonl"), "sub");
 
-        let out = prepare_claude_relaunch_in(home.path(), &["abc-1".to_string()]);
+        let out = prepare(home.path(), &["abc-1"]);
         assert_eq!(out.account_id.as_deref(), Some("new"));
         assert_eq!(out.results[0].status, TranscriptMigrationStatus::Copied);
 
@@ -286,7 +287,7 @@ mod tests {
                 .join("abc-2.jsonl"),
             "x",
         );
-        let out = prepare_claude_relaunch_in(home.path(), &["abc-2".to_string()]);
+        let out = prepare(home.path(), &["abc-2"]);
         assert_eq!(
             out.results[0].status,
             TranscriptMigrationStatus::AlreadyPresent
@@ -312,7 +313,7 @@ mod tests {
             .set_modified(past)
             .unwrap();
 
-        let out = prepare_claude_relaunch_in(home.path(), &["abc-3".to_string()]);
+        let out = prepare(home.path(), &["abc-3"]);
         assert_eq!(
             out.results[0].status,
             TranscriptMigrationStatus::AlreadyPresent
@@ -323,17 +324,24 @@ mod tests {
     #[test]
     fn not_found_and_invalid_ids() {
         let home = setup();
-        let out =
-            prepare_claude_relaunch_in(home.path(), &["missing".to_string(), "../etc".to_string()]);
+        let out = prepare(home.path(), &["missing", "../etc"]);
         assert_eq!(out.results[0].status, TranscriptMigrationStatus::NotFound);
         assert_eq!(out.results[1].status, TranscriptMigrationStatus::InvalidId);
     }
 
     #[test]
-    fn no_rec_installed_skips_migration() {
-        let home = tempfile::tempdir().unwrap();
-        let out = prepare_claude_relaunch_in(home.path(), &["abc".to_string()]);
-        assert!(out.account_id.is_none());
-        assert!(out.results.is_empty());
+    fn without_a_configured_current_account_nothing_is_copied() {
+        let home = setup();
+        let old = account_projects(home.path(), "old").join(PROJ);
+        write(&old.join("abc.jsonl"), "x");
+        for settings in [
+            AccountDirSettings::default(),
+            account_dirs::claude_settings(&["~/accounts/*/config"], None),
+        ] {
+            let out = prepare_claude_relaunch_in(&settings, home.path(), &["abc".to_string()]);
+            assert!(out.account_id.is_none());
+            assert!(out.results.is_empty());
+        }
+        assert!(!account_projects(home.path(), "new").join(PROJ).exists());
     }
 }

@@ -973,6 +973,13 @@ impl UsageStatsService {
         true
     }
 
+    fn extra_account_dirs(&self) -> crate::models::settings::AccountDirSettings {
+        self.settings
+            .as_ref()
+            .map(|settings| settings.get_settings().account_dirs)
+            .unwrap_or_default()
+    }
+
     fn scan_all_usage_files(&self) -> Result<()> {
         let wsl_distros = self
             .wsl_distros
@@ -1553,7 +1560,7 @@ fn context_session_roots(
             .unwrap_or_default();
     }
     // 会话可能跑在某个登录账号或供应商的目录里。按 session id 精确匹配，多找几个目录不会认错会话。
-    let mut ctx = RootContext::from_process();
+    let mut ctx = RootContext::from_process().with_extra_account_dirs(service.extra_account_dirs());
     if let Some(providers) = service.provider_service.as_ref() {
         let provider_dir = record
             .provider_id

@@ -56,6 +56,7 @@ describe("useSettingsStore", () => {
       const state = useSettingsStore.getState();
       expect(state.settings).toEqual({ ...mockSettings, ccchan: DEFAULT_CCCHAN_SETTINGS });
       expect(state.settings?.cliLaunchers).toEqual({ overrides: {} });
+      expect(state.settings?.accountDirs).toEqual({ clis: {} });
       expect(state.loading).toBe(false);
     });
 

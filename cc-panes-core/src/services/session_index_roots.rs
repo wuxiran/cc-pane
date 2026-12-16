@@ -316,16 +316,16 @@ mod tests {
     fn learned_roots_are_merged_once_per_real_directory() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let reclaude = home.join(".rec/claude/accounts/a/config/projects");
+        let configured = home.join("accounts/a/config/projects");
         let custom = home.join("custom/projects");
-        for dir in [&reclaude, &custom] {
+        for dir in [&configured, &custom] {
             std::fs::create_dir_all(dir).unwrap();
         }
         let learned = |cli: &str, path: &std::path::Path| {
             (cli.to_string(), path.to_string_lossy().into_owned())
         };
         let mut reported = vec![
-            learned("claude", &reclaude),
+            learned("claude", &configured),
             learned("claude", &custom),
             learned("gemini", home),
             learned("claude", &home.join("gone/projects")),
@@ -338,7 +338,10 @@ mod tests {
         }
         reported.push(learned("claude", &custom));
 
-        let roots = collect_scan_roots(&RootContext::for_home(home), reported, &[], false);
+        let settings =
+            crate::services::account_dirs::claude_settings(&["~/accounts/*/config"], None);
+        let ctx = RootContext::for_home(home).with_extra_account_dirs(settings);
+        let roots = collect_scan_roots(&ctx, reported, &[], false);
         let claude: Vec<_> = roots
             .iter()
             .filter(|root| root.cli_tool == "claude")
@@ -346,7 +349,7 @@ mod tests {
             .collect();
         assert_eq!(
             claude,
-            vec![home.join(".claude/projects"), reclaude, custom]
+            vec![home.join(".claude/projects"), configured, custom]
         );
         assert!(roots.iter().all(|root| root.cli_tool != "gemini"));
     }

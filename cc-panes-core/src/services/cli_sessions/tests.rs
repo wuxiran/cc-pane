@@ -2,6 +2,7 @@
 use super::codex::parse_thread_names;
 use super::*;
 use crate::models::provider::{AccountKind, Provider, ProviderAccount};
+use crate::services::account_dirs::claude_settings;
 use std::fs;
 
 fn roots(cli: &str, ctx: &RootContext, purpose: RootPurpose) -> Vec<PathBuf> {
@@ -36,20 +37,21 @@ fn claude_roots_by_purpose() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let default = home.join(".claude/projects");
-    let rec_b = mkdir(home.join(".rec/claude/accounts/222/config/projects"));
-    let rec_a = mkdir(home.join(".rec/claude/accounts/111/config/projects"));
+    let extra_b = mkdir(home.join("accounts/222/config/projects"));
+    let extra_a = mkdir(home.join("accounts/111/config/projects"));
     let account = mkdir(home.join("login/projects"));
     let ctx = RootContext::for_home(home)
         .with_env("CLAUDE_CONFIG_DIR", "/env-config")
         .with_provider_config_dir(Some("/provider-config".into()))
+        .with_extra_account_dirs(claude_settings(&["~/accounts/*/config"], None))
         .with_providers(&[login_provider("claude", &home.join("login"))]);
     let env = PathBuf::from("/env-config/projects");
     let everywhere = vec![
         PathBuf::from("/provider-config/projects"),
         env.clone(),
         default.clone(),
-        rec_a,
-        rec_b,
+        extra_a,
+        extra_b,
         account.clone(),
     ];
 
@@ -59,7 +61,7 @@ fn claude_roots_by_purpose() {
         roots("claude", &ctx, RootPurpose::List),
         vec![env, account.clone()]
     );
-    // 用量口径不随环境变量和 reclaude 变，否则历史总数会跳。
+    // 用量口径不随环境变量和额外账号目录变，否则历史总数会跳。
     assert_eq!(
         roots("claude", &ctx, RootPurpose::Usage),
         vec![default, account]
@@ -227,12 +229,13 @@ fn usage_labels_and_capabilities_stay_as_persisted() {
 fn claude_last_prompt_is_found_in_any_known_root() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    let project = mkdir(home.join(".rec/claude/accounts/1/config/projects/-work-app"));
+    let project = mkdir(home.join("accounts/1/config/projects/-work-app"));
     let line = serde_json::json!({"type": "user", "message": {"content": "hello there"}});
     fs::write(project.join("sid.jsonl"), format!("{line}\n")).unwrap();
     let roots = session_roots(
         store("claude").unwrap(),
-        &RootContext::for_home(home),
+        &RootContext::for_home(home)
+            .with_extra_account_dirs(claude_settings(&["~/accounts/*/config"], None)),
         RootPurpose::Lookup,
     );
     let prompt = |project_path: &str| {

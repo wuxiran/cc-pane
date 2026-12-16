@@ -194,7 +194,7 @@ impl SessionIndexService {
     }
 
     /// hook 上报的 `transcript_path`：所在根目录若是第一次见，记下并在后台补扫一轮。
-    /// 这样 reclaude / 自定义 `CLAUDE_CONFIG_DIR` / 自定义 `CODEX_HOME` 都不用写死路径。
+    /// 这样自定义 `CLAUDE_CONFIG_DIR` / 自定义 `CODEX_HOME` 都不用写死路径。
     pub fn learn_transcript_path(self: &Arc<Self>, transcript_path: &str) {
         let Some((cli_tool, root)) = root_of_transcript(Path::new(transcript_path.trim())) else {
             return;
@@ -336,8 +336,15 @@ impl SessionIndexService {
             .lock()
             .map_err(|_| "Session index WSL cache lock poisoned".to_string())?
             .clone();
+        let extra_account_dirs = self
+            .settings
+            .as_ref()
+            .map(|settings| settings.get_settings().account_dirs)
+            .unwrap_or_default();
         let roots = collect_scan_roots(
-            &RootContext::from_process().with_providers(&self.provider_list()),
+            &RootContext::from_process()
+                .with_providers(&self.provider_list())
+                .with_extra_account_dirs(extra_account_dirs),
             self.repo.learned_roots().unwrap_or_default(),
             &cached_distros,
             self.wsl_scan_allowed(),
@@ -639,7 +646,7 @@ pub(super) fn index_reader(cli_tool: &str) -> Result<&'static dyn IndexReader, S
         .ok_or_else(|| format!("Unsupported session CLI: {cli_tool}"))
 }
 
-/// 从一条转录文件路径反推它属于哪个 CLI、根目录在哪。不猜具体工具（reclaude、自定义
+/// 从一条转录文件路径反推它属于哪个 CLI、根目录在哪。不猜具体来源（自定义
 /// `CLAUDE_CONFIG_DIR`、账号切换器……），hook 报了就记下来，之后的扫描一并覆盖。
 pub(super) fn root_of_transcript(path: &Path) -> Option<(&'static str, PathBuf)> {
     if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
@@ -944,8 +951,8 @@ mod tests {
     fn transcript_paths_reveal_their_cli_and_root() {
         let root_of = |path: &str| root_of_transcript(Path::new(path));
         assert_eq!(
-            root_of("/u/.rec/claude/accounts/1/config/projects/-Users-x-repo/abc.jsonl"),
-            Some(("claude", "/u/.rec/claude/accounts/1/config/projects".into()))
+            root_of("/u/accounts/1/config/projects/-Users-x-repo/abc.jsonl"),
+            Some(("claude", "/u/accounts/1/config/projects".into()))
         );
         assert_eq!(
             root_of("/u/.codex/sessions/2026/11/20/rollout-2026-11-20T01-02-03-abc.jsonl"),
@@ -964,7 +971,7 @@ mod tests {
         let fixture = include_str!("../../tests/fixtures/session_index/claude.jsonl");
         let file = |account: &str, age_secs: u64| {
             let path = home.join(format!(
-                ".rec/claude/accounts/{account}/config/projects/-workspace-app/same.jsonl"
+                "accounts/{account}/config/projects/-workspace-app/same.jsonl"
             ));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, fixture).unwrap();
@@ -980,7 +987,10 @@ mod tests {
         };
         let newest = file("a", 10);
         let stale = file("b", 1_000);
-        let roots = || collect_scan_roots(&RootContext::for_home(&home), Vec::new(), &[], false);
+        let settings =
+            crate::services::account_dirs::claude_settings(&["~/accounts/*/config"], None);
+        let ctx = RootContext::for_home(&home).with_extra_account_dirs(settings);
+        let roots = || collect_scan_roots(&ctx, Vec::new(), &[], false);
         let reversed = || roots().into_iter().rev().collect::<Vec<_>>();
         for order in [roots(), reversed()] {
             let db = Arc::new(Database::new_in_memory().expect("db"));

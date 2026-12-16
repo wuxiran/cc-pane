@@ -1,8 +1,8 @@
 //! 替用户记下「这个目录我信任」，让 Claude Code 不再逐目录、逐账号弹信任确认。
 //!
 //! 信任记录存在每份配置自己的 `.claude.json` 的 `projects[路径].hasTrustDialogAccepted`，
-//! 换一个 `CLAUDE_CONFIG_DIR`（如 reclaude 的账号目录）就要全部重新确认。CC-Panes 启动 CLI
-//! 时拿不到最终生效的配置目录（它可能只存在于 CLI 进程内），所以写入所有已存在的配置。
+//! 换一个 `CLAUDE_CONFIG_DIR`（如另一个账号的目录）就要全部重新确认。CC-Panes 启动 CLI
+//! 时拿不到最终生效的配置目录（它可能只存在于 CLI 进程内），所以写入调用方给出的所有已存在的配置。
 //!
 //! 约束：
 //! - 只写已存在的文件：不替 CLI 创建首次运行才有的配置。
@@ -100,7 +100,7 @@ pub fn is_registered(path: &Path, registered: &[PathBuf]) -> bool {
         .any(|candidate| registered.iter().any(|entry| candidate.starts_with(entry)))
 }
 
-/// 所有已存在的 Claude 配置文件：默认位置、显式配置目录、reclaude 各账号目录。
+/// 所有已存在的 Claude 配置文件：默认位置与调用方给出的配置目录。
 pub fn existing_config_files(home: &Path, extra_config_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = vec![home.join(CONFIG_FILE_NAME)];
     files.extend(
@@ -108,14 +108,6 @@ pub fn existing_config_files(home: &Path, extra_config_dirs: &[PathBuf]) -> Vec<
             .iter()
             .map(|dir| dir.join(CONFIG_FILE_NAME)),
     );
-    if let Ok(accounts) = fs::read_dir(home.join(".rec/claude/accounts")) {
-        let mut account_files: Vec<PathBuf> = accounts
-            .flatten()
-            .map(|account| account.path().join("config").join(CONFIG_FILE_NAME))
-            .collect();
-        account_files.sort();
-        files.extend(account_files);
-    }
     let mut unique: Vec<PathBuf> = Vec::with_capacity(files.len());
     for file in files {
         if file.is_file() && !unique.contains(&file) {
@@ -389,11 +381,11 @@ mod tests {
     }
 
     #[test]
-    fn config_files_cover_home_extra_dirs_and_rec_accounts_but_only_existing() {
+    fn config_files_cover_home_and_given_dirs_but_only_existing() {
         let dir = temp_dir();
         let home = dir.path();
-        let account = home.join(".rec/claude/accounts/1/config");
-        let empty_account = home.join(".rec/claude/accounts/2/config");
+        let account = home.join("accounts/1/config");
+        let empty_account = home.join("accounts/2/config");
         let profile = home.join("profile");
         fs::create_dir_all(&account).unwrap();
         fs::create_dir_all(&empty_account).unwrap();
@@ -407,7 +399,16 @@ mod tests {
         }
 
         assert_eq!(
-            existing_config_files(home, &[profile.clone(), home.join("missing")]),
+            existing_config_files(
+                home,
+                &[
+                    profile.clone(),
+                    home.join("missing"),
+                    account.clone(),
+                    empty_account,
+                    profile.clone(),
+                ]
+            ),
             vec![
                 home.join(CONFIG_FILE_NAME),
                 profile.join(CONFIG_FILE_NAME),

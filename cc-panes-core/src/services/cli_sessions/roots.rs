@@ -11,6 +11,8 @@
 
 use super::CliSessionStore;
 use crate::models::provider::Provider;
+use crate::models::settings::AccountDirSettings;
+use crate::services::account_dirs;
 use crate::services::login_account::{
     login_account_dirs, registered_account_dirs, LoginAccountDir, SessionScanRoot,
 };
@@ -43,6 +45,7 @@ pub(crate) struct RootContext {
     env: HashMap<&'static str, OsString>,
     provider_config_dir: Option<PathBuf>,
     accounts: Vec<LoginAccountDir>,
+    extra_account_dirs: AccountDirSettings,
 }
 
 impl RootContext {
@@ -72,10 +75,11 @@ impl RootContext {
             })
     }
 
-    /// 同上，加上应用启动时注册的登录账号来源（给没有 `ProviderService` 的调用方）。
+    /// 同上，加上应用启动时注册的登录账号与额外账号目录（给拿不到这两个服务的调用方）。
     pub fn from_process_with_accounts() -> Self {
         Self {
             accounts: registered_account_dirs(),
+            extra_account_dirs: account_dirs::registered_settings(),
             ..Self::from_process()
         }
     }
@@ -94,6 +98,19 @@ impl RootContext {
     pub fn with_providers(mut self, providers: &[Provider]) -> Self {
         self.accounts = login_account_dirs(providers);
         self
+    }
+
+    /// 用户在设置里配的额外账号目录。只属于本机主目录，WSL 主目录不要带。
+    pub fn with_extra_account_dirs(mut self, settings: AccountDirSettings) -> Self {
+        self.extra_account_dirs = settings;
+        self
+    }
+
+    /// 某个 CLI 现在存在的额外账号目录（配置目录，不是会话根）。
+    pub fn extra_account_dirs(&self, cli_tool: &str) -> Vec<PathBuf> {
+        self.home()
+            .map(|home| account_dirs::existing_dirs(&self.extra_account_dirs, cli_tool, home))
+            .unwrap_or_default()
     }
 
     pub fn home(&self) -> Option<&Path> {

@@ -2164,8 +2164,9 @@ pub fn run() {
         settings_service.clone(),
     ));
     session_index_service.set_provider_service(provider_service.clone());
-    // 会话列表（Claude / Codex 历史）也扫各登录账号目录。
+    // 会话列表（Claude / Codex 历史）也扫各登录账号目录；按会话 id 查找时还看设置里的额外账号目录。
     cc_panes_core::services::login_account::register_account_root_source(&provider_service);
+    cc_panes_core::services::account_dirs::register_settings_source(&settings_service);
     // Keep the desktop surface aligned with the shared adapter registry. This
     // also drives the CLI installation status rendered by the settings UI.
     let cli_registry = Arc::new(cc_cli_adapters::CliToolRegistry::with_builtin_adapters());

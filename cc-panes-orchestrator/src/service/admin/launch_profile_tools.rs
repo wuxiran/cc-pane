@@ -844,7 +844,7 @@ pub struct McpSetCliLauncherOverrideParams {
     /// CLI 工具 ID，例如 claude、codex、gemini、kimi、opencode、cursor。
     #[serde(alias = "cli_tool_id", alias = "cliTool")]
     pub cli_tool_id: String,
-    /// 要用于新本地会话的可执行程序路径或命令名，例如 reclaude 或 C:\...\reclaude.exe。
+    /// 要用于新本地会话的可执行程序路径或命令名，例如 claude-wrapper 或 C:\...\claude-wrapper.exe。
     pub command: String,
 }
 
@@ -1144,7 +1144,7 @@ mod tests {
         assert!(normalize_cli_launcher_tool_id("none", &supported)
             .unwrap_err()
             .contains("does not have a launcher"));
-        assert!(normalize_cli_launcher_tool_id("reclaude", &supported)
+        assert!(normalize_cli_launcher_tool_id("claude-wrapper", &supported)
             .unwrap_err()
             .contains("Unknown cliToolId"));
     }
@@ -1152,10 +1152,10 @@ mod tests {
     #[test]
     fn test_normalize_cli_launcher_override_command_trims_quotes_and_clears_blank() {
         assert_eq!(
-            normalize_cli_launcher_override_command(r#" "C:\Program Files\reclaude.exe" "#)
+            normalize_cli_launcher_override_command(r#" "C:\Program Files\claude-wrapper.exe" "#)
                 .unwrap()
                 .as_deref(),
-            Some(r"C:\Program Files\reclaude.exe")
+            Some(r"C:\Program Files\claude-wrapper.exe")
         );
         assert_eq!(
             normalize_cli_launcher_override_command("   ").unwrap(),

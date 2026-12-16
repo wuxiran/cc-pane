@@ -1150,12 +1150,12 @@ impl CliToolAdapter for ClaudeAdapter {
                 home,
                 launch_dirs,
                 registered_dirs,
-                login_dirs,
+                config_dirs,
             } => {
                 let config_dirs: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
                     .map(PathBuf::from)
                     .into_iter()
-                    .chain(login_dirs.iter().cloned())
+                    .chain(config_dirs.iter().cloned())
                     .collect();
                 crate::claude_trust::trust_registered(
                     home,
@@ -2051,11 +2051,11 @@ mod tests {
     #[test]
     fn build_command_uses_executable_override_without_resolving_claude() {
         let adapter = ClaudeAdapter::new();
-        let ctx = test_context(Some(r"C:\Tools\reclaude.exe"));
+        let ctx = test_context(Some(r"C:\Tools\claude-wrapper.exe"));
 
         let result = adapter.build_command(&ctx).unwrap();
 
-        assert_eq!(result.command, r"C:\Tools\reclaude.exe");
+        assert_eq!(result.command, r"C:\Tools\claude-wrapper.exe");
         assert!(result
             .args
             .windows(2)

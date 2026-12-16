@@ -3,7 +3,7 @@
 //! 这里只判断运行时与开关、收集登记信息；信任写到哪、怎么写由适配器的 `prepare_trust` 决定。
 
 use crate::models::{CliTool, CreateSessionRequest};
-use crate::services::{ProviderService, SettingsService, WorkspaceService};
+use crate::services::{account_dirs, ProviderService, SettingsService, WorkspaceService};
 use cc_cli_adapters::{CliToolRegistry, TrustRequest};
 use std::path::{Path, PathBuf};
 
@@ -83,12 +83,15 @@ fn prepare_registered_trust_at(
     .map(PathBuf::from)
     .collect();
 
+    let extra_account_dirs = settings.get_settings().account_dirs;
     for (id, adapter) in adapters {
+        let mut config_dirs = login_dirs(providers, request, id);
+        config_dirs.extend(account_dirs::existing_dirs(&extra_account_dirs, id, home));
         adapter.prepare_trust(&TrustRequest::RegisteredLocal {
             home,
             launch_dirs: &launch_dirs,
             registered_dirs: &registered_dirs,
-            login_dirs: &login_dirs(providers, request, id),
+            config_dirs: &config_dirs,
         });
     }
 }
@@ -120,8 +123,8 @@ mod tests {
     };
     use std::sync::{Arc, Mutex};
 
-    /// （CLI id，启动目录，已登记目录）
-    type SeenRequest = (String, Vec<PathBuf>, Vec<PathBuf>);
+    /// （CLI id，启动目录，已登记目录，配置目录）
+    type SeenRequest = (String, Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>);
 
     /// 只记录请求、不碰磁盘的适配器：真实适配器会写用户配置。
     struct RecordingAdapter {
@@ -151,6 +154,7 @@ mod tests {
             if let TrustRequest::RegisteredLocal {
                 launch_dirs,
                 registered_dirs,
+                config_dirs,
                 ..
             } = request
             {
@@ -158,6 +162,7 @@ mod tests {
                     self.info.id.clone(),
                     launch_dirs.to_vec(),
                     registered_dirs.to_vec(),
+                    config_dirs.to_vec(),
                 ));
             }
         }
@@ -211,6 +216,10 @@ mod tests {
 
         let mut enabled = settings.get_settings();
         enabled.terminal.auto_trust_registered_projects = true;
+        let account = dir.path().join("accounts/a/config");
+        std::fs::create_dir_all(&account).unwrap();
+        let pattern = format!("{}/accounts/*/config", dir.path().display());
+        enabled.account_dirs = account_dirs::claude_settings(&[&pattern], None);
         settings.update_settings(enabled).unwrap();
 
         assert!(
@@ -222,6 +231,7 @@ mod tests {
         assert_eq!(asked[0].0, "claude");
         assert_eq!(asked[0].1, vec![PathBuf::from(&project)]);
         assert_eq!(asked[0].2.len(), 1);
+        assert_eq!(asked[0].3, vec![account], "额外账号目录由设置解析后传入");
 
         request.wsl =
             Some(serde_json::from_value(serde_json::json!({"remotePath": "/p"})).unwrap());

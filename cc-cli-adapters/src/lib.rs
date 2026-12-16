@@ -2996,21 +2996,23 @@ mod registry_tests {
 
     #[test]
     fn context_resolve_command_prefers_trimmed_override() {
-        let ctx = test_context(Some("  C:\\Tools\\reclaude.exe  "));
+        let ctx = test_context(Some("  C:\\Tools\\claude-wrapper.exe  "));
 
         assert_eq!(
             ctx.resolve_command("definitely-not-installed").unwrap(),
-            "C:\\Tools\\reclaude.exe"
+            "C:\\Tools\\claude-wrapper.exe"
         );
     }
 
     #[test]
     fn context_resolve_command_strips_wrapping_quotes_from_override() {
-        let ctx = test_context(Some(r#"  "C:\Program Files\reclaude\reclaude.exe"  "#));
+        let ctx = test_context(Some(
+            r#"  "C:\Program Files\claude-wrapper\claude-wrapper.exe"  "#,
+        ));
 
         assert_eq!(
             ctx.resolve_command("definitely-not-installed").unwrap(),
-            r"C:\Program Files\reclaude\reclaude.exe"
+            r"C:\Program Files\claude-wrapper\claude-wrapper.exe"
         );
     }
 

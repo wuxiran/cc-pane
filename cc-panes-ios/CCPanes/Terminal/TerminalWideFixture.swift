@@ -28,7 +28,7 @@ extension MirrorFixture {
 
     private static func wideScreen(cols: Int, title: String) -> String {
         let rule = String(repeating: "─", count: cols)
-        let note = "reclaude: the legacy directory migration is incomplete (Codex still uses the legacy directory); "
+        let note = "cli-tool: the legacy directory migration is incomplete (Codex still uses the legacy directory); "
             + "files have been preserved and migration will retry on the next start"
         var lines = [
             "\u{1B}[38;5;208m╭" + String(repeating: "─", count: cols - 2) + "╮\u{1B}[0m",
