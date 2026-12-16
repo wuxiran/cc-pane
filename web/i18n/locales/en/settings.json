@@ -1145,6 +1145,23 @@
   "cliInstalled": "Installed",
   "cliNotInstalled": "Not installed",
   "cliToolSelect": "Select CLI",
+  "accountDirs": {
+    "title": "Extra account directories for Claude Code",
+    "description": "If you switch accounts by using several config directories, list them here. Session lookup, the session index, automatic trust for registered directories and daily usage then include them. Past usage is added too, so totals may go up.",
+    "dirs": "Add directory",
+    "dirsDesc": "Enter the CLI's config directory, not its session folder. Use an absolute path or one starting with ~/. One * can match a single directory level. Directories that don't exist are skipped.",
+    "add": "Add",
+    "remove": "Remove {{dir}}",
+    "pointer": "Current account file (optional)",
+    "pointerDesc": "A file whose content is the current account name. The name replaces the * above to find that account's directory, and \"Restart & resume\" copies sessions there after you switch. Leave blank to skip copying.",
+    "errors": {
+      "notAbsolute": "Enter an absolute path or one starting with ~/",
+      "parentDir": "The path cannot contain ..",
+      "wildcard": "Only one * is allowed, matching a single level; ** is not supported",
+      "tooBroad": "The root and home directories themselves are not allowed",
+      "pointerWildcard": "The current account file path cannot contain *"
+    }
+  },
   "cliLaunchersTitle": "CLI Launch Commands",
   "cliLaunchersDesc": "Set the local command used to start each CLI tool. Leave blank to use the default command and PATH detection. This only affects newly launched local sessions.",
   "cliLauncherCommand": "Launch command",

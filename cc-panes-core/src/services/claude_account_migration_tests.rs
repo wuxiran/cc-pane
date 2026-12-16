@@ -4,9 +4,14 @@ use std::time::{Duration, SystemTime};
 const PROJ: &str = "-Users-me-proj";
 
 fn account_projects(home: &Path, id: &str) -> PathBuf {
-    home.join(".rec/claude/accounts")
-        .join(id)
-        .join("config/projects")
+    home.join("accounts").join(id).join("config/projects")
+}
+
+fn prepare(home: &Path, ids: &[&str]) -> PrepareClaudeRelaunchResult {
+    let settings =
+        account_dirs::claude_settings(&["~/accounts/*/config"], Some("~/accounts/current"));
+    let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    prepare_claude_relaunch_in(&settings, home, &ids)
 }
 
 fn write(path: &Path, content: &str) {
@@ -18,7 +23,7 @@ fn setup() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir_all(account_projects(home.path(), "old")).unwrap();
     fs::create_dir_all(account_projects(home.path(), "new")).unwrap();
-    write(&home.path().join(".rec/claude/current"), "new\n");
+    write(&home.path().join("accounts/current"), "new\n");
     home
 }
 
@@ -29,7 +34,7 @@ fn copies_transcript_and_subagents_to_current_account() {
     write(&old.join("abc-1.jsonl"), "old-chat");
     write(&old.join("abc-1/subagents/a.jsonl"), "sub");
 
-    let out = prepare_claude_relaunch_in(home.path(), &["abc-1".to_string()]);
+    let out = prepare(home.path(), &["abc-1"]);
     assert_eq!(out.account_id.as_deref(), Some("new"));
     assert_eq!(out.results[0].status, TranscriptMigrationStatus::Copied);
 
@@ -55,7 +60,7 @@ fn already_present_only_in_target() {
             .join("abc-2.jsonl"),
         "x",
     );
-    let out = prepare_claude_relaunch_in(home.path(), &["abc-2".to_string()]);
+    let out = prepare(home.path(), &["abc-2"]);
     assert_eq!(
         out.results[0].status,
         TranscriptMigrationStatus::AlreadyPresent
@@ -81,7 +86,7 @@ fn does_not_overwrite_newer_target() {
         .set_modified(past)
         .unwrap();
 
-    let out = prepare_claude_relaunch_in(home.path(), &["abc-3".to_string()]);
+    let out = prepare(home.path(), &["abc-3"]);
     assert_eq!(
         out.results[0].status,
         TranscriptMigrationStatus::AlreadyPresent
@@ -92,16 +97,23 @@ fn does_not_overwrite_newer_target() {
 #[test]
 fn not_found_and_invalid_ids() {
     let home = setup();
-    let out =
-        prepare_claude_relaunch_in(home.path(), &["missing".to_string(), "../etc".to_string()]);
+    let out = prepare(home.path(), &["missing", "../etc"]);
     assert_eq!(out.results[0].status, TranscriptMigrationStatus::NotFound);
     assert_eq!(out.results[1].status, TranscriptMigrationStatus::InvalidId);
 }
 
 #[test]
-fn no_rec_installed_skips_migration() {
-    let home = tempfile::tempdir().unwrap();
-    let out = prepare_claude_relaunch_in(home.path(), &["abc".to_string()]);
-    assert!(out.account_id.is_none());
-    assert!(out.results.is_empty());
+fn without_a_configured_current_account_nothing_is_copied() {
+    let home = setup();
+    let old = account_projects(home.path(), "old").join(PROJ);
+    write(&old.join("abc.jsonl"), "x");
+    for settings in [
+        AccountDirSettings::default(),
+        account_dirs::claude_settings(&["~/accounts/*/config"], None),
+    ] {
+        let out = prepare_claude_relaunch_in(&settings, home.path(), &["abc".to_string()]);
+        assert!(out.account_id.is_none());
+        assert!(out.results.is_empty());
+    }
+    assert!(!account_projects(home.path(), "new").join(PROJ).exists());
 }

@@ -3,7 +3,7 @@
 //! 这里只判断运行时与开关、收集登记信息；信任写到哪、怎么写由适配器的 `prepare_trust` 决定。
 
 use crate::models::CreateSessionRequest;
-use crate::services::{ProviderService, SettingsService, WorkspaceService};
+use crate::services::{account_dirs, ProviderService, SettingsService, WorkspaceService};
 use cc_cli_adapters::{CliToolRegistry, TrustRequest};
 use std::path::{Path, PathBuf};
 
@@ -74,11 +74,17 @@ fn prepare_registered_trust_at(
     .map(PathBuf::from)
     .collect();
 
+    let mut config_dirs = login_dirs(providers, request, id);
+    config_dirs.extend(account_dirs::existing_dirs(
+        &settings.get_settings().account_dirs,
+        id,
+        home,
+    ));
     adapter.prepare_trust(&TrustRequest::RegisteredLocal {
         home,
         launch_dirs: &launch_dirs,
         registered_dirs: &registered_dirs,
-        login_dirs: &login_dirs(providers, request, id),
+        config_dirs: &config_dirs,
     });
 }
 

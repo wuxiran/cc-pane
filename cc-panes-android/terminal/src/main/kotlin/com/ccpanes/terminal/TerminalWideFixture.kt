@@ -32,7 +32,7 @@ object TerminalWideFixture {
 
     private fun wideScreen(cols: Int, title: String): String {
         val rule = "─".repeat(cols)
-        val note = "reclaude: the legacy directory migration is incomplete (Codex still uses the legacy directory); " +
+        val note = "cli-tool: the legacy directory migration is incomplete (Codex still uses the legacy directory); " +
             "files have been preserved and migration will retry on the next start"
         val lines = mutableListOf(
             "$ESC[38;5;208m╭" + "─".repeat(cols - 2) + "╮$ESC[0m",

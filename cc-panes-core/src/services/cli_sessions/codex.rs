@@ -41,8 +41,8 @@ impl CliSessionStore for CodexSessions {
     }
 
     /// `CODEX_HOME`（没设则 `~/.codex`）+ 登录账号；查找时再加旧隔离目录。
-    /// 用量统计不看 `CODEX_HOME`（扩大范围会改变历史总数，保持原口径），
-    /// 旧隔离目录由 `legacy_usage_roots` 单独给出。
+    /// 用量统计总要扫 `~/.codex`：`CODEX_HOME` 可能是后来才设的，之前的用量还在那里。
+    /// `CODEX_HOME` 与旧隔离目录由 `relocated_usage_root`、`legacy_usage_roots` 另外给出。
     fn roots(&self, ctx: &RootContext, purpose: RootPurpose) -> Vec<SessionScanRoot> {
         let default_dir = ctx.home().map(|home| home.join(".codex"));
         let dir = match purpose {
@@ -55,6 +55,16 @@ impl CliSessionStore for CodexSessions {
             roots.extend(ctx.home_roots(legacy_isolated_roots));
         }
         roots
+    }
+
+    fn relocated_usage_root(&self, ctx: &RootContext) -> Option<PathBuf> {
+        let root = ctx.env_dir("CODEX_HOME")?.join("sessions");
+        let known = self
+            .roots(ctx, RootPurpose::Usage)
+            .into_iter()
+            .chain(ctx.home_roots(legacy_isolated_roots))
+            .any(|known| same_dir(&known.dir, &root));
+        (!known).then_some(root)
     }
 
     fn legacy_usage_roots(&self, home: &Path) -> Vec<PathBuf> {

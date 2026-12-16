@@ -195,6 +195,8 @@ export type {
   VoiceMicrophone,
   CliLauncherSettings,
   CliLauncherOverride,
+  AccountDirSettings,
+  CliAccountDirs,
   LayoutSwitcherSettings,
   WebAccessSettings,
   WebAccessStatus,

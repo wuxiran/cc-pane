@@ -18,7 +18,7 @@ export const SECTION_DRAFT_KEYS: Partial<
   notification: ["notification"],
   "im-bridge": ["im"],
   "web-access": ["webAccess", "orchestrator"],
-  "cli-launchers": ["cliLaunchers"],
+  "cli-launchers": ["cliLaunchers", "accountDirs"],
   proxy: ["proxy"],
   terminal: ["terminal"],
   performance: ["performance"],
@@ -69,6 +69,7 @@ export function createSettingsDraft(value: AppSettings): SettingsDraft {
       ...DEFAULT_PERFORMANCE_SETTINGS,
       ...maybeWithCCChan.performance,
     },
+    accountDirs: { clis: { ...maybeWithCCChan.accountDirs?.clis } },
     agentChat: {
       codexForceAcp: false,
       ...maybeWithCCChan.agentChat,

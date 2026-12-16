@@ -63,10 +63,10 @@ describe("settingsService", () => {
     it("应该调用 test_cli_launcher 命令并返回输出", async () => {
       mockTauriInvoke({ test_cli_launcher: "2.1.191 (Claude Code)" });
 
-      const result = await settingsService.testCliLauncher("reclaude", ["--version"]);
+      const result = await settingsService.testCliLauncher("claude-wrapper", ["--version"]);
 
       expect(invoke).toHaveBeenCalledWith("test_cli_launcher", {
-        command: "reclaude",
+        command: "claude-wrapper",
         versionArgs: ["--version"],
       });
       expect(result).toBe("2.1.191 (Claude Code)");
