@@ -1,6 +1,6 @@
 // 布局条气泡层：没在看的布局下方浮一个气泡，写着你在那边最后说的话，
 // 颜色表示状态（蓝=在干活、琥珀=等你、绿=做完没看、红=出错）。
-// 点 × 收成小圆点，悬停布局标签或圆点再展开；状态或输入一变就重新弹出。
+// 点 × 收起（标签里本来就有状态图标，不再另留圆点），悬停布局标签再展开；状态或输入一变就重新弹出。
 // 走 portal + fixed 定位：布局条本身 overflow-hidden，气泡放里面会被裁掉。
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -8,6 +8,8 @@ import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useTerminalStatusStore } from "@/stores";
 import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
+import { useNotificationStore } from "@/stores/useNotificationStore";
+import { waitingDetail } from "@/lib/notificationText";
 import type { PaneNode } from "@/types";
 import { pickLayoutBubble, type BubbleTone, type LayoutBubble } from "./layoutPromptBubble";
 import { fetchSessionPrompt, useSessionPromptBridge } from "./useSessionPromptBridge";
@@ -105,6 +107,7 @@ function useHoveredLayoutTab(): string | null {
 
 function Bubble({
   bubble,
+  waitingFor,
   rect,
   dismissed,
   tabHovered,
@@ -112,6 +115,8 @@ function Bubble({
   onDismiss,
 }: {
   bubble: LayoutBubble;
+  /** 在等你什么（屏幕上的原话）；拿不到为 null。 */
+  waitingFor: string | null;
   rect: TabRect;
   dismissed: boolean;
   tabHovered: boolean;
@@ -123,6 +128,10 @@ function Bubble({
   const color = TONE_COLOR[bubble.tone];
   const status = t(TONE_LABEL_KEY[bubble.tone]);
   const expanded = selfHovered || tabHovered;
+  const text = waitingFor ?? bubble.prompt ?? status;
+  const others = bubble.others > 0 ? t("promptBubbleOthers", { count: bubble.others }) : null;
+  // 正文已经是状态文案时，第二行不再重复一遍
+  const footnote = [text === status ? null : status, others].filter(Boolean).join(" · ");
   const dot = (
     <span
       aria-hidden="true"
@@ -131,22 +140,7 @@ function Bubble({
     />
   );
 
-  if (dismissed && !expanded) {
-    return (
-      <button
-        type="button"
-        data-testid="layout-prompt-dot"
-        data-tone={bubble.tone}
-        aria-label={status}
-        className="pointer-events-auto fixed flex h-3 w-3 items-center justify-center rounded-full"
-        style={{ left: rect.left + rect.width / 2 - 6, top: rect.bottom - 2 }}
-        onPointerEnter={() => setSelfHovered(true)}
-        onClick={onOpen}
-      >
-        {dot}
-      </button>
-    );
-  }
+  if (dismissed && !expanded) return null;
 
   return (
     <div
@@ -168,16 +162,15 @@ function Bubble({
       <button
         type="button"
         className="min-w-0 flex-1 text-left"
-        title={bubble.prompt ?? status}
+        title={text}
         onClick={onOpen}
       >
         <span className={expanded ? "line-clamp-3 break-words" : "block truncate"}>
-          {bubble.prompt ?? status}
+          {text}
         </span>
-        {expanded ? (
+        {expanded && footnote ? (
           <span className="mt-0.5 block text-[10px]" style={{ color }}>
-            {status}
-            {bubble.others > 0 ? ` · ${t("promptBubbleOthers", { count: bubble.others })}` : ""}
+            {footnote}
           </span>
         ) : null}
       </button>
@@ -217,6 +210,7 @@ export default function LayoutPromptBubbles({
   const unseen = useSessionPromptStore((s) => s.unseen);
   const dismissedMap = useSessionPromptStore((s) => s.dismissed);
   const dismiss = useSessionPromptStore((s) => s.dismiss);
+  const notifications = useNotificationStore((s) => s.notifications);
   const hoveredLayoutId = useHoveredLayoutTab();
 
   const bubbles = useMemo(
@@ -251,6 +245,7 @@ export default function LayoutPromptBubbles({
           <Bubble
             key={layoutId}
             bubble={bubble}
+            waitingFor={bubble.tone === "waiting" ? waitingDetail(notifications, bubble.sessionId) : null}
             rect={rect}
             dismissed={dismissedMap[layoutId] === bubble.signature}
             tabHovered={hoveredLayoutId === layoutId}

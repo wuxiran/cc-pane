@@ -14,6 +14,7 @@ import {
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { Button } from "@/components/ui/button";
 import { classifyNotification, type NotificationSeverity } from "@/lib/notificationTaxonomy";
+import { notificationBody } from "@/lib/notificationText";
 import type { NotificationRecord } from "@/stores/useNotificationStore";
 import {
   displayTitle,
@@ -71,7 +72,7 @@ export default function NotificationCard({
   // 响应式定位：快捷终端登记（F1.4）、布局改名 / tab 挪动都会让它重算，
   // 定位段与「去布局」提示不会停在卡片挂载那一刻。
   const location = useNotificationSessionLocation(record.sessionId);
-  const body = record.body?.trim();
+  const body = notificationBody(record);
   const expandable = Boolean(
     body && (body.length > EXPANDABLE_BODY_LENGTH || body.split("\n").length > COLLAPSED_BODY_LINES),
   );

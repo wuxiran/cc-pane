@@ -39,8 +39,12 @@ impl Fixture {
         }
     }
 
+    /// 逐段拼接：Windows 上目录遍历给出的是 `\\`，整串 join 会留下 `/`，记账用的路径就对不上。
     fn path(&self, config_dir: &str, relative: &str) -> PathBuf {
-        self.home.join(config_dir).join("projects").join(relative)
+        [config_dir, "projects", relative]
+            .iter()
+            .flat_map(|part| part.split('/'))
+            .fold(self.home.clone(), |path, segment| path.join(segment))
     }
 
     /// 写一份会话，`messages` 为（消息 id，token 数）；每条消息前有一次提问。

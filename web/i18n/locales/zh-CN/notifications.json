@@ -66,7 +66,6 @@
     "filterAll": "全部",
     "filterErrors": "错误",
     "filterCompleted": "已完成",
-    "filterAskInput": "等输入",
     "empty": "暂无通知",
     "close": "关闭",
     "focusSession": "聚焦会话",
@@ -105,7 +104,15 @@
       "error": "会话报错",
       "slow_tool": "工具运行较慢"
     },
-    "filterSystem": "系统"
+    "filterSystem": "系统",
+    "pendingTitle": "需要你",
+    "recentTitle": "最近",
+    "pendingWaiting": "等你输入",
+    "pendingWaitingHint": "停在一个问题上，点开处理",
+    "openWorkbench": "打开工作台",
+    "dismissPending": "知道了，不用再提醒",
+    "moreFromSession": "同会话还有 {{count}} 条",
+    "bellLabelPending": "通知中心，{{count}} 件事需要你"
   },
   "preferences": {
     "layoutSound": "布局「{{name}}」提示音",

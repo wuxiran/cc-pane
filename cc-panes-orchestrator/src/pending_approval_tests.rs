@@ -63,3 +63,30 @@ fn only_live_statuses_are_probed() {
     assert!(!status_may_hide_approval(SessionStatus::Exited));
     assert!(!status_may_hide_approval(SessionStatus::Error));
 }
+
+const CODEX_UPDATE_MENU: &str = "\n  Update available · 0.177.4 → 0.178.0\n  Release notes: https://example.com\n\n› 1. Update now\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip";
+
+#[test]
+fn update_menu_is_described_but_is_not_an_approval() {
+    let screen = lines(CODEX_UPDATE_MENU);
+    assert_eq!(
+        describe_waiting_prompt(&screen).as_deref(),
+        Some("Update available · 0.177.4 → 0.178.0")
+    );
+    assert_eq!(detect_pending_approval(&screen), None);
+}
+
+#[test]
+fn update_footer_without_the_menu_is_not_a_waiting_prompt() {
+    let screen = lines("Update available! Run: brew upgrade\n\n› \n  esc to cancel");
+    assert_eq!(describe_waiting_prompt(&screen), None);
+}
+
+#[test]
+fn approval_question_wins_the_description() {
+    let screen = lines("Would you like to run the following command?\n› 1. Yes, proceed (y)");
+    assert_eq!(
+        describe_waiting_prompt(&screen).as_deref(),
+        Some("Would you like to run the following command?")
+    );
+}

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPanel } from "@/lib/paneTree";
 import { useTerminalStatusStore } from "@/stores";
 import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
+import { useNotificationStore } from "@/stores/useNotificationStore";
 import type { Tab } from "@/types";
 import LayoutPromptBubbles from "./LayoutPromptBubbles";
 
@@ -33,7 +34,7 @@ describe("LayoutPromptBubbles", () => {
     document.querySelectorAll('[role="tab"][data-layout-id]').forEach((el) => el.remove());
   });
 
-  it("后台布局显示上一次输入；点掉变圆点，悬停标签再展开", () => {
+  it("后台布局显示上一次输入；点掉就整个收起、不留圆点，悬停标签再展开", () => {
     const onOpen = vi.fn();
     render(<LayoutPromptBubbles layouts={[{ id: "L2", tree: layoutTree("s1") }]} onOpen={onOpen} />);
     act(() => {
@@ -49,7 +50,7 @@ describe("LayoutPromptBubbles", () => {
 
     fireEvent.click(screen.getByTestId("layout-prompt-dismiss"));
     expect(screen.queryByTestId("layout-prompt-bubble")).toBeNull();
-    expect(screen.getByTestId("layout-prompt-dot")).toBeTruthy();
+    expect(screen.getByTestId("layout-prompt-bubbles").childElementCount).toBe(0);
 
     const tabEl = document.querySelector('[role="tab"][data-layout-id="L2"]')!;
     fireEvent.pointerOver(tabEl);
@@ -71,5 +72,29 @@ describe("LayoutPromptBubbles", () => {
       vi.advanceTimersByTime(500);
     });
     expect(screen.getByTestId("layout-prompt-bubble").dataset.tone).toBe("done");
+  });
+
+  it("等你输入时写出在等什么；没有原话时状态只写一遍", () => {
+    useSessionPromptStore.setState({ prompts: {} });
+    useTerminalStatusStore.setState({
+      statusMap: new Map([["s1", { sessionId: "s1", status: "waitingInput", lastOutputAt: 1, updatedAt: 1 }]]),
+    });
+    useNotificationStore.setState({ notifications: [] });
+    render(<LayoutPromptBubbles layouts={[{ id: "L2", tree: layoutTree("s1") }]} onOpen={vi.fn()} />);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    fireEvent.pointerOver(document.querySelector('[role="tab"][data-layout-id="L2"]')!);
+    expect(screen.getByTestId("layout-prompt-bubble").textContent).toBe("等你输入");
+
+    act(() => {
+      useNotificationStore.setState({
+        notifications: [
+          { id: "n", kind: "waiting_input", title: "x", body: "Update available · 1 → 2", sessionId: "s1", timestamp: 1, read: false },
+        ],
+      });
+    });
+    expect(screen.getByTestId("layout-prompt-bubble").textContent).toBe("Update available · 1 → 2等你输入");
+    useNotificationStore.setState({ notifications: [] });
   });
 });
