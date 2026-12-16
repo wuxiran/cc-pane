@@ -49,7 +49,7 @@ export default function AppShell({ onOpenTerminal, recentFilesOpen, onCloseRecen
         <OrchestratorAlertBanner />
 
         {/* 统一通知中心固定在右下角（update 卡 + 通知栈 + 历史面板），与 bottom-center 的全局 toast 不重叠。 */}
-        <NotificationCenter />
+        <NotificationCenter onOpenTerminal={onOpenTerminal} />
         <FeatureTips />
 
         <div className="shrink-0">

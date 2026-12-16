@@ -49,6 +49,9 @@ interface ActivityBarState {
   activityBarVisible: boolean;
   appViewMode: AppViewMode;
   orchestrationOverlayOpen: boolean;
+  /** 图标栏中段的自定义顺序（图标 id）；空 = 默认顺序。见 lib/activityBarOrder.ts */
+  itemOrder: string[];
+  setItemOrder: (order: string[]) => void;
   toggleView: (view: ActivityView) => void;
   setSidebarVisible: (visible: boolean) => void;
   toggleSidebar: () => void;
@@ -77,6 +80,8 @@ export const useActivityBarStore = create<ActivityBarState>()(
       activityBarVisible: true,
       appViewMode: "home",
       orchestrationOverlayOpen: false,
+      itemOrder: [],
+      setItemOrder: (order) => set({ itemOrder: order }),
 
       toggleView: (view: ActivityView) => {
         const state = get();
@@ -232,6 +237,7 @@ export const useActivityBarStore = create<ActivityBarState>()(
         activeView: state.activeView,
         sidebarVisible: state.sidebarVisible,
         activityBarVisible: state.activityBarVisible,
+        itemOrder: state.itemOrder,
         // 只记「首页 / 分屏 / 插件视图」：下次启动回到上次的工作现场。其余内置全屏模式属于临时任务，
         // 重启后不应再落回去；首次安装没有记录时落在首页。插件视图在插件加载完后若不存在，
         // 由插件运行时退回分屏（usePluginRuntimeStore.fallbackIfViewMissing）。
@@ -242,6 +248,9 @@ export const useActivityBarStore = create<ActivityBarState>()(
         return {
           ...currentState,
           ...persisted,
+          itemOrder: Array.isArray(persisted.itemOrder)
+            ? persisted.itemOrder.filter((id): id is string => typeof id === "string")
+            : [],
           activeView: persisted.activeView === undefined
             ? currentState.activeView
             : normalizeActivityView(persisted.activeView),

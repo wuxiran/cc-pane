@@ -66,7 +66,6 @@
     "filterAll": "All",
     "filterErrors": "Errors",
     "filterCompleted": "Completed",
-    "filterAskInput": "Awaiting input",
     "empty": "No notifications",
     "close": "Close",
     "focusSession": "Focus session",
@@ -105,7 +104,15 @@
       "error": "Session error",
       "slow_tool": "Slow tool"
     },
-    "filterSystem": "System"
+    "filterSystem": "System",
+    "pendingTitle": "Needs you",
+    "recentTitle": "Recent",
+    "pendingWaiting": "Waiting for input",
+    "pendingWaitingHint": "Stopped at a question — click to handle it",
+    "openWorkbench": "Open workbench",
+    "dismissPending": "Got it, dismiss",
+    "moreFromSession": "{{count}} more from this session",
+    "bellLabelPending": "Notification center, {{count}} need you"
   },
   "preferences": {
     "layoutSound": "Sound for layout “{{name}}”",

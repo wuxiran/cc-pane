@@ -4,7 +4,7 @@
  */
 import i18n from "@/i18n";
 import { toast } from "@/components/ui/toast";
-import { focusNotificationSession } from "@/components/notifications/notificationActions";
+import { focusNotificationSession, popOutOrFocusNotificationSession } from "@/components/notifications/notificationActions";
 import { workbenchService } from "@/services/workbenchService";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { useModulePrefsStore } from "@/stores/useModulePrefsStore";
@@ -104,6 +104,12 @@ export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTermina
     }
   }
   return continueTask(thread, openTerminal);
+}
+
+/** 把任务的某个会话弹成独立终端窗口；人留在画布上，不切布局。 */
+export async function popOutTaskSession(sessionId: string): Promise<void> {
+  if (await popOutOrFocusNotificationSession(sessionId, i18n.getFixedT(null, "notifications"))) markSeen(sessionId);
+  else toast.error(i18n.t("workbench:errors.noLiveSession"));
 }
 
 /**

@@ -36,6 +36,7 @@
   "waitedJustNow": "Just now",
   "staleDays": "Idle for {{count}} days",
   "suggestDone": "Looks done?",
+  "youSaid": "You: ",
   "parentTag": "Parent",
   "childProgress": "Subtasks {{total}} · done {{done}}",
   "fromChild": "Subtask “{{title}}” needs you",
@@ -77,6 +78,7 @@
     "tidy": "Tidy up canvas",
     "fit": "Fit to view",
     "takeMeThere": "Go to layout",
+    "popOut": "Pop out terminal",
     "continue": "Continue session",
     "newChild": "New subtask…",
     "setParent": "Make subtask of",
@@ -170,21 +172,16 @@
     "goal": "Goal (optional)",
     "goalPlaceholder": "One sentence on what done looks like",
     "prompt": "First message (optional)",
-    "promptPlaceholder": "If filled, a session opens and sends this to the agent",
+    "promptPlaceholder": "If filled, a session opens and sends this to the agent. Drop or paste files and images here",
     "project": "Project",
     "projectPlaceholder": "Choose a project",
     "cli": "Agent",
     "create": "Create",
     "createAndStart": "Create and start",
     "cancel": "Cancel",
-    "noProjects": "No projects yet — add one in the sidebar first"
-  },
-  "strip": {
-    "title": "Needs you",
-    "empty": "Nothing is waiting on you",
-    "more": "+{{count}} in workbench",
-    "open": "Open workbench",
-    "dismiss": "Got it, dismiss"
+    "noProjects": "No projects yet — add one in the sidebar first",
+    "attachRemote": "SSH projects cannot read local files; attachments will not be sent",
+    "attach": "Add files"
   },
   "recap": {
     "title": "Back to “{{title}}”",
