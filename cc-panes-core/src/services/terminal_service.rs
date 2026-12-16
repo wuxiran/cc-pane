@@ -6820,7 +6820,7 @@ impl TerminalService {
 
     /// POSIX shell 安全转义：单引号包裹，内部单引号用 '\'' 处理
     fn shell_escape(s: &str) -> String {
-        format!("'{}'", s.replace('\'', "'\\''"))
+        cc_panes_paths::posix_quote(s)
     }
 
     /// 检查环境变量 key 是否符合 `^[A-Z_][A-Z0-9_]*$` 格式（白名单）

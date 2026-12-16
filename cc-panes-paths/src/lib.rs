@@ -16,7 +16,7 @@
 //! 4. **形式转换** [`to_wsl_posix`]、[`to_windows_unc`]、[`parse_wsl_unc`]：产出可执行 / 可展示
 //!    的路径，不用于比较。
 //!
-//! 另含数据目录解析 [`DataDirResolver`] 与 [`running_under_wsl`]。
+//! 另含 shell 引用 [`posix_quote`] / [`posix_cd_target`]、数据目录解析 [`DataDirResolver`] 与 [`running_under_wsl`]。
 //!
 //! 纯字符串函数一律不加 `#[cfg(windows)]`，保证在 Linux CI 上也能跑同一份用例。
 
@@ -37,6 +37,6 @@ pub use normalize::{
 };
 pub use shell::{posix_cd_target, posix_quote};
 pub use wsl::{
-    mnt_drive_letter, parse_wsl_unc, to_windows_unc, to_wsl_posix, wsl_compare_key,
-    DEFAULT_WSL_MOUNT_ROOT,
+    drive_to_wsl_posix, mnt_drive_letter, parse_wsl_unc, to_windows_unc, to_wsl_posix,
+    wsl_compare_key, DEFAULT_WSL_MOUNT_ROOT,
 };

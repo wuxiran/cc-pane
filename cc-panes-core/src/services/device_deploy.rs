@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use cc_panes_paths::posix_quote;
 use serde::Serialize;
 use ssh2::Session;
 
@@ -171,7 +172,7 @@ pub fn probe_platform(session: &Session) -> Result<RemotePlatform> {
     let bin = format!("{home}/{REMOTE_BIN_DIR}/{REMOTE_BIN_NAME}");
     let installed_version = remote_exec(
         session,
-        &format!("{} version 2>/dev/null", shell_quote(&bin)),
+        &format!("{} version 2>/dev/null", posix_quote(&bin)),
     )
     .ok()
     .filter(|out| out.status == 0)
@@ -207,7 +208,7 @@ pub fn upload_binary(
         std::fs::read(local).with_context(|| format!("Failed to read {}", local.display()))?;
     remote_exec(
         session,
-        &format!("mkdir -p {}", shell_quote(&platform.bin_dir())),
+        &format!("mkdir -p {}", posix_quote(&platform.bin_dir())),
     )?
     .ok("Create remote bin directory")?;
     session.set_blocking(true);
@@ -240,8 +241,8 @@ pub fn upload_binary(
             session,
             &format!(
                 "t=$(mktemp -d) && tar -xzf {archive} -C \"$t\" && mv -f \"$t\"/*/{REMOTE_BIN_NAME} {staging}; s=$?; rm -rf \"$t\" {archive}; exit $s",
-                archive = shell_quote(&upload_path),
-                staging = shell_quote(&staging),
+                archive = posix_quote(&upload_path),
+                staging = posix_quote(&staging),
             ),
         )?
         .ok("Unpack the server archive")?;
@@ -250,8 +251,8 @@ pub fn upload_binary(
         session,
         &format!(
             "chmod 755 {staging} && mv -f {staging} {bin} && {bin} version",
-            staging = shell_quote(&staging),
-            bin = shell_quote(&platform.bin_path()),
+            staging = posix_quote(&staging),
+            bin = posix_quote(&platform.bin_path()),
         ),
     )?
     .ok("Install the uploaded binary (does it match the remote OS/CPU?)")?;
@@ -269,8 +270,8 @@ pub struct InstallOutcome {
 fn exec_line(platform: &RemotePlatform, port: u16) -> String {
     format!(
         "{bin} --headless --port {port} --cwd {home}",
-        bin = shell_quote(&platform.bin_path()),
-        home = shell_quote(&platform.home),
+        bin = posix_quote(&platform.bin_path()),
+        home = posix_quote(&platform.home),
     )
 }
 
@@ -311,7 +312,7 @@ pub fn install_service(
             "mkdir -p {dir} && cat > {dir}/{SERVICE_NAME}.service <<'CCPANES_UNIT'\n{unit}CCPANES_UNIT\n\
              systemctl --user daemon-reload && systemctl --user enable {SERVICE_NAME} >/dev/null 2>&1; \
              systemctl --user restart {SERVICE_NAME}",
-            dir = shell_quote(&unit_dir),
+            dir = posix_quote(&unit_dir),
         );
         remote_exec(session, &script)?.ok("Install the systemd user service")?;
         if platform.linger == Some(false) {
@@ -332,15 +333,15 @@ pub fn install_service(
     let env_path = platform
         .login_path
         .as_deref()
-        .map(|path| format!("PATH={} ", shell_quote(path)))
+        .map(|path| format!("PATH={} ", posix_quote(path)))
         .unwrap_or_default();
     let script = format!(
         "mkdir -p {dir}; \
          if [ -f {pid} ]; then kill \"$(cat {pid})\" 2>/dev/null; sleep 1; fi; \
          nohup env {env_path}{exec} > {log} 2>&1 < /dev/null & echo $! > {pid}",
-        dir = shell_quote(&dir),
-        pid = shell_quote(&pidfile),
-        log = shell_quote(&log),
+        dir = posix_quote(&dir),
+        pid = posix_quote(&pidfile),
+        log = posix_quote(&log),
         exec = exec_line(platform, port),
     );
     remote_exec(session, &script)?.ok("Start cc-panes-web")?;
@@ -363,8 +364,8 @@ pub fn create_remote_token(
         session,
         &format!(
             "{} token create --name {} --json",
-            shell_quote(&platform.bin_path()),
-            shell_quote(device_name)
+            posix_quote(&platform.bin_path()),
+            posix_quote(device_name)
         ),
     )?
     .ok("Create a device token on the server")?;
@@ -383,7 +384,7 @@ pub fn recent_logs(session: &Session, platform: &RemotePlatform) -> String {
     } else {
         format!(
             "tail -n 30 {} 2>&1",
-            shell_quote(&format!("{}/.cc-panes/{SERVICE_NAME}.log", platform.home))
+            posix_quote(&format!("{}/.cc-panes/{SERVICE_NAME}.log", platform.home))
         )
     };
     remote_exec(session, &command)
@@ -407,10 +408,6 @@ pub fn wait_until_listening(session: &Session, port: u16, timeout: Duration) -> 
         }
         std::thread::sleep(Duration::from_millis(700));
     }
-}
-
-pub fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]
@@ -449,6 +446,6 @@ mod tests {
 
     #[test]
     fn quotes_single_quotes() {
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(posix_quote("it's"), "'it'\\''s'");
     }
 }
