@@ -12,7 +12,7 @@
 | 组 | 内容 | 位置 |
 | --- | --- | --- |
 | descriptor | 可执行名、主目录与环境变量、共享 / 隔离条目、安装与升级、供应商冲突变量、接口类型、ACP 命令 | `cc-cli-adapters/src/descriptor.rs` |
-| launch | 三种运行时共用的启动参数、会话 id 获取策略、信任目录 | `cc-cli-adapters/src/launch_args.rs` |
+| launch | 三种运行时共用的启动参数、会话 id 获取策略、信任目录 | `cc-cli-adapters/src/launch_args.rs`、`resume_id.rs`、`lifecycle.rs`（信任与卸载残留） |
 | injection | MCP / Skills / 提示词注入 | 已有 `InjectionProfile`（docs/110） |
 | discovery | 读取用户已有的 Skills、MCP | `cc-cli-adapters/src/discovery.rs` |
 | events | hook 映射、hook 内容解析、终端状态、权限审批 | `cc-cli-adapters/src/hook_turn.rs` 等 |

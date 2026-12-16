@@ -518,6 +518,13 @@ impl CliToolAdapter for AntigravityAdapter {
         &self.caps
     }
 
+    /// SessionStart hook 的 `conversationId`；项目 hooks 只在本机同步（docs/122）。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::HookReport {
+            runtimes: crate::ResumeIdRuntimes::LOCAL,
+        }
+    }
+
     /// docs/110：
     /// - MCP：全局 `<gemini 目录>/config/mcp_config.json`（agy 不读工作区文件），所有 agy 会话
     ///   共享；ccpanes 只经 ctl stdio 代理（launchId 来自各会话环境变量，文件不落身份 / token）；

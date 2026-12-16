@@ -304,6 +304,14 @@ impl CliToolAdapter for CursorAdapter {
         &self.caps
     }
 
+    /// 没有发号参数，也不在标题里报 id；chat uuid 只在 `meta.json` 落盘后可见。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::DirectoryScan(crate::SessionScan {
+            store: crate::SessionStore::CursorChats,
+            runtimes: crate::ResumeIdRuntimes::LOCAL_AND_WSL,
+        })
+    }
+
     /// docs/110 当前注入面，守卫见 tests/injection_profile_honesty.rs。
     /// - MCP（批 2）：项目级 `.cursor/mcp.json`（同项目会话共享），ccpanes 用 `${env:…}` 占位符、
     ///   各会话展开成自己的端口 / token / launchId；远程 HTTP / SSE 的请求头同样走占位符；隔离只能声明。

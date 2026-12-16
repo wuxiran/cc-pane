@@ -279,6 +279,14 @@ impl CliToolAdapter for FreehandAdapter {
         &self.caps
     }
 
+    /// 没有发号参数，也不在标题里报 id。WSL 会话在发行版的 `~/.freehand` 下，不采集（docs/118）。
+    fn resume_id_strategy(&self) -> crate::ResumeIdStrategy {
+        crate::ResumeIdStrategy::DirectoryScan(crate::SessionScan {
+            store: crate::SessionStore::FreehandSessions,
+            runtimes: crate::ResumeIdRuntimes::LOCAL,
+        })
+    }
+
     /// docs/118：当前代码的真实注入面。
     /// - MCP：无（Freehand 只认全局 `~/.freehand/config.json`，没有按会话 / 项目级入口）。
     /// - 技能：链接进启动目录 `.freehand/skills`（Freehand 只在已信任目录里读它）。

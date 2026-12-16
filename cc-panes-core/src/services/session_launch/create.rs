@@ -333,7 +333,10 @@ pub fn needs_codex_launch_history_backfill(
     resume_id: Option<&str>,
     runtime_kind: &str,
 ) -> bool {
-    cli_tool == CliTool::Codex && resume_id.is_none() && matches!(runtime_kind, "local" | "wsl")
+    resume_id.is_none()
+        && cc_cli_adapters::resume_id_strategy_for(cli_tool.as_id())
+            .title_fallback()
+            .is_some_and(|scan| scan.runtimes.supports(runtime_kind))
 }
 
 /// `launch_task` 的建会话步骤：先取 Codex launch-history backfill 的扫描起点，再建 PTY。
@@ -406,7 +409,7 @@ pub fn spawn_codex_backfill_if_needed(
         LaunchHistoryBackfillRequest {
             launch_id: launch_id.to_string(),
             pty_session_id: pty_session_id.to_string(),
-            cli_tool: "codex".to_string(),
+            cli_tool: cli_tool.as_id().to_string(),
             runtime_kind: runtime_kind.to_string(),
             wsl_distro: wsl_distro.map(str::to_string),
             project_path: project_path.to_string(),

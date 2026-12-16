@@ -10,7 +10,7 @@ use cc_panes_core::services::session_launch::{
     LaunchHistoryBackfillRequest, LaunchSessionBackend, TerminalBackendKind,
 };
 use cc_panes_core::services::{
-    claude_trust_service, codex_session_service, LaunchHistoryService, LaunchProfileService,
+    codex_session_service, launch_trust_service, LaunchHistoryService, LaunchProfileService,
     LeaseService, LeaseStartup, ProviderService, SessionRestoreService, SettingsService,
     TerminalBackend, WorkflowLease, WorkflowService, WorkspaceService,
 };
@@ -200,14 +200,14 @@ impl LaunchSessionBackend for DaemonSessionBackend {
             .and_then(|name| self.workspaces.get_workspace(name).ok());
         self.profiles
             .pin_effective_yolo_mode(&mut request, workspace.as_ref());
-        if request.effective_cli_tool() == cc_panes_core::models::CliTool::Claude {
-            claude_trust_service::trust_registered_claude_directories(
-                &self.settings,
-                &self.workspaces,
-                &self.providers,
-                &request,
-            );
-        }
+        launch_trust_service::prepare_registered_trust(
+            cc_cli_adapters::builtin_registry(),
+            &self.settings,
+            &self.workspaces,
+            &self.providers,
+            &request,
+            &[request.effective_cli_tool()],
+        );
         // Provider, SSH and privacy settings are resolved inside this same TerminalService.
         let workflows = self.workflows.clone();
         let gate = self.gate.clone();
@@ -233,7 +233,9 @@ impl LaunchHistoryBackfill for DaemonSessionBackend {
         history: Arc<LaunchHistoryService>,
         request: LaunchHistoryBackfillRequest,
     ) {
-        if request.cli_tool != "codex"
+        if cc_cli_adapters::resume_id_strategy_for(&request.cli_tool)
+            .title_fallback()
+            .is_none()
             || !self
                 .settings
                 .get_settings()
