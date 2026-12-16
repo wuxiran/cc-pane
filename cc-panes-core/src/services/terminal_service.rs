@@ -37,12 +37,15 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 mod create_session;
+mod exit_waiter;
 mod input;
 mod launch_lifecycle;
 mod launch_options;
 mod osc_progress;
 mod output;
+mod output_batcher;
 mod output_decode;
+mod output_reader;
 mod pi_rpc_launch;
 mod replay;
 mod resource_policy;

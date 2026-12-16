@@ -572,7 +572,6 @@ impl TerminalService {
         let notifier = self.notifier.read().clone().ok_or_else(|| {
             anyhow!("TerminalService not initialized: notifier not set (call set_notifier first)")
         })?;
-        let settings_service = self.settings_service.clone();
         let session_id = Uuid::new_v4().to_string();
         if let Some(token) = redact_route.token() {
             crate::services::redact_gateway::RedactGateway::global()
@@ -1653,7 +1652,7 @@ impl TerminalService {
         let mut launch_guard =
             launch_threads::LaunchThreadGuard::new(self, &session_id, process.clone());
         // Unstarted reader/writer handles must drop before the guard closes ConPTY.
-        let mut reader = spawn_result.reader;
+        let reader = spawn_result.reader;
         let writer = spawn_result.writer;
         let writer_tx = spawn_terminal_writer(session_id.clone(), writer)
             .map_err(|error| launch_threads::spawn_error("writer", error))?;
@@ -1802,123 +1801,16 @@ impl TerminalService {
         // 看不到 cancelled（terminal_service.rs 循环顶部才检查），kill 会话会挂起。
         let (batch_tx, batch_rx) =
             std::sync::mpsc::sync_channel::<(String, Option<u64>)>(OUTPUT_BATCH_CHANNEL_CAPACITY);
-        let batch_emitter = emitter.clone();
-        let batch_sid = session_id.clone();
-        let batch_flow = output_flow.clone();
-        let batch_thread = crate::pty::thread::spawn_named("cc-panes-pty-batch", move || {
-            const BATCH_SIZE_THRESHOLD: usize = 16384; // 16KB
-
-            // 只有**真正发出去**的批才计 in-flight（B-5）。emit 返回 Err 时字节根本
-            // 没到前端（例如 Windows webview 恢复期 emits 被挂起），照样记账就是
-            // 凭空造出一笔永远等不到 ACK 的债，Stage 3 的闸门会据此把生产者永久暂停。
-            let note_emitted = |flow: &OutputFlowGate, emitted: bool, end_seq: Option<u64>| {
-                if emitted {
-                    flow.note_sent(end_seq);
-                }
-            };
-
-            let mut batch = String::with_capacity(BATCH_SIZE_THRESHOLD);
-            let mut batch_end_seq: Option<u64> = None;
-            let mut batch_clock = output_batch_clock::OutputBatchClock::default();
-            loop {
-                match batch_rx.recv_timeout(batch_clock.wait(Instant::now())) {
-                    Ok((data, end_seq)) => {
-                        batch_clock.note_data(Instant::now());
-                        batch.push_str(&data);
-                        batch_end_seq = end_seq;
-                        // 排空通道中已有的数据
-                        while let Ok((more, more_seq)) = batch_rx.try_recv() {
-                            batch.push_str(&more);
-                            batch_end_seq = more_seq;
-                            if batch.len() >= BATCH_SIZE_THRESHOLD {
-                                break;
-                            }
-                        }
-                        // 达到大小阈值则立即刷出；击键回显也走这条快路，不必等满
-                        // 16ms 窗口——回显延迟是用户直接可感知的（Orca
-                        // src/main/ipc/pty.ts:2681-2682 同款判据）。
-                        if batch.len() >= BATCH_SIZE_THRESHOLD
-                            || batch_flow.is_interactive_echo(batch.len())
-                            || batch_clock.due(Instant::now())
-                        {
-                            let end_seq = batch_end_seq.take();
-                            let emitted =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    batch_emitter
-                                        .emit(
-                                            EV::TERMINAL_OUTPUT,
-                                            serde_json::to_value(&TerminalOutput {
-                                                session_id: batch_sid.clone(),
-                                                data: std::mem::take(&mut batch),
-                                                end_seq,
-                                                geometry: batch_flow.take_geometry(),
-                                            })
-                                            .unwrap_or_default(),
-                                        )
-                                        .is_ok()
-                                }))
-                                .unwrap_or(false);
-                            note_emitted(&batch_flow, emitted, end_seq);
-                            batch = String::with_capacity(BATCH_SIZE_THRESHOLD);
-                            batch_clock.clear();
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        // 超时：刷出累积的数据（保证低吞吐场景下数据不滞留）
-                        if !batch.is_empty() {
-                            let end_seq = batch_end_seq.take();
-                            let emitted =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    batch_emitter
-                                        .emit(
-                                            EV::TERMINAL_OUTPUT,
-                                            serde_json::to_value(&TerminalOutput {
-                                                session_id: batch_sid.clone(),
-                                                data: std::mem::take(&mut batch),
-                                                end_seq,
-                                                geometry: batch_flow.take_geometry(),
-                                            })
-                                            .unwrap_or_default(),
-                                        )
-                                        .is_ok()
-                                }))
-                                .unwrap_or(false);
-                            note_emitted(&batch_flow, emitted, end_seq);
-                            batch = String::with_capacity(BATCH_SIZE_THRESHOLD);
-                        }
-                        batch_clock.clear();
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        // 读取线程退出，刷出残留数据
-                        if !batch.is_empty() {
-                            let end_seq = batch_end_seq.take();
-                            let emitted =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    batch_emitter
-                                        .emit(
-                                            EV::TERMINAL_OUTPUT,
-                                            serde_json::to_value(&TerminalOutput {
-                                                session_id: batch_sid.clone(),
-                                                data: batch,
-                                                end_seq,
-                                                geometry: batch_flow.take_geometry(),
-                                            })
-                                            .unwrap_or_default(),
-                                        )
-                                        .is_ok()
-                                }))
-                                .unwrap_or(false);
-                            note_emitted(&batch_flow, emitted, end_seq);
-                        }
-                        break;
-                    }
-                }
-            }
-        })
-        .map_err(|error| launch_threads::spawn_error("output batcher", error))?;
+        let batch_thread = output_batcher::OutputBatcher {
+            session_id: session_id.clone(),
+            emitter: emitter.clone(),
+            output_flow: output_flow.clone(),
+            receiver: batch_rx,
+        }
+        .spawn()?;
 
         // 会话 id 捕获（终端标题 / 会话目录扫描）：方式由适配器声明。
-        let mut osc_capture = resume_capture::start(
+        let osc_capture = resume_capture::start(
             self.resume_id_strategy(cli_tool),
             resume_capture::ResumeCaptureContext {
                 session_id: session_id.clone(),
@@ -1939,698 +1831,81 @@ impl TerminalService {
         );
 
         // 启动读取线程（含状态检测 + UTF-8 安全）
-        let sid = session_id.clone();
-        let read_emitter = emitter.clone();
-        let read_status = status.clone();
-        let read_hook_updated_at = hook_updated_at.clone();
-        let read_last_output = last_output_at.clone();
-        let read_cancelled = cancelled.clone();
-        let read_notifier = notifier.clone();
-        let _settings_svc = settings_service.clone();
-        let read_output_buffer = output_buffer.clone();
-        let read_replay_buffer = replay_buffer.clone();
-        let read_paste_ready = paste_ready.clone();
-        let read_output_flow = output_flow.clone();
-        let read_watch = reader_watch.clone();
-        // 每会话只警告一次：队列满往往是连续的，逐 chunk 打日志会把日志刷爆。
-        let read_desync_warned = Arc::new(AtomicBool::new(false));
-        let reader_pid = session_pid;
-        let read_ssh_auth_runtime = ssh_auth_runtime.clone();
-        // 阶段 2.8：把状态机引用 clone 进 read 线程，用于"ANSI 推断降级"判定
-        let read_machines = self.state_machine.clone();
-        // F5：OSC 9;4 徽章旁路存储 clone 进 read 线程（Progress 信号落盘点）
-        let read_osc_store = Arc::clone(&self.osc_progress_store);
-        let read_policy_store = Arc::clone(&self.resource_policy_store);
-        let read_memory_store = Arc::clone(&self.job_memory_warning_store);
-        let read_runtime_kind = runtime_kind.to_string();
-        let read_wsl_distro = effective_wsl_distro.clone();
-        let osc_status = read_status.clone();
-        let osc_hook_at = read_hook_updated_at.clone();
-        let osc_notifier = read_notifier.clone();
-        // OSC 7501 按 PTY 的 CLI 限定来源（任何程序都能吐出这个格式）。
-        let read_osc7501_scope =
-            osc_state_detect::Osc7501Scope::for_cli_tool(&self.cli_registry, cli_tool.as_id());
-        // 自报终端状态的 CLI 才把一轮的开始 / 结束转给桌面；有 hook 的走 HTTP，不重复报。
-        let osc_reports_turns = self
-            .cli_registry
-            .get(cli_tool.as_id())
-            .is_some_and(|adapter| adapter.terminal_state().is_some());
-        let osc_fallback = std::sync::LazyLock::new(move || {
-            osc_fallback_state_machine(osc_status, osc_hook_at, osc_notifier, osc_reports_turns)
-        });
-        let reader_thread = crate::pty::thread::spawn_named("cc-panes-pty-reader", move || {
-            let _reader_scope = read_watch.reader_scope();
-            let mut buf = [0u8; 4096];
-            let prev_status = Mutex::new(SessionStatus::Active);
-            // 连续确认计数（issue #61）：Codex 强判据需连续 2 个 chunk 复现，
-            // 单个 chunk 或弱提示不改变状态，也不触发 WaitingInput 通知。
-            let mut codex_waiting_strong_streak = 0u8;
-            let mut idle_output_streak = IdleOutputStreak::default();
-            let mut unsolicited_output_streak = IdleOutputStreak::default();
-            let mut utf8_carry: Vec<u8> = Vec::new();
-            let mut first_output = true;
-            let mut last_emitted_status = SessionStatus::Active;
-            let mut last_status_emit_time = Instant::now();
-            // busy-loop 检测：每秒 read 次数超过阈值则警告
-            let mut read_count: u64 = 0;
-            let mut read_window_start = Instant::now();
+        let reader_thread = output_reader::OutputReader {
+            session_id: session_id.clone(),
+            cli_tool,
+            pid: session_pid,
+            reader,
+            batch_tx,
+            writer_tx: read_writer_tx,
+            emitter: emitter.clone(),
+            notifier: notifier.clone(),
+            status: status.clone(),
+            hook_updated_at: hook_updated_at.clone(),
+            last_output_at: last_output_at.clone(),
+            cancelled: cancelled.clone(),
+            output_buffer: output_buffer.clone(),
+            replay_buffer: replay_buffer.clone(),
+            paste_ready: paste_ready.clone(),
+            output_flow: output_flow.clone(),
+            watch: reader_watch.clone(),
+            ssh_auth_runtime: ssh_auth_runtime.clone(),
+            osc_capture,
+            osc7501_scope: osc_state_detect::Osc7501Scope::for_cli_tool(
+                &self.cli_registry,
+                cli_tool.as_id(),
+            ),
+            osc_reports_turns: self
+                .cli_registry
+                .get(cli_tool.as_id())
+                .is_some_and(|adapter| adapter.terminal_state().is_some()),
+            state_machine: self.state_machine.clone(),
+            osc_progress_store: Arc::clone(&self.osc_progress_store),
+            resource_policy_store: Arc::clone(&self.resource_policy_store),
+            job_memory_store: Arc::clone(&self.job_memory_warning_store),
+            runtime_kind: runtime_kind.to_string(),
+            wsl_distro: effective_wsl_distro.clone(),
             #[cfg(windows)]
-            let mut sanitize_state = WindowsOutputSanitizeState::default();
-            let mut osc_detector = osc_state_detect::OscStateDetector::new().with_osc7501_scope(
-                read_osc7501_scope,
-            );
-            let mut csi_mode_detector = csi_mode_detect::CsiModeDetector::new();
-            loop {
-                if read_cancelled.load(Ordering::Relaxed) {
-                    break;
-                }
-                read_watch.processing("flow-control");
-                // 生产者暂停（B-1）：水位超标时停在这里不调 read()，PTY 内核缓冲
-                // 填满后刷屏的子进程阻塞在自己的 write() 上——被自己的输出限速。
-                // 内部保证不会永久卡：ACK 排空、失效超时、cancelled 三条都能放行。
-                // SSH 会话拿到的是 disabled gate，这里直接穿过（见 OutputFlowGate 模块注释）。
-                if read_output_flow.park_if_paused(&read_cancelled) == ParkOutcome::Stalled {
-                    // 连续多轮失效超时 = 回执链路已死（前端崩了 / 消息丢了 /
-                    // WebView 卡死）。只靠失效超时会退化成"每 5 秒放一小口"的
-                    // 龟速终端；发 desync 让前端丢弃画面从快照重建，链路顺带复位。
-                    warn!(
-                        "[pty-read] session={} delivery stalled ({}s without acks); \
-                         signalling desync so the pane rebuilds from snapshot",
-                        sid,
-                        PRODUCER_PAUSE_FAILSAFE.as_secs() * FAILSAFE_TIMEOUTS_BEFORE_DESYNC
-                    );
-                    let _ = read_emitter
-                        .emit(EV::TERMINAL_DESYNC, serde_json::json!({ "sessionId": sid }));
-                }
-                if read_cancelled.load(Ordering::Relaxed) {
-                    break;
-                }
-                read_watch.mark_attempt();
-                let read_result = reader.read(&mut buf);
-                read_watch.mark_returned(matches!(&read_result, Ok(n) if *n > 0));
-                match read_result {
-                    Ok(0) => {
-                        warn!(
-                            "[pty-read] session={} read returned Ok(0), breaking loop \
-                             (read_count={} in {}ms)",
-                            sid,
-                            read_count,
-                            read_window_start.elapsed().as_millis()
-                        );
-                        break;
-                    }
-                    Ok(n) => {
-                        // busy-loop 检测
-                        read_count += 1;
-                        if read_count.is_multiple_of(500) {
-                            let elapsed = read_window_start.elapsed();
-                            if elapsed.as_secs() < 2 {
-                                warn!(
-                                    "[pty-read] session={} potential busy-loop: {} reads in {}ms \
-                                     (last chunk={} bytes)",
-                                    sid,
-                                    read_count,
-                                    elapsed.as_millis(),
-                                    n
-                                );
-                            }
-                            // 重置窗口
-                            read_count = 0;
-                            read_window_start = Instant::now();
-                        }
-
-                        // 首次输出诊断日志（含 hex），用于排查前端事件注册竞态
-                        if first_output {
-                            let hex: String = buf[..n]
-                                .iter()
-                                .map(|b| format!("{:02x}", b))
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            info!(
-                                "[pty-read] session={} first output: {} bytes, hex=[{}]",
-                                sid, n, hex
-                            );
-                            first_output = false;
-                        }
-                        #[cfg(windows)]
-                        let output_bytes = &sanitize_windows_output(
-                            &buf[..n],
-                            &mut sanitize_state,
-                            disable_sanitize,
-                        );
-                        #[cfg(not(windows))]
-                        let output_bytes = &buf[..n];
-
-                        if output_bytes.is_empty() {
-                            continue;
-                        }
-
-                        // UTF-8 安全处理
-                        let data = match utf8_safe_process(output_bytes, &mut utf8_carry) {
-                            Some(s) => s,
-                            None => continue,
-                        };
-
-                        // 再次检查取消标志，避免 emit 已死 session 的事件
-                        if read_cancelled.load(Ordering::Relaxed) {
-                            break;
-                        }
-
-                        read_watch.processing("osc-capture");
-                        // Codex OSC 标题捕获（done 后仅一次原子读，开销可忽略）
-                        if let Some(capture) = osc_capture.as_mut() {
-                            capture.scan(&data);
-                        }
-
-                        read_watch.processing("terminal-modes");
-                        csi_mode_detector.process(data.as_bytes(), |signal| match signal {
-                            csi_mode_detect::CsiModeSignal::PasteReady(ready) => {
-                                read_paste_ready.store(ready, Ordering::Release);
-                            }
-                            csi_mode_detect::CsiModeSignal::AlternateBufferExited => {
-                                read_paste_ready.store(false, Ordering::Release);
-                            }
-                        });
-
-                        // OSC 状态信号（in-band 通道）：hook 的 terminalSequence 标记、
-                        // shell 集成的 133 命令边界、OSC 9 通知、OSC 9;4 进度。
-                        // 状态类信号汇入状态机（与 HTTP hook 通道在
-                        // on_event_with_channel 内跨通道去重）；Progress 走独立
-                        // 旁路存储，**不进状态机**（F5.1），所以处理不被 sm 门控——
-                        // OSC-only CLI（无 hook）也要能显示进度徽章。
-                        // A PTY can outlive many daemon host terms. Never retain a previous
-                        // term's listener set in the reader or waiter.
-                        let read_state_machine = read_machines.lock().ok().and_then(|slot| slot.clone());
-                        osc_detector.process(data.as_bytes(), |signal| {
-                            apply_osc_progress_signal(&read_osc_store, &sid, &signal);
-                            apply_osc_signal(read_state_machine.as_ref().unwrap_or_else(|| &osc_fallback), &sid, signal);
-                        });
-
-                        read_watch.processing("status-inference");
-                        // 更新状态（先记下距上一段输出的间隔，供无人触发输出的判定用）
-                        let since_prev_output = {
-                            let mut ts = read_last_output.lock().unwrap_or_else(|e| {
-                                warn!("last_output_at lock poisoned, using fallback value");
-                                e.into_inner()
-                            });
-                            let now = Instant::now();
-                            let since = now.saturating_duration_since(*ts);
-                            *ts = now;
-                            since
-                        };
-
-                        // 推断状态
-                        let (raw_inferred, strong_waiting) = infer_status_with_strength(&data);
-                        let raw_strong_waiting = raw_inferred == SessionStatus::WaitingInput && strong_waiting;
-                        let inferred = stabilize_codex_waiting_status(
-                            cli_tool,
-                            raw_inferred,
-                            raw_strong_waiting,
-                            &mut codex_waiting_strong_streak,
-                        );
-                        let inferred = gate_unsolicited_busy(
-                            *read_status.lock().unwrap_or_else(|e| e.into_inner()),
-                            inferred,
-                            since_prev_output,
-                            read_output_flow.input_within(UNSOLICITED_INPUT_WINDOW),
-                            &mut unsolicited_output_streak,
-                            Instant::now(),
-                        );
-                        // 阶段 2.8：hook 在 30s 内活跃时，ANSI 推断仅作"无变更"兜底，
-                        // 不覆盖 SessionStateMachine 维护的细分 status（Thinking / ToolRunning /
-                        // Compacting / WaitingInput / Error / Idle）。
-                        let hook_active = read_state_machine
-                            .as_ref()
-                            .and_then(|sm| sm.seconds_since_last_hook(&sid))
-                            .map(|secs| secs < 30)
-                            .unwrap_or(false);
-                        if release_hook_idle_on_sustained_output(
-                            &read_status,
-                            &read_hook_updated_at,
-                            &mut idle_output_streak,
-                            Instant::now(),
-                        ) {
-                            debug!(session_id = %sid, "hook idle guard released by sustained output");
-                        }
-                        let (new_status, hook_active) = update_pty_status(
-                            &read_status,
-                            &read_hook_updated_at,
-                            hook_active,
-                            inferred,
-                            Instant::now(),
-                        );
-
-                        // 检测状态变更并触发通知
-                        // 阶段 2.8：hook 主导时不再由 PTY 触发 WaitingInput 通知（hook 自己上报更准）。
-                        // 弱判据（`?` 结尾/裸 `>`/shell 提示符）只改徽章不弹通知：grok 这类
-                        // TUI 底栏常驻 `>`，每次重绘都翻出一次伪边沿，曾造成 1-2 分钟一张的
-                        // 「需要你输入」通知洪水。
-                        // Codex 的连续确认已在写入状态前完成；因此通知看到的 WaitingInput
-                        // 一定来自稳定强提示，而不是单个 TUI 重绘 chunk。
-                        let strong_waiting =
-                            new_status == SessionStatus::WaitingInput && raw_strong_waiting;
-                        if !hook_active {
-                            let mut prev = prev_status.lock().unwrap_or_else(|e| {
-                                warn!("prev_status lock poisoned, using fallback value");
-                                e.into_inner()
-                            });
-                            if *prev != SessionStatus::WaitingInput
-                                && new_status == SessionStatus::WaitingInput
-                                && strong_waiting
-                            {
-                                read_notifier.notify_waiting_input(&sid);
-                            }
-                            *prev = new_status;
-                        }
-
-                        // 追加到原始 VT 回放缓冲区，并取 push 后的 pushed_seq 作为
-                        // 本 chunk 的 end seq——seq 必须与 ReplayBuffer 记账同源
-                        // （同一字节流同一计数），锁失败时不产 seq（None）。
-                        read_watch.processing("replay-buffer");
-                        let chunk_end_seq = match read_replay_buffer.lock() {
-                            Ok(mut replay) => {
-                                replay.push(&data);
-                                Some(replay.pushed_seq)
-                            }
-                            Err(_) => None,
-                        };
-
-                        read_watch.processing("text-buffer");
-                        // 追加到纯文本输出缓冲区
-                        if let Ok(mut buf) = read_output_buffer.lock() {
-                            buf.push(&data);
-                        }
-
-                        // 发送到批量合并线程（替代直接 emit，降低 IPC 频率）。
-                        //
-                        // try_send 而非 send：阻塞在这里的 reader 看不到 cancelled
-                        // （循环顶部才检查），kill 会话会挂起。队列满时**整段丢弃
-                        // 并发 desync**——绝不掐断 VT 序列中段（同 ws_emitter 契约）。
-                        // 字节已进 ReplayBuffer，前端走 snapshot 重放补齐。
-                        read_watch.processing("batch-send");
-                        // Only SSH authentication needs this additional text view.
-                        let normalized_prompt = read_ssh_auth_runtime
-                            .as_ref()
-                            .map(|_| normalize_prompt_text(&data));
-                        match batch_tx.try_send((data, chunk_end_seq)) {
-                            Ok(()) => {}
-                            Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                                if !read_desync_warned.swap(true, Ordering::Relaxed) {
-                                    warn!(
-                                        "[pty-read] session={} output batch channel full; \
-                                         skipping chunk and signalling desync (capacity={})",
-                                        sid, OUTPUT_BATCH_CHANNEL_CAPACITY
-                                    );
-                                }
-                                let _ = read_emitter.emit(
-                                    EV::TERMINAL_DESYNC,
-                                    serde_json::json!({ "sessionId": sid }),
-                                );
-                            }
-                            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                                warn!(session_id = %sid, "[pty-read] batcher disconnected; reader stopping");
-                                break;
-                            }
-                        }
-
-                        if let (Some(runtime), Some(normalized_prompt)) =
-                            (read_ssh_auth_runtime.as_ref(), normalized_prompt)
-                        {
-                            if let Ok(mut runtime) = runtime.lock() {
-                                runtime.prompt_buffer.push_str(&normalized_prompt);
-                                if runtime.prompt_buffer.len() > 512 {
-                                    // keep_from 是字节偏移；SSH MOTD/中文 banner 含多字节
-                                    // 字符时可能落在字符中间，drain 非字符边界会 panic
-                                    // 并毒化本锁。向后对齐到最近的字符边界（最多多丢 3B）。
-                                    let mut keep_from = runtime.prompt_buffer.len() - 512;
-                                    while keep_from < runtime.prompt_buffer.len()
-                                        && !runtime.prompt_buffer.is_char_boundary(keep_from)
-                                    {
-                                        keep_from += 1;
-                                    }
-                                    runtime.prompt_buffer.drain(..keep_from);
-                                }
-                                let last_line = runtime
-                                    .prompt_buffer
-                                    .rsplit('\n')
-                                    .next()
-                                    .map(|line| line.trim_end().to_string());
-                                if let Some(last_line) = last_line {
-                                    if !runtime.auto_response_sent
-                                        && looks_like_ssh_password_prompt(&last_line)
-                                    {
-                                        let password =
-                                            ssh_password_response(&runtime.saved_password);
-                                        if write_via_writer_tx(&read_writer_tx, password).is_ok() {
-                                            runtime.auto_response_sent = true;
-                                            runtime.prompt_buffer.clear();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        read_watch.processing("status-emit");
-                        // 发送状态事件（节流：仅在 status 变化或距上次发射 ≥2s 时发射）
-                        let now_instant = Instant::now();
-                        let status_changed = new_status != last_emitted_status;
-                        let time_elapsed = now_instant.duration_since(last_status_emit_time)
-                            >= std::time::Duration::from_secs(2);
-
-                        if status_changed || time_elapsed {
-                            let status_for_emit = new_status;
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                let now_ms = current_epoch_millis();
-                                let _ = read_emitter.emit(
-                                    EV::TERMINAL_STATUS,
-                                    serde_json::to_value(build_session_status_info(
-                                        sid.clone(),
-                                        status_for_emit,
-                                        now_ms,
-                                        Some(reader_pid),
-                                        None,
-                                        read_state_machine.as_ref(),
-                                        Some(&read_osc_store),
-                                        Some(&read_policy_store),
-                                        Some(&read_memory_store),
-                                        Some(read_runtime_kind.as_str()),
-                                        read_wsl_distro.as_deref(),
-                                    ))
-                                    .unwrap_or_default(),
-                                );
-                            }));
-                            last_emitted_status = new_status;
-                            last_status_emit_time = now_instant;
-                        }
-                    }
-                    Err(e) => {
-                        warn!(
-                            "[pty-read] session={} read error: {} (read_count={} in {}ms)",
-                            sid,
-                            e,
-                            read_count,
-                            read_window_start.elapsed().as_millis()
-                        );
-                        break;
-                    }
-                }
-            }
-            // 收尾 flush：sanitize/utf8 两级 carry 可能还扣着最后一次 read 切断的
-            // 序列尾（会话末尾 / read 瞬断）。不 flush 会在 ReplayBuffer 与实时流
-            // 里留字节空洞——跨重启交接后洞后的续段丢头，前端 ground 态当正文打印。
-            let mut carry_tail: Vec<u8> = Vec::new();
-            #[cfg(windows)]
-            carry_tail.extend_from_slice(&sanitize_state.carry);
-            carry_tail.extend_from_slice(&utf8_carry);
-            if !carry_tail.is_empty() {
-                let tail = decode_terminal_output(&carry_tail);
-                if !tail.is_empty() {
-                    let chunk_end_seq = match read_replay_buffer.lock() {
-                        Ok(mut replay) => {
-                            replay.push(&tail);
-                            Some(replay.pushed_seq)
-                        }
-                        Err(_) => None,
-                    };
-                    if let Ok(mut buf) = read_output_buffer.lock() {
-                        buf.push(&tail);
-                    }
-                    let _ = batch_tx.try_send((tail, chunk_end_seq));
-                }
-            }
-            // reader 线程退出时 batch_tx 被 drop，触发 batcher 线程的 Disconnected 分支
-        }).map_err(|error| launch_threads::spawn_error("reader", error))?;
+            disable_sanitize,
+        }
+        .spawn()?;
 
         // 启动等待线程
-        let sid = session_id.clone();
-        let wait_emitter = emitter;
-        let exit_status = status;
-        let wait_notifier = notifier;
-        let sessions_for_wait = Arc::clone(&self.sessions);
-        let dead_buffers_for_wait = Arc::clone(&self.dead_buffers);
-        let cold_replay_suppressed_for_wait = Arc::clone(&self.cold_replay_suppressed);
-        let input_mutexes_for_wait = Arc::clone(&self.input_mutexes);
-        let wait_paste_ready = paste_ready;
-        let wait_output_flow = output_flow;
-        let wait_pid = session_pid;
-        let wait_resume_diag = resume_diag;
-        let wait_output_buffer = output_buffer.clone();
-        let wait_exit_code = exit_code.clone();
-        let wait_spawned_at = Instant::now();
-        let wait_data_dir = self.app_paths.data_dir().to_path_buf();
-        let wait_machines = self.state_machine.clone();
-        // F5：徽章旁路存储 clone 进 wait 线程（退出时清条目 + 最终状态注入）
-        let wait_osc_store = Arc::clone(&self.osc_progress_store);
-        let wait_policy_store = Arc::clone(&self.resource_policy_store);
-        let wait_memory_store = Arc::clone(&self.job_memory_warning_store);
-        let wait_runtime_kind = runtime_kind.to_string();
-        let wait_wsl_distro = effective_wsl_distro.clone();
-        let wait_app_paths = self.app_paths.clone();
-        // 原生 CLI 缺失判定（WSL）所需的上下文：发号的 resume id 要随告警一起带回
-        // app 侧写墓碑，否则 launch_history 里留着一个从未存在过的会话 id，重启恢复
-        // 会拿它去 `claude --resume`。
-        let wait_is_wsl = wsl.is_some();
-        let wait_cli_tool_id = cli_tool.as_id().to_string();
-        let wait_launch_id = launch_id.map(str::to_string);
-        let wait_issued_resume_id = issued_session_id.clone();
-        crate::pty::thread::spawn_named("cc-panes-pty-wait", move || {
-            let waited_exit_code = match process_for_wait.wait() {
-                Ok(status) => Some(status.code().unwrap_or(-1)),
-                Err(error) => { warn!(%error, session_id = %sid, "PTY wait failed; no exit proof available"); None }
-            };
-            let process_exit_code = waited_exit_code.unwrap_or(-1);
-            // Closing the ConPTY master signals EOF while the reader is still draining.
-            // The final exit event follows every queued output event.
-            wait_output_flow.release();
-            process_for_wait.close_output();
-            if reader_thread.join().is_err() {
-                warn!(session_id = %sid, "PTY reader failed before output drained");
-            }
-            if batch_thread.join().is_err() {
-                warn!(session_id = %sid, "PTY output batcher failed before exit");
-            }
-            if let Ok(mut stored_exit_code) = wait_exit_code.lock() {
-                *stored_exit_code = waited_exit_code;
-            }
-            info!(session_id = %sid, exit_code = process_exit_code, "PTY process exited");
-            if let Some(cleanup) = wait_pi_managed_state_cleanup.as_ref() {
-                cleanup.cleanup();
-            }
-            if let Some(cleanup) = wait_wsl_pi_state_cleanup.as_ref() {
-                cleanup.cleanup();
-            }
-
-            // resume 启动失败取证：resume 会话在 120s 内退出（ConPTY exit code 不可靠，
-            // 时间窗 + 错误特征匹配是主信号）。tail 可能含用户 prompt/模型输出，
-            // 仅在命中错误特征或非零退出时记录，且限 20 行。
-            if let Some((resume_id, cli_tool_id, command_line)) = wait_resume_diag.as_ref() {
-                let elapsed = wait_spawned_at.elapsed();
-                if process_exit_code != 0 || elapsed < std::time::Duration::from_secs(120) {
-                    let tail = wait_output_buffer
-                        .lock()
-                        .map(|buf| buf.get_recent(20))
-                        .unwrap_or_default();
-                    let joined = tail.join("\n").to_lowercase();
-                    let matched_pattern = [
-                        "no conversation found",
-                        "session not found",
-                        "cannot resume",
-                        "not found in",
-                        "error",
-                    ]
-                    .iter()
-                    .find(|pattern| joined.contains(*pattern))
-                    .copied();
-                    let include_tail = matched_pattern.is_some() || process_exit_code != 0;
-                    warn!(
-                        session_id = %sid,
-                        resume_id = %resume_id,
-                        cli_tool = %cli_tool_id,
-                        exit_code = process_exit_code,
-                        elapsed_ms = elapsed.as_millis() as u64,
-                        matched_pattern = ?matched_pattern,
-                        command = %command_line,
-                        tail = ?include_tail.then_some(tail),
-                        "resume session exited shortly after launch (heuristic; manual quit also triggers this)"
-                    );
-                    // 失败画面不进冷重放（必须在下方 terminal-exit 之前登记：daemon 收到
-                    // exit 就同步落盘 .output）。否则下次重启会把这句报错当「Session
-                    // restored」原样重放，而它根本不是对话内容。
-                    if should_suppress_cold_replay(matched_pattern, elapsed) {
-                        if let Ok(mut suppressed) = cold_replay_suppressed_for_wait.lock() {
-                            suppressed.insert(sid.clone(), Instant::now());
-                        }
-                        info!(
-                            session_id = %sid,
-                            matched_pattern = ?matched_pattern,
-                            "resume failure output excluded from cold replay"
-                        );
-                    }
-                    // resume 失败可见化（docs/86 A4）：此前只有上面这条后端 WARN，
-                    // 前端零提示，表现为「标签一闪即空」。判据比 WARN 更窄——
-                    // 必须命中错误特征，手动退出（exit 0 无错误输出）不误报。
-                    if matched_pattern.is_some() {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            let _ = wait_emitter.emit(
-                                EV::TERMINAL_LAUNCH_WARNING,
-                                serde_json::json!({
-                                    "kind": "resumeLaunchFailed",
-                                    "sessionId": sid.clone(),
-                                    "resumeId": resume_id,
-                                    "cliTool": cli_tool_id,
-                                    "exitCode": process_exit_code,
-                                    "matchedPattern": matched_pattern,
-                                }),
-                            );
-                        }));
-                    }
-                }
-            }
-
-            // 原生 CLI 缺失（WSL）：解析前置块只找到 Windows shim 时打固定标记后
-            // `exit 127`。主判据是输出尾部的标记行；exit code 只作佐证——实测 127 经
-            // scope/wsl.exe 转发到这里已是 1，不能拿它当信号，也不设时间窗（Ctrl+C、
-            // 慢启动后立刻退出都会落进时间窗）。告警带上发号的 resume id，app 侧据此
-            // 写墓碑 + 把这次启动记成 failed（重启恢复不再把它算作 resumed）。
-            if wait_is_wsl {
-                let tail = wait_output_buffer
-                    .lock()
-                    .map(|buf| buf.get_recent(40))
-                    .unwrap_or_default();
-                if let Some(missing_cli) = wsl_codex::detect_native_cli_missing(&tail) {
-                    let fix_hint = wsl_codex::native_cli_install_hint(&missing_cli);
-                    warn!(
-                        session_id = %sid,
-                        cli_tool = %wait_cli_tool_id,
-                        missing_cli = %missing_cli,
-                        distro = ?wait_wsl_distro,
-                        exit_code = process_exit_code,
-                        issued_resume_id = ?wait_issued_resume_id,
-                        "WSL launch failed: no native Linux CLI on PATH (marker matched)"
-                    );
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _ = wait_emitter.emit(
-                            EV::TERMINAL_LAUNCH_WARNING,
-                            serde_json::json!({
-                                "kind": "nativeCliMissing",
-                                "sessionId": sid.clone(),
-                                "launchId": wait_launch_id,
-                                "cliTool": wait_cli_tool_id,
-                                "missingCli": missing_cli,
-                                "runtimeKind": wait_runtime_kind,
-                                "wslDistro": wait_wsl_distro,
-                                "exitCode": process_exit_code,
-                                "reason": "native-cli-missing",
-                                "issuedResumeId": wait_issued_resume_id,
-                                "fixHint": fix_hint,
-                            }),
-                        );
-                    }));
-                }
-            }
-
-            // 标记为已退出
-            wait_paste_ready.store(false, Ordering::Release);
-            // 拆除释放（B-1）：进程自己结束时 reader 可能正 park 着——它在等 ACK，
-            // 而没人会再来 ACK，于是要空等一整个失效窗口才发现 PTY 已关。放行让它
-            // 立刻走到 read() 拿到 EOF 并退出循环。
-            wait_output_flow.release();
-            {
-                let mut s = exit_status.lock().unwrap_or_else(|e| {
-                    warn!("exit_status lock poisoned, using fallback value");
-                    e.into_inner()
-                });
-                *s = SessionStatus::Exited;
-            }
-            let wait_state_machine = wait_machines.lock().ok().and_then(|slot| slot.clone());
-            if let Some(sm) = wait_state_machine.as_ref() {
-                sm.force_exited(&sid);
-            }
-            // F5：会话结束清掉徽章旁路条目，最终状态 emit 自然带 None
-            wait_osc_store.write().remove(&sid);
-            wait_policy_store.write().remove(&sid);
-            wait_memory_store.write().remove(&sid);
-
-            let archive_lines = wait_output_buffer.lock().map(|buffer| buffer.get_recent(0));
-            if let Ok(lines) = archive_lines {
-                if let Err(error) = output_archive::persist(&wait_app_paths, &sid, &lines, waited_exit_code) {
-                    warn!(session_id = %sid, %error, "failed to archive completed terminal output");
-                }
-            } else {
-                warn!(session_id = %sid, "cannot archive terminal output: buffer lock poisoned");
-            }
-            // 发送退出通知
-            wait_notifier.notify_session_exited(&sid, process_exit_code);
-            wait_notifier.cleanup_session(&sid);
-
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = wait_emitter.emit(
-                    EV::TERMINAL_EXIT,
-                    serde_json::to_value(&TerminalExit {
-                        session_id: sid.clone(),
-                        exit_code: process_exit_code,
-                    })
-                    .unwrap_or_default(),
-                );
-            }));
-
-            // 发送最终状态
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = wait_emitter.emit(
-                    EV::TERMINAL_STATUS,
-                    serde_json::to_value(build_session_status_info(
-                        sid.clone(),
-                        SessionStatus::Exited,
-                        current_epoch_millis(),
-                        Some(wait_pid),
-                        Some(process_exit_code),
-                        wait_state_machine.as_ref(),
-                        Some(&wait_osc_store),
-                        Some(&wait_policy_store),
-                        Some(&wait_memory_store),
-                        Some(wait_runtime_kind.as_str()),
-                        wait_wsl_distro.as_deref(),
-                    ))
-                    .unwrap_or_default(),
-                );
-            }));
-
-            // 延迟清理会话：等待读取线程完成后移除 session，
-            // 防止僵尸会话永久驻留在 HashMap 中
-            // 自然退出也要清理 per-session 输入锁，否则长期运行下每个已退出
-            // 会话都会残留一个 Arc<Mutex<()>>（此前仅 kill() 清理）。
-            if let Ok(mut input_mutexes) = input_mutexes_for_wait.lock() {
-                input_mutexes.remove(&sid);
-            }
-            crate::services::redact_gateway::RedactGateway::global().release_session(&sid);
-            if let Ok(mut sessions) = sessions_for_wait.lock() {
-                // 移除前保存 output_buffer 到 dead_buffers，供事后读取
-                if let Some(session) = sessions.remove(&sid) {
-                    let exit_code = Arc::clone(&session.exit_code);
-                    // 会话退出后仍保留足够输出供用户回看，5 分钟后清理。
-                    if let Ok(mut buf) = session.output_buffer.lock() {
-                        buf.shrink(DEAD_OUTPUT_MAX_LINES, DEAD_OUTPUT_MAX_BYTES);
-                    }
-                    if let Ok(mut replay) = session.replay_buffer.lock() {
-                        replay.shrink(DEAD_REPLAY_MAX_BYTES);
-                    }
-                    if let Ok(mut dead) = dead_buffers_for_wait.lock() {
-                        dead.insert(
-                            sid.clone(),
-                            DeadBufferEntry {
-                                output_buffer: session.output_buffer,
-                                replay_buffer: session.replay_buffer,
-                                created_at: Instant::now(),
-                                exit_code,
-                                pid: Some(wait_pid),
-                                last_output_at: current_epoch_millis(),
-                            },
-                        );
-                    }
-                }
-            }
-            wsl_codex::cleanup_session_mcp_configs(&wait_data_dir, &sid);
-        }).map_err(|error| launch_threads::spawn_error("process waiter", error))?;
+        exit_waiter::ExitWaiter {
+            session_id: session_id.clone(),
+            process: process_for_wait,
+            pid: session_pid,
+            spawned_at: Instant::now(),
+            reader_thread,
+            batch_thread,
+            emitter,
+            notifier,
+            status,
+            exit_code: exit_code.clone(),
+            output_buffer: output_buffer.clone(),
+            paste_ready,
+            output_flow,
+            sessions: Arc::clone(&self.sessions),
+            dead_buffers: Arc::clone(&self.dead_buffers),
+            cold_replay_suppressed: Arc::clone(&self.cold_replay_suppressed),
+            input_mutexes: Arc::clone(&self.input_mutexes),
+            state_machine: self.state_machine.clone(),
+            osc_progress_store: Arc::clone(&self.osc_progress_store),
+            resource_policy_store: Arc::clone(&self.resource_policy_store),
+            job_memory_store: Arc::clone(&self.job_memory_warning_store),
+            runtime_kind: runtime_kind.to_string(),
+            wsl_distro: effective_wsl_distro.clone(),
+            data_dir: self.app_paths.data_dir().to_path_buf(),
+            app_paths: self.app_paths.clone(),
+            pi_state_cleanup: wait_pi_managed_state_cleanup,
+            wsl_pi_state_cleanup: wait_wsl_pi_state_cleanup,
+            resume_diag,
+            is_wsl: wsl.is_some(),
+            cli_tool_id: cli_tool.as_id().to_string(),
+            launch_id: launch_id.map(str::to_string),
+            issued_resume_id: issued_session_id.clone(),
+        }
+        .spawn()?;
         launch_guard.disarm();
 
         log_launch_stage(
