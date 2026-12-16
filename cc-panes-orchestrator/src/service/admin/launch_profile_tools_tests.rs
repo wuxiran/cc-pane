@@ -25,7 +25,7 @@ fn test_normalize_cli_launcher_tool_id_rejects_none_and_unknown() {
     assert!(normalize_cli_launcher_tool_id("none", &supported)
         .unwrap_err()
         .contains("does not have a launcher"));
-    assert!(normalize_cli_launcher_tool_id("reclaude", &supported)
+    assert!(normalize_cli_launcher_tool_id("claude-wrapper", &supported)
         .unwrap_err()
         .contains("Unknown cliToolId"));
 }
@@ -33,10 +33,10 @@ fn test_normalize_cli_launcher_tool_id_rejects_none_and_unknown() {
 #[test]
 fn test_normalize_cli_launcher_override_command_trims_quotes_and_clears_blank() {
     assert_eq!(
-        normalize_cli_launcher_override_command(r#" "C:\Program Files\reclaude.exe" "#)
+        normalize_cli_launcher_override_command(r#" "C:\Program Files\claude-wrapper.exe" "#)
             .unwrap()
             .as_deref(),
-        Some(r"C:\Program Files\reclaude.exe")
+        Some(r"C:\Program Files\claude-wrapper.exe")
     );
     assert_eq!(
         normalize_cli_launcher_override_command("   ").unwrap(),

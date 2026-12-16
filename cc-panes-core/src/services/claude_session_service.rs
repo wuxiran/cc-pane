@@ -10,8 +10,10 @@ use crate::utils::{encode_claude_project_path, is_claude_project_match};
 use chrono::{DateTime, Local};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::hash_map::{DefaultHasher, Entry};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -259,133 +261,166 @@ pub fn read_session_usage(
     jsonl_path: &Path,
     from_byte_offset: u64,
 ) -> Result<(Vec<UsageEntry>, u64), String> {
-    scan_session_from(jsonl_path, from_byte_offset).map(|(scan, offset)| (scan.entries, offset))
+    let mut usage = ClaudeUsageScan::default();
+    let offset = usage.read(jsonl_path, from_byte_offset)?;
+    Ok((usage.finish().entries, offset))
 }
 
 /// 完整扫描一份 Claude 转录：用量（按 message.id 去重）+ 用户提问 + 时间跨度。
 pub fn scan_session_usage(jsonl_path: &Path) -> Result<SessionUsageScan, String> {
-    scan_session_from(jsonl_path, 0).map(|(scan, _)| scan)
+    scan_session_copies(&[jsonl_path.to_path_buf()])
 }
 
-fn scan_session_from(
-    jsonl_path: &Path,
-    from_byte_offset: u64,
-) -> Result<(SessionUsageScan, u64), String> {
-    let mut file = File::open(jsonl_path).map_err(|e| e.to_string())?;
-    let len = file.metadata().map_err(|e| e.to_string())?.len();
-    let start = from_byte_offset.min(len);
-    file.seek(SeekFrom::Start(start))
-        .map_err(|e| e.to_string())?;
-
-    let mut reader = BufReader::new(file);
-    let mut offset = start;
-    let mut scan = SessionUsageScan::default();
-    // 去重：Claude Code 把同一条 assistant 消息按 content block 拆成多行写入，
-    // 每行都带同一个 message.id 和同一份 usage；流式渐进更新也会重写同 id 行。
-    // 不按 (message.id, requestId) 去重会重复计数（实测可虚高 2 倍以上）。
-    // 同 key 后写覆盖先写——渐进更新的最后一行才是该消息的最终 usage。
-    let mut entry_index_by_key: HashMap<(String, Option<String>), usize> = HashMap::new();
-    let mut activity = ClaudeActivityState::default();
-
-    loop {
-        let mut buf = Vec::new();
-        let read = reader
-            .read_until(b'\n', &mut buf)
-            .map_err(|e| e.to_string())?;
-        if read == 0 {
-            break;
-        }
-        if !buf.ends_with(b"\n") {
-            break;
-        }
-        let line_offset = offset;
-        offset += read as u64;
-
-        let line = String::from_utf8_lossy(&buf);
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        match serde_json::from_str::<Value>(trimmed) {
-            Ok(json) => {
-                observe_claude_activity(&json, &mut scan, &mut activity);
-                let Some(entry) = extract_claude_usage(&json).filter(|entry| !entry.is_empty())
-                else {
-                    continue;
-                };
-                match claude_usage_dedup_key(&json) {
-                    Some(key) => match entry_index_by_key.get(&key) {
-                        Some(&index) => scan.entries[index] = entry,
-                        None => {
-                            entry_index_by_key.insert(key, scan.entries.len());
-                            scan.entries.push(entry);
-                        }
-                    },
-                    // 无 message.id 的行（罕见/旧格式）无法去重，按原样累加
-                    None => scan.entries.push(entry),
-                }
-            }
-            Err(error) => {
-                warn!(
-                    path = %jsonl_path.display(),
-                    offset = line_offset,
-                    err = %error,
-                    "Skipping invalid Claude jsonl line"
-                );
-            }
-        }
+/// 同一会话的几份副本合成一次扫描：每条消息只算一次，各副本独有的消息都算上。
+/// 换账号时会复制会话文件，之后每一份都可能各自续写，所以不能只取最长的一份。
+pub fn scan_session_copies(copies: &[PathBuf]) -> Result<SessionUsageScan, String> {
+    let mut usage = ClaudeUsageScan::default();
+    for path in copies {
+        usage.read(path, 0)?;
     }
+    Ok(usage.finish())
+}
 
-    // 只有子代理消息、没有主线消息的文件才是子代理转录；
-    // 旧版 Claude Code 把 sidechain 行写进主会话文件，那种文件仍是主会话。
-    scan.is_sidechain = activity.saw_sidechain && !activity.saw_main;
-    Ok((scan, offset))
+/// 一条记录的身份，副本之间相同。
+#[derive(PartialEq, Eq, Hash)]
+enum RecordKey {
+    Message(String, Option<String>),
+    Uuid(String),
+    /// 没有 id 的旧格式：整行内容的哈希，加上它在本文件里第几次出现。
+    /// 同一文件里重复的行照旧各算一次，副本之间按次序对上。
+    Line(u64, usize),
 }
 
 #[derive(Default)]
-struct ClaudeActivityState {
-    seen_prompt_uuids: HashSet<String>,
+struct ClaudeUsageScan {
+    scan: SessionUsageScan,
+    /// 值为 `entries` 下标与提供该值的文件序号。
+    entry_by_key: HashMap<RecordKey, (usize, usize)>,
+    seen_prompts: HashSet<RecordKey>,
+    files_read: usize,
     saw_sidechain: bool,
     saw_main: bool,
 }
 
-fn block_type(block: &Value) -> Option<&str> {
-    block.get("type").and_then(Value::as_str)
+impl ClaudeUsageScan {
+    /// 从 `from_byte_offset` 读到最后一个完整行，返回读到的位置。
+    fn read(&mut self, jsonl_path: &Path, from_byte_offset: u64) -> Result<u64, String> {
+        let mut file = File::open(jsonl_path).map_err(|e| e.to_string())?;
+        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        let mut offset = from_byte_offset.min(len);
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| e.to_string())?;
+
+        self.files_read += 1;
+        let mut reader = BufReader::new(file);
+        let mut repeated_lines: HashMap<u64, usize> = HashMap::new();
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            let read = reader
+                .read_until(b'\n', &mut buf)
+                .map_err(|e| e.to_string())?;
+            if read == 0 || !buf.ends_with(b"\n") {
+                return Ok(offset);
+            }
+            let line_offset = offset;
+            offset += read as u64;
+
+            let line = String::from_utf8_lossy(&buf);
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(json) => self.observe(&json, || {
+                    let mut hasher = DefaultHasher::new();
+                    trimmed.hash(&mut hasher);
+                    let hash = hasher.finish();
+                    let seen = repeated_lines.entry(hash).or_default();
+                    *seen += 1;
+                    RecordKey::Line(hash, *seen)
+                }),
+                Err(error) => {
+                    warn!(
+                        path = %jsonl_path.display(),
+                        offset = line_offset,
+                        err = %error,
+                        "Skipping invalid Claude jsonl line"
+                    );
+                }
+            }
+        }
+    }
+
+    fn observe(&mut self, json: &Value, line_key: impl FnOnce() -> RecordKey) {
+        if matches!(
+            json.get("type").and_then(Value::as_str),
+            Some("user" | "assistant")
+        ) {
+            if json.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                self.saw_sidechain = true;
+            } else {
+                self.saw_main = true;
+            }
+        }
+        if let Some(ms) = json
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_timestamp_ms)
+        {
+            self.scan.observe_timestamp(ms);
+        }
+        // 只有 `type: user` 会是提问，用量只在 assistant 行，一行不会两样都占。
+        if is_claude_user_prompt(json) {
+            let key = json
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map_or_else(line_key, |uuid| RecordKey::Uuid(uuid.to_string()));
+            if self.seen_prompts.insert(key) {
+                self.scan.turn_dates.push(usage_date(json));
+            }
+        } else if let Some(entry) = extract_claude_usage(json).filter(|entry| !entry.is_empty()) {
+            self.record(
+                claude_usage_dedup_key(json)
+                    .map_or_else(line_key, |(id, request)| RecordKey::Message(id, request)),
+                entry,
+            );
+        }
+    }
+
+    /// 去重：Claude Code 把同一条 assistant 消息按 content block 拆成多行写入，
+    /// 每行都带同一个 message.id 和同一份 usage；流式渐进更新也会重写同 id 行。
+    /// 不按 (message.id, requestId) 去重会重复计数（实测可虚高 2 倍以上）。
+    /// 同一文件里后写覆盖先写——渐进更新的最后一行才是该消息的最终 usage；
+    /// 副本之间没有先后可言，取数字大的（另一份可能在消息写完之前就被复制走了）。
+    fn record(&mut self, key: RecordKey, entry: UsageEntry) {
+        let file = self.files_read;
+        match self.entry_by_key.entry(key) {
+            Entry::Occupied(mut slot) => {
+                let (index, owner) = *slot.get();
+                let current = &mut self.scan.entries[index];
+                if owner == file || entry.token_total() > current.token_total() {
+                    *current = entry;
+                    slot.insert((index, file));
+                }
+            }
+            Entry::Vacant(slot) => {
+                slot.insert((self.scan.entries.len(), file));
+                self.scan.entries.push(entry);
+            }
+        }
+    }
+
+    fn finish(mut self) -> SessionUsageScan {
+        // 只有子代理消息、没有主线消息的文件才是子代理转录；
+        // 旧版 Claude Code 把 sidechain 行写进主会话文件，那种文件仍是主会话。
+        self.scan.is_sidechain = self.saw_sidechain && !self.saw_main;
+        self.scan
+    }
 }
 
-/// 时间跨度 + 用户提问（「轮消息」）。
-fn observe_claude_activity(
-    json: &Value,
-    scan: &mut SessionUsageScan,
-    state: &mut ClaudeActivityState,
-) {
-    if matches!(
-        json.get("type").and_then(Value::as_str),
-        Some("user" | "assistant")
-    ) {
-        if json.get("isSidechain").and_then(Value::as_bool) == Some(true) {
-            state.saw_sidechain = true;
-        } else {
-            state.saw_main = true;
-        }
-    }
-    if let Some(ms) = json
-        .get("timestamp")
-        .and_then(Value::as_str)
-        .and_then(parse_timestamp_ms)
-    {
-        scan.observe_timestamp(ms);
-    }
-    if !is_claude_user_prompt(json) {
-        return;
-    }
-    if let Some(uuid) = json.get("uuid").and_then(Value::as_str) {
-        if !state.seen_prompt_uuids.insert(uuid.to_string()) {
-            return;
-        }
-    }
-    scan.turn_dates.push(usage_date(json));
+fn block_type(block: &Value) -> Option<&str> {
+    block.get("type").and_then(Value::as_str)
 }
 
 /// 真人输入的一条 prompt：`type: user`，排除工具结果、元消息、子代理、

@@ -7083,7 +7083,7 @@
             "type": "string"
           },
           "command": {
-            "description": "要用于新本地会话的可执行程序路径或命令名，例如 reclaude 或 C:\\...\\reclaude.exe。",
+            "description": "要用于新本地会话的可执行程序路径或命令名，例如 claude-wrapper 或 C:\\...\\claude-wrapper.exe。",
             "type": "string"
           }
         },

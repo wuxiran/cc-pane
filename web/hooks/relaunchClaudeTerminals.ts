@@ -1,5 +1,5 @@
-// 「重启并续接」Claude 会话：用 rec 切换账号后，已在跑的会话仍挂在旧账号的
-// CLAUDE_CONFIG_DIR 上。这里把它们原地关掉重开（rec 启动时重新读当前账号），
+// 「重启并续接」Claude 会话：切换账号后，已在跑的会话仍挂在旧账号的
+// CLAUDE_CONFIG_DIR 上。这里把它们原地关掉重开（启动时重新读当前账号），
 // 并先让后端把 transcript 复制到当前账号目录，使 `--resume <id>` 能续上原对话。
 import "@/i18n/tabContextMenuResources";
 import i18n from "@/i18n";

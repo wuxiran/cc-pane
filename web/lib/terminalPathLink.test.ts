@@ -110,7 +110,7 @@ describe("parseTerminalPathReference", () => {
   });
 
   it.each([
-    "../../../../../.rec/claude/accounts/54294/config/projects/-Users-wuxiran-Library-...",
+    "../../../../../.cfg/claude/accounts/54294/config/projects/-Users-wuxiran-Library-...",
     "../../../../../../../private/tmp/claude-501/…",
     "src/…/App.tsx",
   ])("rejects paths the TUI already truncated: %s", (input) => {
@@ -150,7 +150,7 @@ describe("findTerminalPathLinks", () => {
   });
 
   it("does not link truncated Claude Code tool lines", () => {
-    const line = "  L Read ../../../../../.rec/claude/accounts/54294/config/projects/-Users-wuxiran-Library-…";
+    const line = "  L Read ../../../../../.cfg/claude/accounts/54294/config/projects/-Users-wuxiran-Library-…";
     expect(findTerminalPathLinks(line, HOST_OPTIONS)).toEqual([]);
   });
 
@@ -399,7 +399,7 @@ describe("TerminalPathLinkProvider", () => {
   });
 
   it("validates the joined soft-wrapped path, not a half of it", async () => {
-    const first = "L Read ~/.rec/claude/";
+    const first = "L Read ~/.cfg/claude/";
     const terminal = createTerminal([
       { text: first, isWrapped: false },
       { text: "projects/session.jsonl", isWrapped: true },
@@ -411,7 +411,7 @@ describe("TerminalPathLinkProvider", () => {
       provider.provideLinks(2, resolve);
     });
 
-    expect(validate).toHaveBeenCalledWith(expect.objectContaining({ path: "~/.rec/claude/projects/session.jsonl" }));
+    expect(validate).toHaveBeenCalledWith(expect.objectContaining({ path: "~/.cfg/claude/projects/session.jsonl" }));
     expect(links?.[0].range.start.y).toBe(1);
     expect(links?.[0].range.end.y).toBe(2);
   });

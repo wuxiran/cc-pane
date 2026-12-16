@@ -1,5 +1,5 @@
 // 「重启并续接」：把运行中的终端 leaf 原地（原面板、原标签位置）关掉重开，
-// 带 resumeId 续上原对话。典型场景：用 rec 切换了 Claude 账号，已运行的会话
+// 带 resumeId 续上原对话。典型场景：切换了 Claude 账号，已运行的会话
 // 仍挂在旧账号的 CLAUDE_CONFIG_DIR 上，必须重新拉起才会落到新账号。
 //
 // 与冷恢复（terminalColdRestoreActions.ts）同一套路：先从 leaf 摘掉 sessionId，
@@ -57,7 +57,7 @@ export function createTerminalRelaunchActions(
                 tab.launchClaude,
               );
               if (cliTool !== "claude") continue;
-              // 只处理本机会话：rec 账号目录只在本机，SSH/WSL 不受影响。
+              // 只处理本机会话：额外账号目录只在本机，SSH/WSL 不受影响。
               if (leaf.ssh || leaf.wsl || tab.ssh || tab.wsl) continue;
               seenSessions.add(leaf.sessionId);
               targets.push({

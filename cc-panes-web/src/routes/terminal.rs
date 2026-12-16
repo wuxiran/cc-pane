@@ -573,15 +573,20 @@ pub struct PrepareClaudeRelaunchBody {
     pub resume_ids: Vec<String>,
 }
 
-/// POST /api/sessions/prepare-claude-relaunch — 「重启并续接」前把 transcript 迁到 rec 当前账号
+/// POST /api/sessions/prepare-claude-relaunch — 「重启并续接」前把 transcript 复制到当前账号
 pub async fn prepare_claude_relaunch(
+    State(state): State<AppState>,
     Json(body): Json<PrepareClaudeRelaunchBody>,
 ) -> Result<
     Json<cc_panes_core::services::claude_account_migration::PrepareClaudeRelaunchResult>,
     (StatusCode, String),
 > {
+    let account_dirs = state.settings_service.get_settings().account_dirs;
     tokio::task::spawn_blocking(move || {
-        cc_panes_core::services::claude_account_migration::prepare_claude_relaunch(&body.resume_ids)
+        cc_panes_core::services::claude_account_migration::prepare_claude_relaunch(
+            &account_dirs,
+            &body.resume_ids,
+        )
     })
     .await
     .map(Json)

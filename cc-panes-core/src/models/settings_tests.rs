@@ -852,14 +852,14 @@ fn cli_launcher_settings_returns_trimmed_command() {
         overrides: HashMap::from([(
             "claude".to_string(),
             CliLauncherOverride {
-                command: "  C:\\Tools\\reclaude.exe  ".to_string(),
+                command: "  C:\\Tools\\claude-wrapper.exe  ".to_string(),
             },
         )]),
     };
 
     assert_eq!(
         settings.command_for("claude"),
-        Some("C:\\Tools\\reclaude.exe")
+        Some("C:\\Tools\\claude-wrapper.exe")
     );
     assert_eq!(settings.command_for("codex"), None);
 }
@@ -871,7 +871,7 @@ fn cli_launcher_merge_missing_defaults_removes_blank_commands() {
             (
                 " claude ".to_string(),
                 CliLauncherOverride {
-                    command: "  reclaude  ".to_string(),
+                    command: "  claude-wrapper  ".to_string(),
                 },
             ),
             (
@@ -892,6 +892,6 @@ fn cli_launcher_merge_missing_defaults_removes_blank_commands() {
     settings.merge_missing_defaults();
 
     assert_eq!(settings.overrides.len(), 1);
-    assert_eq!(settings.command_for("claude"), Some("reclaude"));
+    assert_eq!(settings.command_for("claude"), Some("claude-wrapper"));
     assert_eq!(settings.command_for("codex"), None);
 }

@@ -288,6 +288,7 @@ async fn async_main(worker_threads: usize) -> anyhow::Result<()> {
             None => SettingsService::new(),
         },
     );
+    cc_panes_core::services::account_dirs::register_settings_source(&settings_service);
     let ws_emitter = Arc::new(WsEmitter::new());
     let TerminalParts {
         terminal_backend,

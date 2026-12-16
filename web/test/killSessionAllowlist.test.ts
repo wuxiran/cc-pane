@@ -43,7 +43,7 @@ const ALLOWED_KILL_SESSION_FILES = {
   "hooks/coldTerminalRestore.ts":
     "冷恢复（docs/81）：claims-unsupported 时用户显式确认的「杀旧建新」，杀的是已认领不了的旧 PTY",
   "hooks/relaunchClaudeTerminals.ts":
-    "重启并续接：用户确认后原位杀旧 Claude PTY 再按 resumeId 重开（rec 切号后落到新账号）；先摘 sessionId 再杀，reason=relaunch 保留标签，杀失败回滚",
+    "重启并续接：用户确认后原位杀旧 Claude PTY 再按 resumeId 重开（切换账号后落到新账号）；先摘 sessionId 再杀，reason=relaunch 保留标签，杀失败回滚",
 
   // ── 回收类（reason 落 orphan-reclaim，前端保留标签） ───────
   "hooks/useOrphanSessionReconciler.ts":

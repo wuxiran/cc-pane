@@ -172,6 +172,13 @@ impl SettingsService {
         next.main_window = current.main_window.clone();
         next.wallpaper.keep_legacy_from(&current.wallpaper);
         next.merge_missing_defaults();
+        // Only check an actual change: a hand-edited bad entry must not block other settings.
+        if next.account_dirs != current.account_dirs {
+            if let Some(home) = dirs::home_dir() {
+                crate::services::account_dirs::validate(&next.account_dirs, &home)
+                    .map_err(anyhow::Error::msg)?;
+            }
+        }
         // Hold the same cross-process lock across the OS change, atomic
         // config replacement and possible rollback. Never register on reload.
         if let Some((_, new)) = registration {
@@ -247,6 +254,10 @@ impl Default for SettingsService {
         Self::new()
     }
 }
+
+#[cfg(test)]
+#[path = "settings_account_dirs_tests.rs"]
+mod account_dirs_tests;
 
 #[cfg(test)]
 #[path = "settings_service_tests.rs"]

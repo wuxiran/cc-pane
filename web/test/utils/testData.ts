@@ -204,6 +204,7 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
     cliLaunchers: {
       overrides: {},
     },
+    accountDirs: { clis: {} },
     layoutSwitcher: {
       windowX: null,
       windowY: null,

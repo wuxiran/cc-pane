@@ -28,6 +28,7 @@ pub mod bot_mesh;
 pub mod bot_service;
 pub use bot_mesh::BotMeshService;
 pub use bot_service::{Bot, BotService, BotSummary};
+pub mod account_dirs;
 pub mod boundary_events;
 pub mod chat_handoff;
 pub mod claude_account_migration;
