@@ -312,62 +312,9 @@ pub fn desktop_required(id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod ccpanes_mcp_server_tests {
-    use super::ccpanes_mcp_server;
-
-    #[test]
-    fn chat_mcp_url_names_the_calling_chat() {
-        let server = ccpanes_mcp_server(4000, "tok", "tab-1 /x");
-        assert_eq!(
-            server["url"],
-            "http://127.0.0.1:4000/mcp?token=tok&acpChatId=tab-1%20%2Fx"
-        );
-        let anonymous = ccpanes_mcp_server(4000, "tok", "  ");
-        assert_eq!(anonymous["url"], "http://127.0.0.1:4000/mcp?token=tok");
-    }
-}
+#[path = "acp_engine_ccpanes_mcp_server_tests.rs"]
+mod ccpanes_mcp_server_tests;
 
 #[cfg(test)]
-mod engine_table_tests {
-    use super::*;
-
-    /// 新增引擎（适配器声明了 ACP，或加进 EXTRA_ENGINES）必须排进展示顺序，否则列表里看不到。
-    #[test]
-    fn every_engine_is_listed_exactly_once() {
-        let mut declared: Vec<&str> = descriptor::ALL
-            .iter()
-            .filter(|cli| cli.acp.is_some())
-            .map(|cli| cli.id)
-            .chain(EXTRA_ENGINES.iter().map(|engine| engine.id))
-            .collect();
-        let mut listed = ENGINE_ORDER.to_vec();
-        declared.sort_unstable();
-        listed.sort_unstable();
-        assert_eq!(declared, listed);
-    }
-
-    #[test]
-    fn registry_ids_map_to_built_in_engines() {
-        for (registry_id, engine) in [
-            ("claude-acp", "claude"),
-            ("codex-acp", "codex"),
-            ("gemini", "gemini"),
-            ("qwen-code", "qwen"),
-            ("opencode", "opencode"),
-            ("github-copilot-cli", "copilot"),
-            ("cursor", "cursor"),
-            ("kimi", "kimi"),
-            ("pi-acp", "pi"),
-            ("grok-build", "grok"),
-            ("kiro", "kiro"),
-            ("muse-code", "muse"),
-            ("antigravity-acp", "antigravity"),
-        ] {
-            assert_eq!(built_in_engine_for_registry_id(registry_id), Some(engine));
-        }
-        // 引擎 id 不等于注册表 id；没登记的不算内置
-        for other in ["claude", "jcode", "fx", "dsh", "goose"] {
-            assert_eq!(built_in_engine_for_registry_id(other), None, "{other}");
-        }
-    }
-}
+#[path = "acp_engine_engine_table_tests.rs"]
+mod engine_table_tests;
