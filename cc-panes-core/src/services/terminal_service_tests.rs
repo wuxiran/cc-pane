@@ -1996,14 +1996,10 @@ fn batch_end_seq_is_always_the_last_chunk_in_the_batch() {
 /// 少 take 一处，下一批会带着上一批的 seq 发出（陈旧 anchor）。
 #[test]
 fn all_three_batch_flush_paths_take_the_batch_end_seq() {
-    let source = include_str!("terminal_service.rs");
-    let batching = source
+    let batching = include_str!("terminal_service/output_batcher.rs")
         .split("let mut batch_end_seq: Option<u64> = None;")
         .nth(1)
-        .expect("batching thread must exist")
-        .split("// Codex 会话")
-        .next()
-        .expect("batching thread body");
+        .expect("batching thread must exist");
 
     assert_eq!(
         batching.matches("batch_end_seq.take()").count(),
