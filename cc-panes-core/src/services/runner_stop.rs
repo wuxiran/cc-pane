@@ -46,6 +46,14 @@ fn observe(inst: &RunnerInstance) -> Root {
     }
 }
 
+/// TCP and UDP ports are separate spaces: an unrelated process using the same
+/// number for the other transport does not keep this claim alive. IPv4 and IPv6
+/// stay interchangeable, since one wildcard listener can serve both.
+fn occupies(socket: &ListeningSocket, claim: &PortClaim) -> bool {
+    socket.port == claim.port
+        && socket.protocol.trim_end_matches('6') == claim.protocol.trim_end_matches('6')
+}
+
 impl RunnerService {
     pub fn kill_instance(&self, instance_id: &str) -> Result<bool, String> {
         let inst = self
@@ -101,8 +109,14 @@ impl RunnerService {
             return Ok(claims);
         }
         let ports: Vec<_> = claims.iter().map(|c| c.port).collect();
-        if !ports.is_empty() && !PortScanner::find_by_ports(&ports)?.is_empty() {
-            return Ok(claims);
+        if !ports.is_empty() {
+            let sockets = PortScanner::find_by_ports(&ports)?;
+            if claims
+                .iter()
+                .any(|c| sockets.iter().any(|s| occupies(s, c)))
+            {
+                return Ok(claims);
+            }
         }
         if !self.repo.finish_stop(inst, &Self::now())? {
             return self.repo.list_claims_by_instance(&inst.id);
@@ -115,7 +129,7 @@ impl RunnerService {
 mod tests {
     use super::*;
     use crate::repository::Database;
-    use std::net::TcpListener;
+    use std::net::{TcpListener, UdpSocket};
 
     #[test]
     fn retry_reconciles_only_confirmed_exit_and_clears_claims_atomically() {
@@ -134,8 +148,15 @@ mod tests {
         service.refresh_port_claims(&inst.id).unwrap();
         let running = || repo.get_instance(&inst.id).unwrap().unwrap();
         assert_eq!(running().status, RunnerInstanceStatus::Running);
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        // An unrelated UDP socket on the same port number stays open throughout;
+        // it must not be mistaken for the claimed TCP listener.
+        let (listener, port, _unrelated_udp) = loop {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            if let Ok(udp) = UdpSocket::bind(("127.0.0.1", port)) {
+                break (listener, port, udp);
+            }
+        };
         let claim = PortClaim {
             id: 0,
             instance_id: Some(inst.id.clone()),
