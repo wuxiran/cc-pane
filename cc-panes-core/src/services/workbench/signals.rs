@@ -358,6 +358,13 @@ impl WorkbenchService {
         Ok(())
     }
 
+    /// 转录末尾最后一条 AI 回复的原文；不知道转录在哪、或 CLI 的格式读不了时为 `None`。
+    pub fn transcript_last_reply(&self, session_id: &str) -> Option<String> {
+        let segment = self.repo.current_segment(session_id).ok()??;
+        let path = segment.transcript_path?;
+        digest::last_assistant_message(&segment.cli_tool, Path::new(&path))
+    }
+
     /// 状态机跃迁。返回值 = 是否值得刷新 fallback 摘要（一轮结束 / 等输入 / 报错 / 退出）。
     pub fn note_transition(
         &self,

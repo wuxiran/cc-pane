@@ -238,11 +238,10 @@ async fn turn_end_fallback_is_skipped_once_rich_notification_was_sent() {
 
     hook(&app, "prompt-before", serde_json::json!({}));
     assert!(app.turn_notify.is_marked(SID).is_none(), "新一轮开始清标记");
-    hook(
-        &app,
-        "turn-end",
-        serde_json::json!({ "last_assistant_message": "已停掉。" }),
-    );
+    app.state
+        .session_state_machine
+        .note_last_reply(SID, "已停掉。".to_string());
+    hook(&app, "turn-end", serde_json::json!({}));
     assert_eq!(
         calls(&app),
         vec![NotifierCall::TurnEnd {

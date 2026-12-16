@@ -896,7 +896,7 @@
       "name": "get_session_output"
     },
     {
-      "description": "查会话当前状态与最近输出时间；卡在审批框时 status=waitingInput 并带 pendingApproval。",
+      "description": "查会话当前状态与最近输出时间，带 lastPrompt（用户最后说的话）与 lastReply（AI 最后的回复，忙碌时可能是中途进展）；卡在审批框时 status=waitingInput 并带 pendingApproval。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1337,7 +1337,7 @@
       "name": "list_resume_sessions"
     },
     {
-      "description": "列出所有活跃终端会话：sessionId、status、lastOutputAt（卡审批框时带 pendingApproval），\n能定位到面板时另带 tabId、tabTitle、layoutId、layoutName、paneId、projectPath、cliTool。",
+      "description": "列出所有活跃终端会话：sessionId、status、lastOutputAt、lastPrompt / lastReply 预览（卡审批框时带 pendingApproval），\n能定位到面板时另带 tabId、tabTitle、layoutId、layoutName、paneId、projectPath、cliTool。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -2889,7 +2889,7 @@
       "name": "update_todo"
     },
     {
-      "description": "阻塞直到会话进入 waitFor 任一状态或超时；超时后再调即可续等。",
+      "description": "阻塞直到会话进入 waitFor 任一状态或超时，返回带 lastPrompt / lastReply；超时后再调即可续等。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -4822,7 +4822,7 @@
       "name": "get_session_output"
     },
     {
-      "description": "查会话当前状态与最近输出时间；卡在审批框时 status=waitingInput 并带 pendingApproval。",
+      "description": "查会话当前状态与最近输出时间，带 lastPrompt（用户最后说的话）与 lastReply（AI 最后的回复，忙碌时可能是中途进展）；卡在审批框时 status=waitingInput 并带 pendingApproval。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -5633,7 +5633,7 @@
       "name": "list_runner_profiles"
     },
     {
-      "description": "列出所有活跃终端会话：sessionId、status、lastOutputAt（卡审批框时带 pendingApproval），\n能定位到面板时另带 tabId、tabTitle、layoutId、layoutName、paneId、projectPath、cliTool。",
+      "description": "列出所有活跃终端会话：sessionId、status、lastOutputAt、lastPrompt / lastReply 预览（卡审批框时带 pendingApproval），\n能定位到面板时另带 tabId、tabTitle、layoutId、layoutName、paneId、projectPath、cliTool。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -7909,7 +7909,7 @@
       "name": "upsert_shared_mcp_server"
     },
     {
-      "description": "阻塞直到会话进入 waitFor 任一状态或超时；超时后再调即可续等。",
+      "description": "阻塞直到会话进入 waitFor 任一状态或超时，返回带 lastPrompt / lastReply；超时后再调即可续等。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

@@ -2037,6 +2037,16 @@ impl CliToolAdapter for CodexAdapter {
     // Codex 目前只暴露 SessionStart / PostToolUse 两个事件，其余 cc-pane 事件
     // 一律返回 None，由前端展示 unsupported_reason。
 
+    fn hook_turn_info(&self, payload: &serde_json::Value) -> crate::HookTurnInfo {
+        use crate::hook_turn::text_field;
+        crate::HookTurnInfo {
+            prompt: text_field(payload, &["prompt"]),
+            prompt_id: None,
+            transcript_path: text_field(payload, &["transcript_path"]),
+            last_reply: text_field(payload, &["last_assistant_message"]),
+        }
+    }
+
     fn map_cc_pane_event(&self, event: &CcPaneEvent) -> Option<NativeHookBinding> {
         match event {
             CcPaneEvent::SessionInit => {

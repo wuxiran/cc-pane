@@ -122,14 +122,19 @@ pub async fn handle_list_sessions(
 
     match query_all_session_statuses(&state).await {
         Ok(statuses) => {
+            let ids = statuses.iter().map(|s| s.session_id.clone()).collect();
+            let exchanges = session_exchanges(&state, ids, EXCHANGE_LIST_CHARS).await;
             let sessions: Vec<serde_json::Value> = statuses
                 .iter()
-                .map(|s| {
-                    serde_json::json!({
+                .zip(&exchanges)
+                .map(|(s, exchange)| {
+                    let mut value = serde_json::json!({
                         "sessionId": s.session_id,
                         "status": s.status,
                         "lastOutputAt": s.last_output_at,
-                    })
+                    });
+                    exchange.attach(&mut value);
+                    value
                 })
                 .collect();
             (
@@ -165,14 +170,15 @@ pub async fn handle_session_status(
     }
 
     match query_session_status(&state, &session_id).await {
-        Ok(Some(status)) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
+        Ok(Some(status)) => {
+            let mut value = serde_json::json!({
                 "sessionId": status.session_id,
                 "status": status.status,
                 "lastOutputAt": status.last_output_at,
-            })),
-        ),
+            });
+            attach_session_exchange(&state, &session_id, &mut value).await;
+            (StatusCode::OK, Json(value))
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!(ApiError {

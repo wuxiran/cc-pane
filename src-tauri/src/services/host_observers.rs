@@ -27,10 +27,23 @@ pub(super) fn observe_hook(app: &AppHandle, value: Value) {
     if let Some(recorder) = app.try_state::<Arc<HeavyCommandRecorder>>() {
         recorder.record_hook_event(&hook.session_id, &event, &hook.payload);
     }
-    if let Some(path) = hook.payload.get("transcript_path").and_then(Value::as_str) {
+    let turn = match (
+        app.try_state::<Arc<cc_cli_adapters::CliToolRegistry>>(),
+        app.try_state::<Arc<crate::services::LaunchHistoryService>>(),
+    ) {
+        (Some(registry), Some(history)) => {
+            crate::services::read_hook_turn(&registry, &history, &hook.session_id, &hook.payload)
+        }
+        _ => Default::default(),
+    };
+    if let Some(path) = turn.transcript_path.as_deref() {
         if let Some(index) = app.try_state::<Arc<SessionIndexService>>() {
             index.inner().learn_transcript_path(path);
         }
+    }
+    if let (cc_cli_adapters::CcPaneEvent::TurnEnd, Some(reply)) = (&event, turn.last_reply) {
+        orch.session_state_machine()
+            .note_last_reply(&hook.session_id, reply);
     }
     let (_, to) = orch.session_state_machine().on_mirrored_event(
         &hook.session_id,

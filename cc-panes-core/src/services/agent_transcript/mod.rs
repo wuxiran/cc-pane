@@ -49,7 +49,7 @@ pub fn read_agent_transcript(params: ReadAgentTranscriptParams) -> ReadAgentTran
 }
 
 /// 只认「一个安全的 id + 已知目录」，文件路径绝不来自调用方。
-fn native_transcript_file(cli: &str, session_id: &str) -> Option<PathBuf> {
+pub fn native_transcript_file(cli: &str, session_id: &str) -> Option<PathBuf> {
     match cli {
         "claude" => claude_codex::find_claude_file(session_id, &claude_session_roots()),
         "codex" => claude_codex::find_codex_file(session_id, &codex_session_roots()),

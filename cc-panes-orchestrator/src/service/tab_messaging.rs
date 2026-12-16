@@ -883,10 +883,17 @@ pub async fn list_sessions_json(state: &AppState) -> String {
     let provenance = snapshot
         .map(|snapshot| snapshot.provenance)
         .unwrap_or_default();
+    let ids = statuses
+        .iter()
+        .map(|status| status.info.session_id.clone())
+        .collect();
+    let exchanges = session_exchanges(state, ids, EXCHANGE_LIST_CHARS).await;
     let sessions: Vec<serde_json::Value> = statuses
         .iter()
-        .map(|status| {
+        .zip(&exchanges)
+        .map(|(status, exchange)| {
             let mut value = session_status_json(status);
+            exchange.attach(&mut value);
             let session_id = status.info.session_id.as_str();
             enrich_session_json(
                 &mut value,
