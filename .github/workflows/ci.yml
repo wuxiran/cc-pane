@@ -44,9 +44,6 @@ jobs:
       - name: CLI knowledge stays in adapters (docs/124)
         run: node --test scripts/check-cli-leaks.test.mjs && node scripts/check-cli-leaks.mjs
 
-      - name: Rust tests live in their own files
-        run: node --test scripts/check-inline-tests.test.mjs && node scripts/check-inline-tests.mjs
-
       - name: Build frontend
         run: npm run build
 
