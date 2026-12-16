@@ -11,6 +11,8 @@ use std::time::Duration;
 struct Changes {
     paths: HashSet<PathBuf>,
     error: Option<String>,
+    /// The OS reported lost events, so `paths` may miss some.
+    incomplete: bool,
 }
 
 /// Tracks writes as well as final contents, so editing then reverting during a
@@ -18,6 +20,8 @@ struct Changes {
 pub(super) struct CodeObserver {
     watcher: RecommendedWatcher,
     classifier: JoinHandle<Changes>,
+    #[cfg(unix)]
+    baseline: Option<super::source_stamps::SourceStamps>,
     root: PathBuf,
     tracked: HashSet<PathBuf>,
 }
@@ -26,9 +30,10 @@ impl CodeObserver {
     pub(super) fn start(root: &Path) -> AppResult<Self> {
         let tracked = tracked_paths(root)?;
         // Classifying paths runs Git. Doing that inside the notification callback
-        // stalls delivery, and macOS then drops events ("user dropped"): a build
-        // writing thousands of ignored files left the result Unknown. The
-        // callback only queues; a separate thread classifies.
+        // stalls delivery, and macOS then drops events ("user dropped") while a
+        // build writes thousands of ignored files. The callback only queues; a
+        // separate thread classifies. Events can still get lost on a starved
+        // machine, so `finish` falls back to comparing file metadata.
         let (sink, events) = mpsc::channel();
         let watch_root = root.to_path_buf();
         let watch_tracked = tracked.clone();
@@ -59,6 +64,9 @@ impl CodeObserver {
         Ok(Self {
             watcher,
             classifier,
+            // Only needed if events get lost; without it that stays Unknown.
+            #[cfg(unix)]
+            baseline: super::source_stamps::SourceStamps::capture(root).ok(),
             root: root.to_path_buf(),
             tracked,
         })
@@ -70,6 +78,8 @@ impl CodeObserver {
         let Self {
             watcher,
             classifier,
+            #[cfg(unix)]
+            baseline,
             root,
             tracked,
         } = self;
@@ -85,7 +95,19 @@ impl CodeObserver {
                 return Ok(true);
             }
         }
-        Ok(false)
+        if !changes.incomplete {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        if let Some(baseline) = baseline {
+            use super::source_stamps::{Comparison, SourceStamps};
+            match baseline.compare(&SourceStamps::capture(&root)?) {
+                Comparison::Unchanged => return Ok(false),
+                Comparison::Changed => return Ok(true),
+                Comparison::Inconclusive => {}
+            }
+        }
+        Err("Filesystem change notifications were incomplete".into())
     }
 }
 
@@ -134,7 +156,7 @@ fn record_event(
     }
     let event = match event {
         Ok(event) if event.need_rescan() => {
-            changes.error = Some("Filesystem change notifications were incomplete".into());
+            changes.incomplete = true;
             return;
         }
         Ok(event) => event,
@@ -257,7 +279,7 @@ fn tracked_paths(root: &Path) -> AppResult<HashSet<PathBuf>> {
     Ok(paths)
 }
 
-fn git_command(root: &Path) -> Command {
+pub(super) fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
     command.current_dir(root);
     for (key, _) in std::env::vars_os() {

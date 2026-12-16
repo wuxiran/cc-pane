@@ -29,3 +29,51 @@ fn a_nested_ignored_tree_is_classified_once_and_source_directories_are_kept() {
         ])
     );
 }
+
+/// macOS reports lost events as a rescan of the watched root.
+#[cfg(unix)]
+#[test]
+fn lost_events_fall_back_to_comparing_source_files() {
+    let outcome = |edit: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let git = |args: &[&str]| {
+            assert!(git_command(&root).args(args).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("code.rs"), "original").unwrap();
+        git(&["add", "."]);
+        let observer = CodeObserver::start(&root).unwrap();
+        // Replace the live event source, so only the reported loss is left.
+        let (sink, events) = mpsc::channel();
+        let rescan = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        sink.send(Ok(rescan.add_path(root.clone()))).unwrap();
+        drop(sink);
+        let observed_root = root.clone();
+        let classifier = std::thread::spawn(move || {
+            let mut changes = Changes::default();
+            for event in events {
+                record_event(
+                    &mut changes,
+                    event,
+                    &observed_root,
+                    &HashSet::new(),
+                    &mut HashMap::new(),
+                );
+            }
+            changes
+        });
+        if edit {
+            std::fs::write(root.join("code.rs"), "temporary").unwrap();
+            std::fs::write(root.join("code.rs"), "original").unwrap();
+        }
+        CodeObserver {
+            classifier,
+            ..observer
+        }
+        .finish()
+        .unwrap()
+    };
+    assert!(!outcome(false));
+    assert!(outcome(true));
+}
