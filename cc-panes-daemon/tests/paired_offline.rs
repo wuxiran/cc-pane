@@ -398,7 +398,10 @@ fn paired_client(dir: &Path, port: u16, token: &str) -> (RemoteSessionRouter, St
         })
         .unwrap();
     (
-        RemoteSessionRouter::new(dir.join("routes.json"), devices),
+        RemoteSessionRouter::new(
+            dir.join("routes.json"),
+            Arc::new(cc_panes_core::services::DeviceDirectory::follower(devices)),
+        ),
         device.id,
     )
 }

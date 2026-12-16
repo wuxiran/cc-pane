@@ -7,8 +7,8 @@ use cc_panes_core::{
     events::EventEmitter,
     repository::Database,
     services::{
-        bot_mesh::peers::PeerDirectory,
         bot_service::{BotRuntime, BOTS_CHANGED_EVENT},
+        device_client::DeviceDirectory,
         device_service::DEVICES_FILE,
         BotMeshService, BotService, DeviceService, DeviceTokenService, SshMachineService,
     },
@@ -78,7 +78,7 @@ pub(super) fn for_term(seed: &HostSeed, db: &Arc<Database>) -> Option<Arc<BotMes
             runtime,
             bots,
             acp,
-            PeerDirectory::follower(devices),
+            Arc::new(DeviceDirectory::follower(devices)),
             Arc::new(DeviceTokenService::in_data_dir(data)),
         );
         mesh.set_hosted_work(seed.daemon.hosted_work());

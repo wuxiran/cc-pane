@@ -6820,7 +6820,7 @@ impl TerminalService {
 
     /// POSIX shell 安全转义：单引号包裹，内部单引号用 '\'' 处理
     fn shell_escape(s: &str) -> String {
-        format!("'{}'", s.replace('\'', "'\\''"))
+        cc_panes_paths::posix_quote(s)
     }
 
     /// 检查环境变量 key 是否符合 `^[A-Z_][A-Z0-9_]*$` 格式（白名单）
@@ -6959,8 +6959,8 @@ impl TerminalService {
 
         // ~ 或 ~/ 表示 home 目录，SSH 登录默认就在 home，跳过 cd
         if ssh.remote_path != "~" && ssh.remote_path != "~/" {
-            let escaped_path = Self::shell_escape(&ssh.remote_path);
-            remote_parts.push(format!("cd {}", escaped_path));
+            let target = cc_panes_paths::posix_cd_target(&ssh.remote_path);
+            remote_parts.push(format!("cd {target}"));
         }
         remote_parts.push(remote_cli);
         Ok((remote_parts.join(" && "), secret_env))
@@ -11740,6 +11740,41 @@ mod tests {
             &native,
         );
         assert!(!claude.contains("service_tier"), "{claude}");
+    }
+
+    /// 引号里的 `~` 不会展开：`~/x` 要改写成 `$HOME`，否则远端报目录不存在。
+    #[test]
+    fn ssh_remote_command_enters_home_relative_directories() {
+        let command = |cli_tool: CliTool, remote_path: &str| {
+            let ssh = SshConnectionInfo {
+                remote_path: remote_path.to_string(),
+                ..ssh_home_target()
+            };
+            let none = HashMap::new();
+            ssh_remote_command(
+                &ssh,
+                cli_tool,
+                &none,
+                None,
+                false,
+                &none,
+                true,
+                &HashMap::new(),
+            )
+            .0
+        };
+        for (path, expected) in [
+            ("~/my app", "cd \"$HOME\"/'my app' && exec claude"),
+            ("/srv/app", "cd '/srv/app' && exec claude"),
+            ("~", "exec claude"),
+        ] {
+            assert_eq!(command(CliTool::Claude, path), expected);
+        }
+        // `~` 只能出现在 cd 里并被展开；作为参数传给 CLI 时是字面值，指不到目录。
+        for cli_tool in CliTool::ALL {
+            let line = command(*cli_tool, "~/my app");
+            assert!(!line.contains('~'), "{cli_tool:?}: {line}");
+        }
     }
 
     /// SSH 远端只导出五个非路径并行度键，`${K:-v}` 形式让远端 profile 已设的值优先；

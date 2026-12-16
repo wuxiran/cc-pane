@@ -93,53 +93,6 @@ pub fn resolve_runtime_launch_cwd(
     resolve_dispatch_cwd(default_cwd, requested_cwd)
 }
 
-#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
-pub fn parse_wsl_unc_path(path: &str) -> Option<(String, String)> {
-    let normalized = path.replace('\\', "/");
-    let trimmed = normalized.trim();
-    let rest = trimmed.strip_prefix("//")?;
-    let mut parts = rest.split('/').filter(|part| !part.is_empty());
-    let host = parts.next()?;
-    if !host.eq_ignore_ascii_case("wsl.localhost") && !host.eq_ignore_ascii_case("wsl$") {
-        return None;
-    }
-
-    let distro = parts.next()?.trim();
-    if distro.is_empty() {
-        return None;
-    }
-
-    let suffix = parts.collect::<Vec<_>>().join("/");
-    let remote_path = if suffix.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", suffix)
-    };
-
-    Some((distro.to_string(), remote_path))
-}
-
-#[cfg(target_os = "windows")]
-pub fn windows_path_to_wsl_path(path: &str) -> Option<String> {
-    let normalized = path.replace('\\', "/");
-    let normalized = normalized.strip_prefix("//?/").unwrap_or(&normalized);
-    let bytes = normalized.as_bytes();
-    if normalized.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
-        return None;
-    }
-
-    let suffix = normalized[2..].trim_start_matches('/');
-    if suffix.is_empty() {
-        return Some(format!("/mnt/{}", (bytes[0] as char).to_ascii_lowercase()));
-    }
-
-    Some(format!(
-        "/mnt/{}/{}",
-        (bytes[0] as char).to_ascii_lowercase(),
-        suffix
-    ))
-}
-
 pub fn find_workspace_for_launch(
     project_path: &str,
     workspace_name: Option<&str>,
@@ -246,7 +199,7 @@ pub fn resolve_wsl_launch_info(
     project_path: &str,
     workspace: Option<&Workspace>,
 ) -> Option<WslLaunchInfo> {
-    if let Some((distro, remote_path)) = parse_wsl_unc_path(project_path) {
+    if let Some((distro, remote_path)) = cc_panes_paths::parse_wsl_unc(project_path) {
         return Some(WslLaunchInfo {
             remote_path,
             workspace_remote_path: workspace
@@ -276,7 +229,7 @@ pub fn resolve_wsl_launch_info(
                     Some(join_remote_path(remote_root, &relative))
                 })
         })
-        .or_else(|| windows_path_to_wsl_path(project_path))?;
+        .or_else(|| cc_panes_paths::drive_to_wsl_posix(project_path))?;
 
     Some(WslLaunchInfo {
         remote_path,
@@ -471,7 +424,7 @@ pub fn resolve_launch_runtime(
     let path_runtime = if explicit_runtime.is_none() && history_runtime.is_none() {
         #[cfg(target_os = "windows")]
         {
-            parse_wsl_unc_path(project_path).map(|_| LaunchRuntimeKind::Wsl)
+            cc_panes_paths::parse_wsl_unc(project_path).map(|_| LaunchRuntimeKind::Wsl)
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -585,22 +538,6 @@ pub fn resolve_launch_runtime(
 mod tests {
     use super::*;
     use crate::models::WorkspaceCliEnvironmentDefaults;
-
-    #[test]
-    fn test_parse_wsl_unc_path_localhost() {
-        assert_eq!(
-            parse_wsl_unc_path(r"\\wsl.localhost\Ubuntu\home\dev\repo"),
-            Some(("Ubuntu".to_string(), "/home/dev/repo".to_string()))
-        );
-    }
-
-    #[test]
-    fn test_parse_wsl_unc_path_wsl_dollar_root() {
-        assert_eq!(
-            parse_wsl_unc_path(r"\\wsl$\Debian"),
-            Some(("Debian".to_string(), "/".to_string()))
-        );
-    }
 
     #[test]
     fn fork_must_launch_where_its_source_session_lives() {

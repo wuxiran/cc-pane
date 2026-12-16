@@ -23,9 +23,9 @@ use crate::models::{ResourcePolicyStatus, SessionResourcePolicy};
 use crate::services::terminal_output_flow::OutputFlowDiagnostics;
 use crate::services::terminal_service::{KillReason, SessionOutput, SessionStatus};
 use crate::services::{
-    AutomaticWriteAuthority, CreateSessionOutcome, DeviceService, SessionPublisher,
-    SessionStatusInfo, TerminalAdoptionSnapshot, TerminalBackend, TerminalDaemonClient,
-    TerminalLinkContext,
+    AutomaticWriteAuthority, CreateSessionOutcome, DeviceDirectory, DeviceService,
+    SessionPublisher, SessionStatusInfo, TerminalAdoptionSnapshot, TerminalBackend,
+    TerminalDaemonClient, TerminalLinkContext,
 };
 use crate::utils::atomic_file::write_atomic;
 use crate::utils::error::AppError;
@@ -36,7 +36,7 @@ pub const REMOTE_SESSIONS_FILE: &str = "remote-sessions.json";
 /// 某台设备上的会话后端。
 pub struct DeviceTerminalBackend {
     device_id: String,
-    devices: Arc<DeviceService>,
+    directory: Arc<DeviceDirectory>,
     current: Mutex<Option<Arc<TerminalDaemonClient>>>,
     /// 最近一次拿到的会话状态。事件桥会定期按会话查状态，这里顺手记下，
     /// 让全局状态查询（`get_all_status`）不必为远程会话打网络。
@@ -44,10 +44,10 @@ pub struct DeviceTerminalBackend {
 }
 
 impl DeviceTerminalBackend {
-    pub fn new(device_id: impl Into<String>, devices: Arc<DeviceService>) -> Self {
+    pub fn new(device_id: impl Into<String>, directory: Arc<DeviceDirectory>) -> Self {
         Self {
             device_id: device_id.into(),
-            devices,
+            directory,
             current: Mutex::new(None),
             last_status: Mutex::new(HashMap::new()),
         }
@@ -81,10 +81,7 @@ impl DeviceTerminalBackend {
     }
 
     fn inner(&self) -> AppResult<Arc<TerminalDaemonClient>> {
-        let endpoint = self
-            .devices
-            .endpoint(&self.device_id)
-            .map_err(|error| AppError::from(format!("{error:#}")))?;
+        let endpoint = self.directory.terminal_endpoint(&self.device_id)?;
         let addr = endpoint
             .base_url
             .strip_prefix("http://")
@@ -114,7 +111,7 @@ impl DeviceTerminalBackend {
 
     /// 网络错误后调用：丢掉隧道和 client，下次重建。
     pub fn reset(&self) {
-        self.devices.drop_forward(&self.device_id);
+        self.directory.invalidate(&self.device_id);
         *self.current.lock().unwrap_or_else(|err| err.into_inner()) = None;
     }
 
@@ -233,27 +230,31 @@ impl TerminalBackend for DeviceTerminalBackend {
 /// 会话 id → 设备 id 登记表。
 pub struct RemoteSessionRouter {
     path: PathBuf,
-    devices: Arc<DeviceService>,
+    directory: Arc<DeviceDirectory>,
     sessions: RwLock<HashMap<String, String>>,
     backends: Mutex<HashMap<String, Arc<DeviceTerminalBackend>>>,
 }
 
 impl RemoteSessionRouter {
-    pub fn new(path: PathBuf, devices: Arc<DeviceService>) -> Self {
+    pub fn new(path: PathBuf, directory: Arc<DeviceDirectory>) -> Self {
         let sessions = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
             .unwrap_or_default();
         Self {
             path,
-            devices,
+            directory,
             sessions: RwLock::new(sessions),
             backends: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn devices(&self) -> &Arc<DeviceService> {
-        &self.devices
+        self.directory.devices()
+    }
+
+    pub fn directory(&self) -> &Arc<DeviceDirectory> {
+        &self.directory
     }
 
     /// 已登记远程会话的最近已知状态（不打网络）。
@@ -285,7 +286,10 @@ impl RemoteSessionRouter {
             .unwrap_or_else(|err| err.into_inner())
             .entry(device_id.to_string())
             .or_insert_with(|| {
-                Arc::new(DeviceTerminalBackend::new(device_id, self.devices.clone()))
+                Arc::new(DeviceTerminalBackend::new(
+                    device_id,
+                    self.directory.clone(),
+                ))
             })
             .clone()
     }
@@ -301,7 +305,7 @@ impl RemoteSessionRouter {
     pub fn backend_for_session(&self, session_id: &str) -> Option<Arc<DeviceTerminalBackend>> {
         let device_id = self.device_of(session_id)?;
         // 设备已被移除：登记作废，交回本地后端（会得到"会话不存在"）。
-        self.devices.get(&device_id)?;
+        self.devices().get(&device_id)?;
         Some(self.device_backend(&device_id))
     }
 
@@ -585,6 +589,10 @@ mod tests {
         ))
     }
 
+    fn directory(devices: &Arc<DeviceService>) -> Arc<DeviceDirectory> {
+        Arc::new(DeviceDirectory::follower(devices.clone()))
+    }
+
     #[test]
     fn lost_write_response_resets_client_without_replaying_the_command() {
         let tmp = tempfile::tempdir().unwrap();
@@ -598,7 +606,7 @@ mod tests {
                 token: Some("ccp_dev_fixture".into()),
             })
             .unwrap();
-        let remote = DeviceTerminalBackend::new(device.id, saved);
+        let remote = DeviceTerminalBackend::new(device.id, directory(&saved));
         let first = remote.inner().unwrap();
         let mut sent = 0;
         let response: AppResult<()> = remote.mutate(|_| {
@@ -642,6 +650,11 @@ mod tests {
             move |method: Method, uri: Uri, headers: HeaderMap, body: String| {
                 let seen = seen.clone();
                 async move {
+                    // 地址择优的免鉴权存活探测，不属于会话请求。
+                    if uri.path() == "/api/health" {
+                        assert!(headers.get("authorization").is_none());
+                        return (StatusCode::OK, Json(json!({"ok": true})));
+                    }
                     let mut requests = seen.lock().unwrap();
                     requests.push(format!("{method} {}", uri.path()));
                     let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
@@ -673,7 +686,7 @@ mod tests {
                     token: Some("ccp_dev_fixture".into()),
                 })
                 .unwrap();
-            let router = RemoteSessionRouter::new(dir.path().join(REMOTE_SESSIONS_FILE), devices);
+            let router = RemoteSessionRouter::new(dir.path().join(REMOTE_SESSIONS_FILE), directory(&devices));
             let conflict = router.attach_session("old", &device.id).unwrap_err();
             assert_eq!(conflict.code(), Some("SESSION_CLAIMED"));
             assert!(router.is_empty());
@@ -725,14 +738,14 @@ mod tests {
             .expect("device");
         let path = dir.path().join(REMOTE_SESSIONS_FILE);
 
-        let router = RemoteSessionRouter::new(path.clone(), devices.clone());
+        let router = RemoteSessionRouter::new(path.clone(), directory(&devices));
         assert!(router.is_empty());
         router.register("s1", &device.id);
         assert!(router.backend_for_session("s1").is_some());
         assert!(router.backend_for_session("local").is_none());
 
         // 重启后登记仍在
-        let reloaded = RemoteSessionRouter::new(path.clone(), devices.clone());
+        let reloaded = RemoteSessionRouter::new(path.clone(), directory(&devices));
         assert_eq!(
             reloaded.device_of("s1").as_deref(),
             Some(device.id.as_str())
@@ -743,6 +756,6 @@ mod tests {
         assert!(reloaded.backend_for_session("s1").is_none());
         reloaded.forget_device(&device.id);
         assert!(reloaded.is_empty());
-        assert!(RemoteSessionRouter::new(path, devices).is_empty());
+        assert!(RemoteSessionRouter::new(path, directory(&devices)).is_empty());
     }
 }

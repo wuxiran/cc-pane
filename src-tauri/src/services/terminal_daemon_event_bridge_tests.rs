@@ -471,3 +471,30 @@ fn daemon_stream_message_parses_killed_and_tolerates_unknown_type() {
         other => panic!("unexpected message: {other:?}"),
     }
 }
+
+/// 带令牌的 URL 不能跨重连复用：设备换地址后，下一次尝试必须用新解析出的地址。
+#[tokio::test]
+async fn every_connect_attempt_resolves_the_stream_address_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let _stream = tokio_tungstenite::accept_async(socket).await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let seen = attempts.clone();
+    let connected = connect_with_retry(
+        ConnectRetryPolicy::default(),
+        BridgeTelemetry::new(1),
+        move || {
+            let (seen, live) = (seen.clone(), live.clone());
+            // 第一次解析不到地址（设备离线），第二次拿到新地址。
+            connect_resolved(move || (seen.fetch_add(1, Ordering::SeqCst) > 0).then_some(live))
+        },
+    )
+    .await;
+    assert!(connected.is_ok());
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}

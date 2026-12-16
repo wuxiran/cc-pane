@@ -54,6 +54,7 @@ pub mod cursor_bridge_service;
 pub mod cursor_session_service;
 mod daemon_client;
 pub mod default_skill_service;
+pub mod device_client;
 pub mod device_deploy;
 pub mod device_service;
 pub mod device_token_service;
@@ -197,6 +198,7 @@ pub use default_skill_service::{
     BundledSkillInfo, DefaultSkillCleanupReport, DefaultSkillService, SkillGateContext,
     LEGACY_CLEANUP_REPORT_FILE_NAME, MANAGED_SKILLS_SUBDIR,
 };
+pub use device_client::DeviceDirectory;
 pub use device_service::{
     DeviceService, DeviceTokenStore, KeyringDeviceTokenStore, MemoryDeviceTokenStore,
 };

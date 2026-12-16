@@ -1,6 +1,6 @@
 //! Remote approvals are available only through the paired Web API.
 //! Keep the device bearer in Rust and never log ticket values or response bodies.
-use super::{blocking, AppError, AppResult, DeviceEndpoint, DeviceService};
+use super::{AppError, AppResult, DeviceDirectory, DeviceEndpoint};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 
@@ -92,11 +92,12 @@ fn request(
 }
 
 async fn send<T: DeserializeOwned>(
-    service: Arc<DeviceService>,
+    directory: Arc<DeviceDirectory>,
     id: String,
     decision: Option<&Decision>,
 ) -> AppResult<T> {
-    let endpoint = blocking(move || service.endpoint(&id))
+    let endpoint = directory
+        .endpoint_or_manual(&id)
         .await
         .map_err(|_| unavailable())?;
     let response = request(&endpoint, decision)?
@@ -124,8 +125,8 @@ async fn send<T: DeserializeOwned>(
     response.json().await.map_err(|_| unavailable())
 }
 
-pub(super) async fn list(service: Arc<DeviceService>, id: String) -> AppResult<Vec<Pending>> {
-    Ok(send::<List>(service, id, None).await?.approvals)
+pub(super) async fn list(directory: Arc<DeviceDirectory>, id: String) -> AppResult<Vec<Pending>> {
+    Ok(send::<List>(directory, id, None).await?.approvals)
 }
 
 fn check_receipt(decision: &Decision, receipt: Receipt) -> AppResult<Receipt> {
@@ -155,13 +156,13 @@ fn validate_decision(decision: &Decision, confirmed: bool) -> AppResult<()> {
 }
 
 pub(super) async fn approve(
-    service: Arc<DeviceService>,
+    directory: Arc<DeviceDirectory>,
     id: String,
     decision: Decision,
     confirmed: bool,
 ) -> AppResult<Receipt> {
     validate_decision(&decision, confirmed)?;
-    let receipt = send::<Receipt>(service, id, Some(&decision)).await?;
+    let receipt = send::<Receipt>(directory, id, Some(&decision)).await?;
     check_receipt(&decision, receipt)
 }
 
@@ -181,6 +182,8 @@ mod tests {
     #[tokio::test]
     async fn only_paired_requests_use_the_two_fixed_routes_and_exact_version() {
         let mut endpoint = DeviceEndpoint {
+            device_id: "device".into(),
+            name: "Box".into(),
             base_url: "http://127.0.0.1:1/".into(),
             token: None,
         };
