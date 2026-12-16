@@ -2290,6 +2290,10 @@ pub fn run() {
         ssh_machine_service.clone(),
         terminal_service.ssh_connection_service(),
     ));
+    let device_directory = Arc::new(cc_panes_core::services::DeviceDirectory::new(
+        device_service.clone(),
+        mesh_peer_repo,
+    ));
     let port_preview_service = Arc::new(PortPreviewService::with_ssh(
         terminal_service.ssh_connection_service(),
     ));
@@ -2298,7 +2302,7 @@ pub fn run() {
             app_paths
                 .data_dir()
                 .join(cc_panes_core::services::remote_terminal::REMOTE_SESSIONS_FILE),
-            device_service.clone(),
+            device_directory.clone(),
         ),
     );
     terminal_backend_state.set_remote_router(remote_session_router.clone());
@@ -2447,7 +2451,6 @@ pub fn run() {
         .manage(commands::AcpSubscriptions::default())
         .manage(startup_host_mode)
         .manage(bot_service.clone())
-        .manage(mesh_peer_repo)
         .manage(terminal_backend_state)
         .manage(keep_awake_service)
         .manage(Arc::new(services::TailscaleCredentialService::system()))
@@ -2507,6 +2510,7 @@ pub fn run() {
         .manage(github_cli_service)
         .manage(ssh_file_service)
         .manage(device_service)
+        .manage(device_directory)
         .manage(remote_session_router)
         .manage(device_token_service)
         .manage(transfer_service)
@@ -3308,10 +3312,7 @@ pub fn run() {
                         app.handle().clone(),
                         app.state::<Arc<services::BotService>>().inner().clone(),
                         app.state::<Arc<services::AcpChatService>>().inner().clone(),
-                        app.state::<Arc<cc_panes_core::services::DeviceService>>().inner().clone(),
-                        app.state::<Arc<cc_panes_core::repository::MeshPeerRepository>>()
-                            .inner()
-                            .clone(),
+                        app.state::<Arc<cc_panes_core::services::DeviceDirectory>>().inner().clone(),
                         app.state::<Arc<cc_panes_core::services::DeviceTokenService>>()
                             .inner()
                             .clone(),

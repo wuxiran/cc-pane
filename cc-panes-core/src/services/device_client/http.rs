@@ -17,6 +17,16 @@ pub enum DeviceHttpError {
     Status(u16, Option<String>, String),
 }
 
+impl std::fmt::Display for DeviceHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreachable(message) => write!(f, "unreachable: {message}"),
+            Self::Unauthorized => write!(f, "device token rejected"),
+            Self::Status(status, _, message) => write!(f, "HTTP {status}: {message}"),
+        }
+    }
+}
+
 impl DeviceHttpError {
     pub fn into_app_error(self) -> AppError {
         match self {
@@ -42,7 +52,7 @@ impl DeviceHttpError {
     }
 }
 
-/// 组网共用一个客户端（连接池复用）；超时按请求设。组网流量不走系统代理
+/// 设备流量共用一个客户端（连接池复用）；超时按请求设。一律不走系统代理
 /// （回环 / tailnet / 局域网都会被代理带偏）。
 pub fn shared_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -77,7 +87,7 @@ async fn read_response(response: reqwest::Response) -> Result<Value, DeviceHttpE
         DeviceHttpError::Status(
             404,
             None,
-            "Peer does not speak the bot mesh API".to_string(),
+            "The device does not support this API".to_string(),
         )
     })
 }

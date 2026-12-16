@@ -186,6 +186,8 @@ struct TerminalPick {
     manual_url: String,
     token: Option<String>,
     url: String,
+    /// `false` = 没有地址能通，`url` 只是退回的手填地址。
+    reached: bool,
     expires_at: Option<Instant>,
 }
 
@@ -511,6 +513,7 @@ impl DeviceDirectory {
             manual_url: endpoint.base_url.clone(),
             token: endpoint.token.clone(),
             url: url.clone(),
+            reached,
             expires_at: ttl.map(|ttl| Instant::now() + ttl),
         });
         endpoint.base_url = url;
@@ -518,12 +521,24 @@ impl DeviceDirectory {
     }
 
     /// 网络错误后调用：丢掉 SSH 转发与终端的择优缓存，下次重新解析。
+    ///
+    /// 「全都不通」的结果保留到它自己到期：离线时每次请求都会失败并走到这里，
+    /// 清掉它就等于每次按键都重新探测一轮。正在探测的设备也不动，它马上有新结果。
     pub fn invalidate(&self, device_id: &str) {
         self.devices.drop_forward(device_id);
-        self.terminal_picks
+        let slot = self
+            .terminal_picks
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(device_id);
+            .get(device_id)
+            .cloned();
+        if let Some(slot) = slot {
+            if let Ok(mut pick) = slot.try_lock() {
+                if pick.as_ref().is_some_and(|pick| pick.reached) {
+                    *pick = None;
+                }
+            };
+        }
     }
 
     /// Every blocking step of a resolution (device config, credential store,
@@ -568,13 +583,17 @@ impl DeviceDirectory {
         let spawned = std::thread::Builder::new()
             .name("mesh-peer-lookup".into())
             .spawn(move || {
-                let _done = done;
+                // 也覆盖 panic：展开时 `done` 一样会移除登记。
+                let done = done;
                 let looked_up = run_lookup(
                     &id,
                     devices.get(&id),
                     || devices.endpoint(&id),
                     || source.record(&devices, &id),
                 );
+                // 先移除登记再发布：否则拿到结果后立刻 `invalidate` 重解析的调用方，
+                // 可能又并入这次已结束的查询，拿回旧的转发端口。
+                drop(done);
                 let _ = publish.send(Some(Arc::new(looked_up)));
             });
         match spawned {
@@ -967,6 +986,128 @@ mod tests {
         assert_eq!(endpoint.base_url, live);
         peer_get(&endpoint, "/api/bots").await.unwrap();
         assert_eq!(seen.lock().unwrap().as_slice(), ["Bearer ccp_dev_peer"]);
+    }
+
+    /// 会数探测次数的假对端：`/api/health` 按开关应答，challenge 恒诚实。
+    async fn spawn_counting_peer(healthy: bool) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::{routing::get, routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let probes = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (health, challenge) = (probes.clone(), probes.clone());
+        let app = Router::new()
+            .route(
+                "/api/health",
+                get(move || async move {
+                    health.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({"ok": healthy}))
+                }),
+            )
+            .route(
+                "/api/device/challenge",
+                post(move |Json(body): Json<Value>| async move {
+                    challenge.fetch_add(1, Ordering::SeqCst);
+                    let nonce = body["nonce"].as_str().unwrap_or_default().to_string();
+                    let proof =
+                        crate::services::mesh_proof::expected_proof("ccp_dev_peer", &nonce).1;
+                    Json(serde_json::json!({"proof": proof}))
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, probes)
+    }
+
+    fn expire_terminal_pick(directory: &DeviceDirectory, device_id: &str) {
+        let slot = directory.terminal_picks.lock().unwrap()[device_id].clone();
+        slot.lock().unwrap().as_mut().unwrap().expires_at = Some(Instant::now());
+    }
+
+    /// 换了 IP 的设备：手填地址不通，终端切到已确认的发现地址；缓存到期必须重过证明。
+    /// 在 tokio 工作线程里调用（事件桥就是这样用的），不能 panic。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn terminal_switches_to_a_confirmed_address_and_reproves_it_after_expiry() {
+        use std::sync::atomic::Ordering;
+        let (live, probes) = spawn_counting_peer(true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (directory, device_id) = directory_with_device(&dir, "http://127.0.0.1:9");
+        directory
+            .confirm_address(&device_id, &live, MeshAddressSource::Tailscale)
+            .unwrap();
+        tokio::spawn(async move {
+            let endpoint = directory.terminal_endpoint(&device_id).unwrap();
+            assert_eq!(endpoint.base_url, live);
+            assert_eq!(endpoint.token.as_deref(), Some("ccp_dev_peer"));
+            assert_eq!(
+                directory.record(&device_id).preferred_url.as_deref(),
+                Some(live.as_str())
+            );
+            let first = probes.load(Ordering::SeqCst);
+            directory.terminal_endpoint(&device_id).unwrap();
+            assert_eq!(probes.load(Ordering::SeqCst), first, "cached");
+            expire_terminal_pick(&directory, &device_id);
+            directory.terminal_endpoint(&device_id).unwrap();
+            assert_eq!(probes.load(Ordering::SeqCst), first + 1, "proven again");
+        })
+        .await
+        .unwrap();
+    }
+
+    /// 冒充者 / 旧版本的发现地址通不过证明：终端退回手填地址，绝不指向它们。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn terminal_never_targets_unproven_discovered_addresses() {
+        for mode in [Challenge::Forged, Challenge::Missing] {
+            let (fake, seen) = spawn_peer(mode).await;
+            let dir = tempfile::tempdir().unwrap();
+            let (directory, device_id) = directory_with_device(&dir, "http://127.0.0.1:9");
+            directory
+                .confirm_address(&device_id, &fake, MeshAddressSource::Lan)
+                .unwrap();
+            let endpoint = directory.terminal_endpoint(&device_id).unwrap();
+            assert_eq!(endpoint.base_url, "http://127.0.0.1:9");
+            assert!(seen.lock().unwrap().is_empty(), "token must not leak");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn terminal_pick_is_cached_until_invalidated_or_the_token_changes() {
+        use std::sync::atomic::Ordering;
+        let (live, probes) = spawn_counting_peer(true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (directory, device_id) = directory_with_device(&dir, &live);
+        for _ in 0..5 {
+            let endpoint = directory.terminal_endpoint(&device_id).unwrap();
+            assert_eq!(endpoint.base_url, live);
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        directory.invalidate(&device_id);
+        directory.terminal_endpoint(&device_id).unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        directory
+            .devices()
+            .set_token(&device_id, "ccp_dev_new")
+            .unwrap();
+        let endpoint = directory.terminal_endpoint(&device_id).unwrap();
+        assert_eq!(endpoint.token.as_deref(), Some("ccp_dev_new"));
+        assert_eq!(probes.load(Ordering::SeqCst), 3);
+    }
+
+    /// 离线：退回手填地址；失败后的 `invalidate` 也不会触发每次按键一轮的探测。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offline_terminal_falls_back_to_the_manual_address_without_probing_every_call() {
+        use std::sync::atomic::Ordering;
+        let (down, probes) = spawn_counting_peer(false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (directory, device_id) = directory_with_device(&dir, &down);
+        for _ in 0..5 {
+            let endpoint = directory.terminal_endpoint(&device_id).unwrap();
+            assert_eq!(endpoint.base_url, down);
+            directory.invalidate(&device_id);
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        expire_terminal_pick(&directory, &device_id);
+        directory.terminal_endpoint(&device_id).unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
     }
 
     #[test]
