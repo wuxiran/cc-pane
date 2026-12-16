@@ -134,8 +134,9 @@ export async function attachLiveSession(
   sessionId: string,
   hint?: { record?: LaunchRecord },
 ): Promise<AttachOutcome> {
-  const panes = usePanesStore.getState();
-  const location = panes.findTabBySessionAcrossLayouts(sessionId);
+  // 未激活布局里等待 reattach 的格子（只有 savedSessionId）也算已有标签：
+  // 聚焦它（切过去就会自行 reattach），绝不再接管出第二个标签。
+  const location = usePanesStore.getState().findTabReferencingSessionAcrossLayouts(sessionId);
   if (location) {
     focusTab(asTabId(location.tab.id), { switchAppView: true, focusContent: true });
     return { kind: "focused", tabId: location.tab.id };

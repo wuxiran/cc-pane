@@ -3,7 +3,7 @@ import type { LaunchRecord } from "@/services/historyService";
 import type { TerminalStatusInfo } from "@/types";
 
 const panes = {
-  findTabBySessionAcrossLayouts: vi.fn(),
+  findTabReferencingSessionAcrossLayouts: vi.fn(),
   adoptSession: vi.fn(),
   setSessionLeaseReadOnly: vi.fn(),
 };
@@ -50,7 +50,7 @@ const record = (pty: string | null, extra: Partial<LaunchRecord> = {}): LaunchRe
 
 beforeEach(() => {
   vi.clearAllMocks();
-  panes.findTabBySessionAcrossLayouts.mockReturnValue(null);
+  panes.findTabReferencingSessionAcrossLayouts.mockReturnValue(null);
   panes.adoptSession.mockReturnValue("tab-new");
   vi.mocked(terminalService.getAdoptionSnapshot).mockResolvedValue({
     claimsSupported: true, complete: true, ownerInstanceId: "me", capturedAtMs: 0, sessions: [], claims: {},
@@ -88,7 +88,7 @@ describe("indexLaunchRecordsByPty / adoptMetaFor", () => {
 
 describe("attachLiveSession", () => {
   it("focuses the existing tab instead of adopting", async () => {
-    panes.findTabBySessionAcrossLayouts.mockReturnValue({ tab: { id: "tab-1" } });
+    panes.findTabReferencingSessionAcrossLayouts.mockReturnValue({ tab: { id: "tab-1" } });
     await expect(attachLiveSession("pty-phone")).resolves.toEqual({ kind: "focused", tabId: "tab-1" });
     expect(focusTab).toHaveBeenCalled();
     expect(terminalService.adoptSession).not.toHaveBeenCalled();

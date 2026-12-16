@@ -28,6 +28,7 @@ import { syncTerminalGeometry } from "../terminalSessionGeometry";
 import { withTerminalReplayPresentation } from "../terminalReplayPresentation";
 import { runTerminalReplay } from "../terminalReplaySemaphore";
 import { resolveLiveSavedSession } from "../terminalViewHelpers";
+import { blockIfSessionMountedElsewhere } from "./duplicateSessionGuard";
 import { takeRecoveryFloor } from "../terminalViewOwnership";
 import type { RestoreLaunchState } from "../terminalRestoreQueue";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
@@ -119,6 +120,15 @@ export async function launchOrAttachTerminalSession({
           liveSavedSessionId,
           source: liveLookup?.source ?? null,
         });
+      }
+      // 同一 PTY 已绑定在别的格子上：不挂第二份视图（见 duplicateSessionGuard）。
+      if (
+        liveSavedSessionId
+        && !wakeStateRef.current
+        && blockIfSessionMountedElsewhere(liveSavedSessionId, props.tabId, props.paneId, logRestoreEvent)
+      ) {
+        reportRestoreLaunchState("idle");
+        return;
       }
 
       // Replay persisted output before deciding whether to create a live PTY.

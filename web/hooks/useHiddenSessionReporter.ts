@@ -23,7 +23,7 @@ const REPORT_DEBOUNCE_MS = 100;
 /**
  * 从聚合表 + 布局树推导「当前不可见的会话全集」。纯函数，便于测试。
  *
- * 三条口径规则：
+ * 四条口径规则：
  * 1. 只算**有聚合记录且 anyVisible=false** 的 owner——从未上报过的 owner
  *    走安全默认（不上报隐藏），宁可多推流也不错杀；
  * 2. owner=tabId 时会话集取自当前树（含 savedSessionId，与销毁口径一致）；
@@ -51,18 +51,22 @@ export function deriveHiddenSessions(
   }
   if (hiddenOwners.size === 0) return [];
 
+  // 4. 会话只有在**所有**引用它的 tab 都隐藏时才算隐藏。同一 PTY 挂在两个
+  //    tab 上时（事故 770cae85：隐藏的那个把会话报成 hidden），daemon 掐的是
+  //    整条 app 连接上的该会话——可见的那个视图会一帧都收不到、看起来冻死。
   const sessions = new Set<string>();
+  const visibleSessions = new Set<string>();
   for (const layout of layouts) {
     const tree = layout.id === currentLayoutId ? currentRootPane : layout.rootPane;
     if (!tree) continue;
     for (const tab of collectTabs(tree)) {
-      if (!hiddenOwners.has(tab.id)) continue;
+      const target = hiddenOwners.has(tab.id) ? sessions : visibleSessions;
       for (const sid of collectTerminalSessionIdsWithSaved(tab)) {
-        sessions.add(sid);
+        target.add(sid);
       }
     }
   }
-  return [...sessions].sort();
+  return [...sessions].filter((sid) => !visibleSessions.has(sid)).sort();
 }
 
 /** 挂载一次（App 级）。订阅聚合变化，去抖后全量上报。 */

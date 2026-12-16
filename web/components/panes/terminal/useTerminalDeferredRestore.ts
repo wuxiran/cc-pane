@@ -22,6 +22,7 @@ import {
 } from "../terminalRestoreQueue";
 import { syncTerminalGeometry } from "../terminalSessionGeometry";
 import { findLiveSavedSessionId } from "../terminalViewHelpers";
+import { blockIfSessionMountedElsewhere } from "./duplicateSessionGuard";
 import type { RestoreLaunchState } from "../terminalRestoreQueue";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
 import type { TerminalViewProps } from "./terminalViewTypes";
@@ -174,6 +175,13 @@ export function useTerminalDeferredRestore({
             if (isUnmountedRef.current) return;
 
             const liveSavedSessionId = await findLiveSavedSessionId(props.savedSessionId);
+            if (
+              liveSavedSessionId
+              && blockIfSessionMountedElsewhere(liveSavedSessionId, props.tabId, props.paneId, logRestoreEvent)
+            ) {
+              reportRestoreLaunchState("idle");
+              return;
+            }
             if (liveSavedSessionId) {
               currentSessionIdRef.current = liveSavedSessionId;
               debugLog("session.deferred-restore.attach-existing", {

@@ -46,6 +46,24 @@ describe("deriveHiddenSessions", () => {
     expect(hidden).toEqual(["s1", "s1-saved"]);
   });
 
+  it("同一会话同时挂在隐藏 tab 与可见 tab 上时不报隐藏（事故 770cae85：可见视图零输出）", () => {
+    const p1 = panel("p1", [tab("tab-99e38cb5", "s-shared")]);
+    const p2 = panel("p2", [tab("tab-c386f262", "s-shared"), tab("t-bg", "s-bg")]);
+    const hidden = deriveHiddenSessions(
+      { "tab-99e38cb5": agg(true), "tab-c386f262": agg(false), "t-bg": agg(false) },
+      [{ id: "l1", rootPane: p1 }, { id: "l2", rootPane: p2 }],
+      "l1", p1, () => false,
+    );
+    expect(hidden).toEqual(["s-bg"]);
+  });
+
+  it("共享会话的另一 owner 尚无聚合记录时同样按可见处理（安全默认）", () => {
+    const p1 = panel("p1", [tab("t-hidden", "s-shared"), tab("t-unknown", "s-x", "s-shared")]);
+    expect(deriveHiddenSessions(
+      { "t-hidden": agg(false) }, [{ id: "l1", rootPane: p1 }], "l1", p1, () => false,
+    )).toEqual([]);
+  });
+
   it("**无聚合记录的 owner 不进隐藏集**——安全默认，宁可多推流也不错杀", () => {
     const p1 = panel("p1", [tab("t-unknown", "s-x")]);
     expect(deriveHiddenSessions({}, [{ id: "l1", rootPane: p1 }], "l1", p1, () => false)).toEqual([]);

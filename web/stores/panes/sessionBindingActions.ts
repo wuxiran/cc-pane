@@ -14,6 +14,7 @@ import type { PanesState } from "../panesStoreTypes";
 import { createTab } from "./createTab";
 import { findTabAcrossLayouts } from "./crossLayoutSearch";
 import { eachLayout, someLayout } from "./layoutTraversal";
+import { adoptLiveSavedSessions } from "./sessionReferences";
 import type { PanesStoreAccess } from "./storeAccess";
 
 export type SessionBindingActions = Pick<
@@ -224,42 +225,10 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
     },
 
     restoreLiveDaemonSessions: (statuses) => {
-      const liveSessionIds = new Set(
-        statuses
-          .filter((status) => status.status !== "exited")
-          .map((status) => status.sessionId)
-      );
-      if (liveSessionIds.size === 0) return 0;
-
       let restored = 0;
       set((state) => {
-        eachLayoutTree(state, (_layout, tree) => {
-          for (const panel of collectPanels(tree)) {
-            for (const tab of panel.tabs) {
-              if (tab.contentType !== "terminal" || !tab.terminalRootPane) continue;
-              // A local status snapshot cannot prove ownership on another device.
-              if (tab.projectId?.startsWith("device:")) continue;
-              let changed = false;
-              for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
-                const savedSessionId = leaf.savedSessionId;
-                if (!leaf.restoring || !savedSessionId || !liveSessionIds.has(savedSessionId)) {
-                  continue;
-                }
-                leaf.sessionId = savedSessionId;
-                leaf.restoring = false;
-                leaf.savedSessionId = undefined;
-                leaf.restoreMode = "adopted";
-                changed = true;
-                restored += 1;
-              }
-              if (changed) {
-                syncTabTerminalState(tab);
-              }
-            }
-          }
-        });
+        restored = adoptLiveSavedSessions(state, statuses);
       });
-
       return restored;
     },
 
@@ -447,8 +416,9 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
     },
 
     adoptSession: (sessionId, meta) => {
-      // 已被本实例某个 tab 引用 → 不重复建，直接把既有 tab 交回给调用方聚焦。
-      const existing = get().findTabBySessionAcrossLayouts(sessionId);
+      // 已被本实例某个 tab 引用（含未激活布局里待 reattach 的 savedSessionId）
+      // → 不重复建，直接把既有 tab 交回给调用方聚焦。一个 PTY 只挂一个格子。
+      const existing = get().findTabReferencingSessionAcrossLayouts(sessionId);
       if (existing) return existing.tab.id;
 
       let adoptedTabId: string | null = null;

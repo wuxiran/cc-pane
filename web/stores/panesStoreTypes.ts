@@ -208,6 +208,8 @@ export interface PanesState extends BrowserTabActions, ReviewTabActions {
   findPaneAcrossLayouts: (paneId: string) => PaneAcrossLayoutsLocation | null;
   findTabAcrossLayouts: (tabId: string) => TabAcrossLayoutsLocation | null;
   findTabBySessionAcrossLayouts: (sessionId: string) => TabAcrossLayoutsLocation | null;
+  /** 同上，但未绑定的待恢复引用（leaf.savedSessionId）也算——接管/续接判重用。 */
+  findTabReferencingSessionAcrossLayouts: (sessionId: string) => TabAcrossLayoutsLocation | null;
   createLayout: (name?: string) => string;
   renameLayout: (id: string, name: string) => void;
   deleteLayout: (id: string) => void;
