@@ -3,6 +3,7 @@
 
 mod claude_codex;
 mod grok;
+pub mod prompt_origin;
 
 /// 逐行解码器：工作台 fallback 摘要只读记录尾部，直接按行解码（docs/118 §6.4）。
 pub use claude_codex::{decode_claude_line, decode_codex_line};

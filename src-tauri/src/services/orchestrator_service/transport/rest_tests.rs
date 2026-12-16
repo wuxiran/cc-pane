@@ -410,6 +410,35 @@ async fn rest_hook_event_drives_state_machine_and_listeners() {
         .unwrap();
     assert_eq!(record.last_prompt.as_deref(), Some("fix the bug"));
 
+    // 后台任务通知走同一个 hook，但不是用户说的：不推送、不盖掉上一句
+    let notice = http(
+        &router,
+        post(
+            "/api/hook-event",
+            serde_json::json!({
+                "ccPaneEvent": "prompt-before",
+                "ptySessionId": "pty-1",
+                "payload": { "prompt": "<task-notification>\n<task-id>b1</task-id>" },
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(notice.status, StatusCode::OK, "{}", notice.body);
+    let pushed = app
+        .ui
+        .emitted()
+        .into_iter()
+        .filter(|emit| emit.event == events::SESSION_LAST_PROMPT)
+        .count();
+    assert_eq!(pushed, 1);
+    let record = app
+        .state
+        .launch_history_service
+        .find_by_pty_session_id("pty-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.last_prompt.as_deref(), Some("fix the bug"));
+
     let turn_end = http(
         &router,
         post(
