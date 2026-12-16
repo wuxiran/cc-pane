@@ -6,8 +6,8 @@ use std::time::Duration;
 use cc_panes_core::models::{CreateSessionRequest, DeviceAddRequest, DeviceConnection};
 use cc_panes_core::services::remote_terminal::RemoteSessionRouter;
 use cc_panes_core::services::{
-    DeviceService, MemoryDeviceTokenStore, SshConnectionService, SshCredentialService,
-    SshMachineService, TerminalBackend,
+    DeviceDirectory, DeviceService, MemoryDeviceTokenStore, SshConnectionService,
+    SshCredentialService, SshMachineService, TerminalBackend,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -36,7 +36,8 @@ fn main() -> anyhow::Result<()> {
         },
         token: Some(token.clone()),
     })?;
-    let router = RemoteSessionRouter::new(dir.path().join("remote-sessions.json"), devices);
+    let directory = Arc::new(DeviceDirectory::follower(devices));
+    let router = RemoteSessionRouter::new(dir.path().join("remote-sessions.json"), directory);
     let backend = router.device_backend(&device.id);
     let request: CreateSessionRequest = serde_json::from_value(serde_json::json!({
         "projectPath": std::env::temp_dir(), "cols": 100, "rows": 30, "cliTool": "none",

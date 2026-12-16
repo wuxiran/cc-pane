@@ -3,12 +3,14 @@ use std::sync::Arc;
 
 use cc_panes_core::models::{DeviceSummary, MeshAddressSource};
 use cc_panes_core::services::remote_terminal::RemoteSessionRouter;
-use cc_panes_core::services::DeviceService;
+use cc_panes_core::services::{
+    device_client::{http, MeshPeerView},
+    DeviceService,
+};
 use tauri::{AppHandle, Manager, State};
 
 use crate::services::bot_mesh::discovery::DiscoveryReport;
 use crate::services::bot_mesh::outbound::{SendRequest, Sender};
-use crate::services::bot_mesh::peers::{self, MeshPeerView};
 use crate::services::bot_mesh::{ContactsView, OutboxEntry, RemotePatch, SharedBot};
 use crate::services::{AcpChatService, BotMeshService};
 use crate::utils::{AppError, AppResult};
@@ -35,7 +37,7 @@ pub async fn mesh_discover(mesh: Mesh<'_>) -> AppResult<DiscoveryReport> {
 
 /// 用对方的配对码互联（复用 docs/111 `device_pair`），并记下对方实例 id。
 ///
-/// 配对时用的地址成为设备的 base_url，[`peers::PeerDirectory::record`] 把它记为
+/// 配对时用的地址成为设备的 base_url，`DeviceDirectory::record` 把它记为
 /// **手填**来源——用户亲手输入了配对码，这个地址算确认过。`source` 只是界面
 /// 的来路提示（从发现列表点选），不再影响信任级别。
 #[tauri::command]
@@ -52,7 +54,7 @@ pub async fn mesh_pair_peer(
     let device_id = summary.device.id.clone();
     let _ = source;
     if let Ok(endpoint) = mesh.peers().endpoint(&device_id).await {
-        if let Ok(info) = peers::peer_get(&endpoint, "/api/device/info").await {
+        if let Ok(info) = http::get(&endpoint, "/api/device/info").await {
             mesh.peers().remember_identity(&device_id, &info);
         }
     }
