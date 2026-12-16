@@ -60,6 +60,80 @@ describe("workbench canvas layout", () => {
     expect(overlaps({ ...zoneA, w: zoneA.width, h: zoneA.height }, { ...zoneB, w: zoneB.width, h: zoneB.height })).toBe(false);
   });
 
+  describe("整理分行铺满一屏", () => {
+    // 每个工作空间 3 张卡：一行排满的区域，便于算比例。
+    const zoneThreads = (count: number) =>
+      Array.from({ length: count }, (_, zone) =>
+        Array.from({ length: 3 }, (_, card) =>
+          makeThread({
+            id: `z${zone}-${card}`,
+            project: { workspace: `ws-${String(zone).padStart(2, "0")}`, path: `/repo/${zone}` },
+          }),
+        ),
+      );
+    const zoneRects = (zones: ReturnType<typeof zoneThreads>, positions: Record<string, { x: number; y: number }>) =>
+      zones.map((members) => zoneRect(members, positions)!);
+    const bounds = (rects: Array<{ x: number; y: number; width: number; height: number }>) => {
+      const minX = Math.min(...rects.map((rect) => rect.x));
+      const minY = Math.min(...rects.map((rect) => rect.y));
+      const maxX = Math.max(...rects.map((rect) => rect.x + rect.width));
+      const maxY = Math.max(...rects.map((rect) => rect.y + rect.height));
+      return { width: maxX - minX, height: maxY - minY };
+    };
+
+    it("8 个区域按 16:9 排成多行，整体比例接近目标，区域互不相交", () => {
+      const zones = zoneThreads(8);
+      const positions = tidyLayout(zones.flat(), { aspect: 16 / 9 });
+      const rects = zoneRects(zones, positions);
+      expect(new Set(rects.map((rect) => rect.y)).size).toBeGreaterThanOrEqual(2);
+      const box = bounds(rects);
+      const aspect = box.width / box.height;
+      expect(aspect).toBeGreaterThan(16 / 9 / 2);
+      expect(aspect).toBeLessThan((16 / 9) * 2);
+      for (let i = 0; i < rects.length; i += 1) {
+        for (let j = i + 1; j < rects.length; j += 1) {
+          const a = rects[i];
+          const b = rects[j];
+          expect(overlaps({ ...a, w: a.width, h: a.height }, { ...b, w: b.width, h: b.height })).toBe(false);
+        }
+      }
+    });
+
+    it("区域按名字顺序逐行摆放（行内从左到右，下一行在下方）", () => {
+      const zones = zoneThreads(8);
+      const rects = zoneRects(zones, tidyLayout(zones.flat(), { aspect: 16 / 9 }));
+      for (let i = 1; i < rects.length; i += 1) {
+        const prev = rects[i - 1];
+        const cur = rects[i];
+        if (cur.y === prev.y) expect(cur.x).toBeGreaterThan(prev.x);
+        else {
+          expect(cur.y).toBeGreaterThan(prev.y);
+          expect(cur.x).toBe(rects[0].x);
+        }
+      }
+    });
+
+    it("窄而高的目标比例会排成更多行", () => {
+      const zones = zoneThreads(8);
+      const wide = zoneRects(zones, tidyLayout(zones.flat(), { aspect: 16 / 9 }));
+      const tall = zoneRects(zones, tidyLayout(zones.flat(), { aspect: 0.5 }));
+      expect(new Set(tall.map((rect) => rect.y)).size).toBeGreaterThan(new Set(wide.map((rect) => rect.y)).size);
+    });
+
+    it("只有一个区域时与原先的排法一致；不给比例按默认值", () => {
+      const zones = zoneThreads(1);
+      const positions = tidyLayout(zones.flat());
+      expect(positions["z0-0"]).toEqual({ x: ZONE_PAD, y: ZONE_HEADER + ZONE_PAD });
+      expect(positions["z0-1"].y).toBe(positions["z0-0"].y);
+      expect(tidyLayout(zones.flat(), { aspect: 0.3 })).toEqual(positions);
+      expect(tidyLayout(zones.flat(), { aspect: Number.NaN })).toEqual(positions);
+    });
+
+    it("没有任务时返回空", () => {
+      expect(tidyLayout([], { aspect: 2 })).toEqual({});
+    });
+  });
+
   it("新卡找位置时不动已有的卡", () => {
     const existing = { p: { x: 500, y: 300 } };
     const placed = placeMissing([parent, c1, other], existing);

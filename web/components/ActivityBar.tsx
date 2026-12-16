@@ -278,6 +278,7 @@ export default function ActivityBar() {
   const toggleView = useActivityBarStore((state) => state.toggleView);
   const toggleResourcesMode = useActivityBarStore((state) => state.toggleResourcesMode);
   const appViewMode = useActivityBarStore((state) => state.appViewMode);
+  const homeMode = useWorkbenchStore((state) => state.homeMode);
   // 工作台「需要你」数：首页图标上的琥珀徽标（docs/118 §7.2 侧栏收起时的去处）
   const workbenchThreads = useWorkbenchStore((state) => state.threads);
   const needsYouCount = useMemo(() => needsYouQueue(workbenchThreads).length, [workbenchThreads]);
@@ -301,6 +302,7 @@ export default function ActivityBar() {
   const isModuleActive = (id: ModuleId) => {
     if (id === "orchestration") return orchestrationOverlayOpen;
     if (id === "todo") return appViewMode === id && sidebarVisible;
+    if (id === "workbench") return appViewMode === "home" && homeMode === "workbench";
     return activeView === id && sidebarVisible && appViewMode === "panes";
   };
 

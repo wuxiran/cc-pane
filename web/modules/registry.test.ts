@@ -4,6 +4,7 @@ import { useDockChatStore } from "@/stores/useDockChatStore";
 import { useRightDockStore } from "@/stores/useRightDockStore";
 import { useDialogStore } from "@/stores/useDialogStore";
 import { useAiPanelStore } from "@/stores/useAiPanelStore";
+import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import type { TaskBinding } from "@/types";
 import {
   MODULE_IDS,
@@ -36,6 +37,7 @@ describe("module registry", () => {
 
   it("defines the v1 module list once with compatible defaults", () => {
     expect(MODULE_IDS).toEqual([
+      "workbench",
       "ssh",
       "orchestration",
       "todo",
@@ -43,7 +45,7 @@ describe("module registry", () => {
       "sessionHistory",
     ]);
     expect(MODULE_REGISTRY.map((module) => module.id)).toEqual(MODULE_IDS);
-    expect(MODULE_REGISTRY).toHaveLength(5);
+    expect(MODULE_REGISTRY).toHaveLength(6);
     expect(MODULE_REGISTRY.every((module) => module.minimal === false)).toBe(true);
     expect(MODULE_REGISTRY.find((module) => module.id === "aiPanel")?.defaultPosition)
       .toBe("rightDock");
@@ -53,6 +55,7 @@ describe("module registry", () => {
 
   it("declares the presentation shape with orchestration fixed to the right dock", () => {
     expect(MODULE_REGISTRY.map(({ id, surfaces }) => [id, surfaces])).toEqual([
+      ["workbench", ["activityBar", "rightDock"]],
       ["ssh", ["activityBar", "rightDock"]],
       ["orchestration", ["rightDock", "overlay"]],
       ["todo", ["activityBar", "rightDock", "fullscreen"]],
@@ -149,6 +152,29 @@ describe("module registry", () => {
       appViewMode: "panes",
       sidebarVisible: true,
     });
+  });
+
+  it("opens the workbench canvas in the main area (via home) or in the right dock", () => {
+    const workbench = MODULE_REGISTRY.find((module) => module.id === "workbench");
+    expect(workbench?.defaultPosition).toBe("activityBar");
+
+    useActivityBarStore.setState({ appViewMode: "panes" });
+    useWorkbenchStore.setState({ homeMode: "overview" });
+    workbench?.open("activityBar");
+    expect(useActivityBarStore.getState().appViewMode).toBe("home");
+    expect(useWorkbenchStore.getState().homeMode).toBe("workbench");
+
+    // 已经在看工作台：再点一次回到分屏
+    workbench?.open("activityBar");
+    expect(useActivityBarStore.getState().appViewMode).toBe("panes");
+
+    workbench?.open("hidden");
+    expect(useActivityBarStore.getState().appViewMode).toBe("home");
+
+    useActivityBarStore.setState({ appViewMode: "panes" });
+    workbench?.open("rightDock");
+    expect(useRightDockStore.getState()).toMatchObject({ visible: true, activeView: "workbench" });
+    expect(useActivityBarStore.getState().appViewMode).toBe("panes");
   });
 
   it("opens AI panels in right dock or dialog surfaces", () => {

@@ -80,6 +80,21 @@ describe("useCanvasModel", () => {
     expect(saved.sheets[0].positions.b).toBeDefined();
   });
 
+  it("换挂载点（首页 ↔ 右侧面板）不丢还在防抖的改动：新实例接过未落盘的画布本，旧实例卸载时落盘", () => {
+    const threads = [makeThread({ id: "a" })];
+    const home = renderHook(() => useCanvasModel(threads, true));
+    act(() => home.result.current.commitPositions(home.result.current.positions, { a: { x: 777, y: 333 } }, "移动"));
+
+    // 防抖还没到点：新实例先渲染（同一次提交里旧实例后卸载）
+    const dock = renderHook(() => useCanvasModel(threads, true));
+    expect(dock.result.current.positions.a).toEqual({ x: 777, y: 333 });
+
+    home.unmount();
+    const saved = JSON.parse(localStorage.getItem(CANVAS_BOOK_STORAGE_KEY)!);
+    expect(saved.sheets[0].positions.a).toEqual({ x: 777, y: 333 });
+    dock.unmount();
+  });
+
   it("整理 / 拖动提交可撤销，历史带说明", async () => {
     const { result } = renderHook(() => useCanvasModel([makeThread({ id: "a" })], true));
     const before = result.current.positions;

@@ -242,10 +242,14 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const fit = useCallback(() => void flow.fitView({ padding: 0.15, duration: 250 }), [flow]);
 
+  // 整理按画布容器的宽高比分行，再 fitView 让结果铺满一屏（工具栏「整理」与右键「整理画布」都走这里）。
   const tidy = useCallback(() => {
-    actions.tidy(threads);
-    window.setTimeout(fit, 50);
-  }, [actions, fit, threads]);
+    const rect = containerRef.current?.getBoundingClientRect();
+    const width = rect && rect.width > 0 ? rect.width : window.innerWidth;
+    const height = rect && rect.height > 0 ? rect.height : window.innerHeight;
+    actions.tidy(threads, width > 0 && height > 0 ? width / height : undefined);
+    window.setTimeout(() => void flow.fitView({ padding: 0.1, duration: 200 }), 50);
+  }, [actions, flow, threads]);
 
   const viewCenter = useCallback((): XY => {
     const rect = containerRef.current?.getBoundingClientRect();

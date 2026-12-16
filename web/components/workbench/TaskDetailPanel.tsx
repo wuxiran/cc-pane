@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { CalendarClock, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -122,6 +122,19 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
   const onRectChange = props.onRectChange;
 
   useEffect(() => setDraftTitle(thread.title), [thread.title]);
+
+  // 存下的位置可能来自更宽的容器（首页 → 右侧面板）：挂载时把左上角挪回可见区，只改显示不落盘、不改尺寸。
+  useLayoutEffect(() => {
+    const container = panelRef.current?.parentElement;
+    if (!container || container.clientWidth === 0 || container.clientHeight === 0) return;
+    const maxX = Math.max(0, container.clientWidth - rectRef.current.width);
+    const maxY = Math.max(0, container.clientHeight - rectRef.current.height);
+    setRect((current) => {
+      const x = Math.max(0, Math.min(current.x, maxX));
+      const y = Math.max(0, Math.min(current.y, maxY));
+      return x === current.x && y === current.y ? current : { ...current, x, y };
+    });
+  }, []);
 
   // CSS resize 改尺寸后同步回状态（并持久化）。
   useEffect(() => {

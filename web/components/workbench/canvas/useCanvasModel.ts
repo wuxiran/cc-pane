@@ -32,6 +32,8 @@ export { HISTORY_LIMIT, useCanvasHistory } from "./useCanvasHistory";
 
 export const FLASH_MS = 1800;
 const SAVE_DEBOUNCE_MS = 300;
+/** 最近一份还在防抖、尚未写进 localStorage 的画布本（换挂载点交接用）。 */
+let unsavedBook: CanvasBook | null = null;
 
 export interface CanvasModel {
   book: CanvasBook;
@@ -90,7 +92,7 @@ function sameKeys(a: Record<string, unknown>, b: Record<string, unknown>): boole
 }
 
 export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolean): CanvasModel {
-  const [book, setBook] = useState<CanvasBook>(() => loadBook());
+  const [book, setBook] = useState<CanvasBook>(() => unsavedBook ?? loadBook());
   const [flashing, setFlashing] = useState<ReadonlySet<string>>(() => new Set());
   const sheet = activeSheet(book);
   const history = useCanvasHistory(sheet.id);
@@ -171,11 +173,25 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
     });
   }, [threads, loaded, sheetId, autoBind, updateSheet]);
 
-  // 视图状态防抖落盘。
+  // 视图状态防抖落盘。还没落盘的这份记在模块级，卸载时立刻落盘：工作台在首页与右侧面板之间换挂载点时
+  // （见 workbenchDock.ts），新实例在同一次提交里先渲染、旧实例后卸载，读 unsavedBook 才不会丢掉最后 300ms 的改动。
   useEffect(() => {
-    const timer = setTimeout(() => saveBook(book), SAVE_DEBOUNCE_MS);
+    unsavedBook = book;
+    const timer = setTimeout(() => {
+      saveBook(book);
+      if (unsavedBook === book) unsavedBook = null;
+    }, SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [book]);
+  const bookRef = useRef(book);
+  bookRef.current = book;
+  useEffect(() => () => {
+    const latest = bookRef.current;
+    if (unsavedBook === latest) {
+      saveBook(latest);
+      unsavedBook = null;
+    }
+  }, []);
 
   const setSheet = useCallback((next: CanvasSheet) => updateSheet(next.id, () => next), [updateSheet]);
 
