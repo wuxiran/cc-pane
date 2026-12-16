@@ -9,6 +9,7 @@ import type {
 import type { KnownCliTool } from "@/types/terminal";
 import type { Workspace, WorkspaceLaunchEnvironment } from "@/types/workspace";
 import { CLI_TOOL_TABS } from "@/types/provider";
+import { mapCliDescriptors } from "@/lib/cliDescriptors";
 import { nativeSkillSources } from "@/lib/cliInjectionRules";
 import { injectionProfileFor } from "@/stores/useCliInjectionProfilesStore";
 
@@ -33,6 +34,7 @@ export const BUILTIN_SKILLS = [
   "ccpanes-admin",
 ];
 
+/** 启动档里有开关的来源；其余来源只在资源库里列出 */
 export type ExternalSkillSourceKind = "claude" | "codex" | "plugin";
 
 export const EXTERNAL_SKILL_GROUPS: Array<{
@@ -53,21 +55,7 @@ export function externalSkillGroupsFor(tool: KnownCliTool | string): typeof EXTE
 
 export const TOOL_LABELS: Record<KnownCliTool, string> = {
   none: "",
-  claude: "Claude",
-  codex: "Codex",
-  pi: "Pi",
-  omp: "Oh My Pi",
-  gemini: "Gemini",
-  kimi: "Kimi",
-  opencode: "OpenCode",
-  cursor: "Cursor",
-  grok: "Grok",
-  jcode: "Jcode",
-  antigravity: "Antigravity",
-  kiro: "Kiro",
-  fx: "fx",
-  muse: "Muse Code",
-  freehand: "Freehand",
+  ...mapCliDescriptors((descriptor) => descriptor.shortName),
 };
 
 export const inputClass = "h-9 w-full rounded-md border bg-background px-3 text-sm disabled:opacity-70";
@@ -180,16 +168,17 @@ export function selectedUserSkillCount(policy: LaunchProfileDraft["skillPolicy"]
   return skills.filter((skill) => isUserSkillSelected(policy, skill.id)).length;
 }
 
-export function externalSkillSourceKind(skill: DiscoveredExternalSkill): ExternalSkillSourceKind {
-  return skill.source.kind;
+/** 该技能归哪个启动档开关管；没有开关的来源（pi、omp 等）返回 null。 */
+export function externalSkillSourceKind(skill: DiscoveredExternalSkill): ExternalSkillSourceKind | null {
+  return EXTERNAL_SKILL_GROUPS.find((group) => group.kind === skill.source.kind)?.kind ?? null;
 }
 
 export function isExternalSourceIncluded(
   policy: LaunchProfileDraft["skillPolicy"],
-  kind: ExternalSkillSourceKind,
+  kind: ExternalSkillSourceKind | null,
 ): boolean {
   const group = EXTERNAL_SKILL_GROUPS.find((item) => item.kind === kind);
-  return group ? policy[group.policyKey] ?? true : true;
+  return group ? policy[group.policyKey] ?? true : false;
 }
 
 export function isExternalSkillSelected(policy: LaunchProfileDraft["skillPolicy"], skill: DiscoveredExternalSkill): boolean {

@@ -252,7 +252,7 @@ struct McpListSkillsParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct McpListExternalSkillsParams {
-    /// 外部 Skill 来源：claude / codex / plugin；不传则返回全部
+    /// 来源：CLI id（claude / codex / pi / omp 等）或 plugin；不传则返回全部
     source: Option<String>,
 }
 
@@ -417,31 +417,16 @@ impl McpToolHandler {
         }
     }
 
-    /// 列出全局外部 Skill（Claude/Codex/plugin），不读取项目 .claude/commands
+    /// 列出各 CLI 用户级目录与 Claude 插件里的 Skill，不读取项目 .claude/commands
     #[tool]
     async fn list_external_skills(
         &self,
         Parameters(params): Parameters<McpListExternalSkillsParams>,
     ) -> String {
-        let source = params
-            .source
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_ascii_lowercase);
-        let result = match source.as_deref() {
-            None => self.state.external_skill_registry.list(),
-            Some("claude" | "codex" | "plugin") => self
-                .state
-                .external_skill_registry
-                .list_by_source_filter(source.as_deref().unwrap()),
-            Some(other) => {
-                return format!(
-                    "错误: unsupported source '{}'; expected claude, codex, or plugin",
-                    other
-                );
-            }
-        };
+        let result = self
+            .state
+            .external_skill_registry
+            .list_filtered(params.source.as_deref());
         match result {
             Ok(skills) => {
                 let total = skills.len();

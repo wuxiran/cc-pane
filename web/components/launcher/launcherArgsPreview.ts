@@ -8,7 +8,7 @@
 //   claude → cc-cli-adapters/src/claude.rs build_command
 //   codex  → cc-cli-adapters/src/codex.rs  build_command（不消费 verbose/maxTurns）
 //   grok   → cc-cli-adapters/src/grok.rs   build_command（不消费 verbose）
-//   freehand → cc-cli-adapters/src/freehand.rs freehand_launch_args（provider/model 不在预览里）
+//   freehand → cc-cli-adapters/src/freehand.rs launch_args（provider/model 不在预览里）
 import type { CliTool, LaunchAdapterOptions } from "@/types";
 import {
   CLAUDE_MAX_THINKING_TOKENS,

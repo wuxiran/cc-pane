@@ -8,8 +8,11 @@ use crate::models::shared_mcp::{
     BridgeMode, SharedMcpConfig, SharedMcpRemote, SharedMcpServerConfig, SharedMcpServerInfo,
     SharedMcpServerStatus,
 };
+use crate::services::mcp_hub::HUB_SERVER_NAME;
 use crate::utils::disk_follower::DiskFollower;
 use crate::utils::AppPaths;
+use cc_cli_adapters::discovery::{UserMcpConfig, UserMcpServer};
+use cc_cli_adapters::mcp_file_injection::CCPANES_SERVER_NAME;
 use cc_cli_adapters::no_window_command;
 use std::collections::HashMap;
 use std::net::TcpStream;
@@ -75,97 +78,50 @@ pub struct AgentMcpServer {
     pub env_keys: Vec<String>,
 }
 
-/// 一条未归一的 Agent 配置：`(agent, name, 原始定义)`
-type RawAgentServer = (&'static str, String, serde_json::Value);
+/// 哪个 Agent 配了哪一条。读取与方言归一在各 adapter（docs/124 discovery）。
+type AgentServer = (String, UserMcpServer);
 
-fn claude_raw_servers(content: &str) -> Result<Vec<RawAgentServer>, String> {
-    let parsed: serde_json::Value = serde_json::from_str(content)
-        .map_err(|e| format!("Failed to parse ~/.claude.json: {}", e))?;
-    Ok(parsed
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .map(|servers| {
+/// CC-Panes 自己注入用的保留名：早期版本或其他实例可能把它留在用户级文件里，不算用户的 MCP。
+fn is_ccpanes_server(name: &str) -> bool {
+    name == CCPANES_SERVER_NAME || name == HUB_SERVER_NAME
+}
+
+/// 读出各 Agent 用户级配置里的 MCP。文件不存在算空；读不了或解析失败只跳过那一份并记日志。
+fn read_agent_servers(configs: Vec<(String, UserMcpConfig)>) -> Vec<AgentServer> {
+    let mut found = Vec::new();
+    for (agent, config) in configs {
+        let (servers, errors) = config.read();
+        for error in errors {
+            warn!(agent = %agent, "[shared-mcp] {}", error);
+        }
+        found.extend(
             servers
-                .iter()
-                .map(|(name, value)| ("claude", name.clone(), value.clone()))
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-fn codex_raw_servers(content: &str) -> Result<Vec<RawAgentServer>, String> {
-    let parsed: toml::Value = toml::from_str(content)
-        .map_err(|e| format!("Failed to parse ~/.codex/config.toml: {}", e))?;
-    Ok(parsed
-        .get("mcp_servers")
-        .and_then(|v| v.as_table())
-        .map(|servers| {
-            servers
-                .iter()
-                .filter_map(|(name, value)| {
-                    Some(("codex", name.clone(), serde_json::to_value(value).ok()?))
-                })
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-fn raw_text(value: &serde_json::Value, key: &str) -> Option<String> {
-    value.get(key).and_then(|v| v.as_str()).map(str::to_string)
-}
-
-fn raw_args(value: &serde_json::Value) -> Vec<String> {
-    value
-        .get("args")
-        .and_then(|v| v.as_array())
-        .map(|args| {
-            args.iter()
-                .filter_map(|arg| arg.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn raw_string_map(value: &serde_json::Value, keys: &[&str]) -> HashMap<String, String> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(|v| v.as_object()))
-        .map(|map| {
-            map.iter()
-                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn raw_transport(value: &serde_json::Value) -> String {
-    let default = if value.get("url").is_some() {
-        "http"
-    } else {
-        "stdio"
-    };
-    raw_text(value, "type").unwrap_or_else(|| default.to_string())
+                .into_iter()
+                .filter(|server| !is_ccpanes_server(&server.name))
+                .map(|server| (agent.clone(), server)),
+        );
+    }
+    found
 }
 
 /// 按名称合并；同名的第一条作展示，并记下所有配了它的 Agent。环境变量只留键名。
-fn merge_agent_servers(raw: Vec<RawAgentServer>) -> Vec<AgentMcpServer> {
+fn merge_agent_servers(found: Vec<AgentServer>) -> Vec<AgentMcpServer> {
     let mut merged: Vec<AgentMcpServer> = Vec::new();
-    for (agent, name, value) in raw {
-        if let Some(existing) = merged.iter_mut().find(|server| server.name == name) {
-            if !existing.agents.iter().any(|item| item == agent) {
-                existing.agents.push(agent.to_string());
+    for (agent, server) in found {
+        if let Some(existing) = merged.iter_mut().find(|item| item.name == server.name) {
+            if !existing.agents.contains(&agent) {
+                existing.agents.push(agent);
             }
             continue;
         }
-        let mut env_keys: Vec<String> = raw_string_map(&value, &["env"]).into_keys().collect();
-        env_keys.sort();
         merged.push(AgentMcpServer {
-            name,
-            agents: vec![agent.to_string()],
-            transport: raw_transport(&value),
-            command: raw_text(&value, "command"),
-            args: raw_args(&value),
-            url: raw_text(&value, "url"),
-            env_keys,
+            name: server.name,
+            agents: vec![agent],
+            transport: server.transport,
+            command: server.command,
+            args: server.args,
+            url: server.url,
+            env_keys: server.env.into_keys().collect(),
         });
     }
     merged.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1093,54 +1049,45 @@ impl SharedMcpService {
 
     // ========== 导入 ==========
 
-    /// 读 Agent 配置里的 MCP。文件不存在算空；解析失败只跳过那一家并记日志，不影响另一家。
-    fn raw_agent_servers(&self) -> Result<Vec<RawAgentServer>, String> {
-        let home = dirs::home_dir().ok_or("Cannot determine home directory")?;
-        let mut raw = Vec::new();
-        type Parser = fn(&str) -> Result<Vec<RawAgentServer>, String>;
-        let sources: [(std::path::PathBuf, Parser); 2] = [
-            (home.join(".claude.json"), claude_raw_servers),
-            (home.join(".codex").join("config.toml"), codex_raw_servers),
-        ];
-        for (path, parse) in sources {
-            let Ok(content) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            match parse(&content) {
-                Ok(mut servers) => raw.append(&mut servers),
-                Err(error) => warn!("[shared-mcp] {}", error),
-            }
-        }
-        Ok(raw)
+    fn agent_servers(&self) -> Vec<AgentServer> {
+        let data_dir = self
+            .config_path
+            .parent()
+            .unwrap_or(std::path::Path::new(""));
+        let (configs, unsupported) = cc_cli_adapters::builtin_registry().user_mcp_configs(data_dir);
+        debug!(
+            "[shared-mcp] no readable user MCP config for: {}",
+            unsupported.join(", ")
+        );
+        read_agent_servers(configs)
     }
 
     /// 只读列出 Agent 配置里还没进资源库的 MCP；环境变量不会送到前端。
     pub fn list_agent_servers(&self) -> Result<Vec<AgentMcpServer>, String> {
         let library = self.get_config();
-        let raw = self
-            .raw_agent_servers()?
+        let found = self
+            .agent_servers()
             .into_iter()
-            .filter(|(_, name, _)| !library.servers.contains_key(name))
+            .filter(|(_, server)| !library.servers.contains_key(&server.name))
             .collect();
-        Ok(merge_agent_servers(raw))
+        Ok(merge_agent_servers(found))
     }
 
     /// 把 Agent 配置里的一条 MCP 导入共享层，不改动 Agent 的配置文件。
     pub fn import_agent_server(&self, name: &str) -> Result<(), String> {
-        let (_, _, value) = self
-            .raw_agent_servers()?
+        let (_, server) = self
+            .agent_servers()
             .into_iter()
-            .find(|(_, candidate, _)| candidate == name)
+            .find(|(_, candidate)| candidate.name == name)
             .ok_or_else(|| format!("Agent config has no MCP named '{}'", name))?;
-        let transport = raw_transport(&value);
-        let remote = raw_text(&value, "url").map(|url| SharedMcpRemote {
-            url,
-            transport: if transport == "sse" { "sse" } else { "http" }.to_string(),
-            headers: raw_string_map(&value, &["headers", "http_headers"]),
-        });
-        if remote.is_none() && raw_text(&value, "command").is_none() {
+        if server.url.is_none() && server.command.is_none() {
             return Err(format!("MCP '{}' has neither a command nor a URL", name));
         }
+        let remote = server.url.map(|url| SharedMcpRemote {
+            url,
+            transport: server.transport,
+            headers: server.headers.into_iter().collect(),
+        });
         let config = self.get_config();
         if config.servers.contains_key(name) {
             return Err(format!("Shared MCP '{}' already exists", name));
@@ -1157,9 +1104,9 @@ impl SharedMcpService {
         self.upsert_server(
             name,
             SharedMcpServerConfig {
-                command: raw_text(&value, "command").unwrap_or_default(),
-                args: raw_args(&value),
-                env: raw_string_map(&value, &["env"]),
+                command: server.command.unwrap_or_default(),
+                args: server.args,
+                env: server.env.into_iter().collect(),
                 shared: true,
                 port,
                 bridge_mode: BridgeMode::default(),
@@ -1170,8 +1117,11 @@ impl SharedMcpService {
 
     /// 从 ~/.claude.json 的 mcpServers 导入
     pub fn import_from_claude_json(&self) -> Result<Vec<String>, String> {
-        let home = dirs::home_dir().ok_or("Cannot determine home directory")?;
-        let claude_json_path = home.join(".claude.json");
+        let claude_json_path = cc_cli_adapters::builtin_registry()
+            .get("claude")
+            .and_then(|adapter| adapter.user_mcp_config(std::path::Path::new("")))
+            .and_then(|config| config.paths.into_iter().next())
+            .ok_or("Cannot determine home directory")?;
         let content = std::fs::read_to_string(&claude_json_path)
             .map_err(|e| format!("Failed to read ~/.claude.json: {}", e))?;
         let parsed: serde_json::Value = serde_json::from_str(&content)
@@ -2012,32 +1962,47 @@ mod tests {
         svc.stop_server("flaky");
     }
 
+    /// 用真实 adapter 的解析器读临时文件：覆盖 Claude（JSON）与 Codex（TOML）两种形态。
+    fn agent_config(dir: &std::path::Path, cli: &str, content: &str) -> (String, UserMcpConfig) {
+        let (configs, _) = cc_cli_adapters::builtin_registry().user_mcp_configs(dir);
+        let (id, mut config) = configs.into_iter().find(|(id, _)| id == cli).unwrap();
+        let path = dir.join(cli);
+        std::fs::write(&path, content).unwrap();
+        config.paths = vec![path];
+        (id, config)
+    }
+
     #[test]
     fn agent_servers_merge_by_name_and_hide_env_values() {
-        let mut raw = claude_raw_servers(
-            r#"{"mcpServers":{
-                "zeta":{"url":"https://example.com/mcp"},
-                "alpha":{"command":"npx","args":["-y","pkg"],"env":{"TOKEN":"secret"}}
-            }}"#,
-        )
-        .unwrap();
-        raw.extend(
-            codex_raw_servers(
+        let dir = tempfile::tempdir().unwrap();
+        let found = read_agent_servers(vec![
+            agent_config(
+                dir.path(),
+                "claude",
+                r#"{"mcpServers":{
+                    "zeta":{"url":"https://example.com/mcp"},
+                    "alpha":{"command":"npx","args":["-y","pkg"],"env":{"TOKEN":"secret"}},
+                    "ccpanes":{"url":"http://127.0.0.1:1/mcp"}
+                }}"#,
+            ),
+            agent_config(
+                dir.path(),
+                "codex",
                 r#"
 [mcp_servers.alpha]
 command = "other"
 [mcp_servers.beta]
 url = "https://b.example/mcp"
 "#,
-            )
-            .unwrap(),
-        );
-        let list = merge_agent_servers(raw);
+            ),
+        ]);
+        let list = merge_agent_servers(found);
         assert_eq!(
             list.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
             vec!["alpha", "beta", "zeta"]
         );
         assert_eq!(list[0].agents, vec!["claude", "codex"]);
+        assert_eq!(list[0].command.as_deref(), Some("npx"));
         assert_eq!(list[0].env_keys, vec!["TOKEN".to_string()]);
         assert!(!format!("{:?}", list[0]).contains("secret"));
         assert_eq!(list[1].transport, "http");
@@ -2045,10 +2010,14 @@ url = "https://b.example/mcp"
     }
 
     #[test]
-    fn agent_servers_without_section_is_empty() {
-        assert!(claude_raw_servers("{}").unwrap().is_empty());
-        assert!(claude_raw_servers("not json").is_err());
-        assert!(codex_raw_servers("").unwrap().is_empty());
+    fn a_broken_agent_config_does_not_hide_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let found = read_agent_servers(vec![
+            agent_config(dir.path(), "claude", "not json"),
+            agent_config(dir.path(), "codex", "[mcp_servers.beta]\ncommand = \"b\"\n"),
+        ]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "codex");
     }
 
     #[test]

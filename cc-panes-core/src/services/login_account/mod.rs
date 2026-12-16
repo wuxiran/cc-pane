@@ -13,7 +13,7 @@ pub(crate) mod status;
 #[cfg(test)]
 mod tests;
 
-pub use layout::{layout_for, LoginCliLayout};
+pub use layout::{all_layouts, layout_for, LoginCliLayout};
 pub use links::{SharedEntryOutcome, SharedEntryState};
 pub use registry::{register_account_root_source, registered_account_dirs, SessionScanRoot};
 pub use status::{
@@ -54,9 +54,8 @@ pub struct LoginHost {
 impl LoginHost {
     /// 真实环境。
     pub fn system() -> Self {
-        let dir_env = crate::models::provider::LOGIN_CLI_TOOLS
+        let dir_env = all_layouts()
             .iter()
-            .filter_map(|cli| layout_for(cli))
             .filter_map(|layout| {
                 std::env::var_os(layout.dir_env_var)
                     .filter(|value| !value.is_empty())

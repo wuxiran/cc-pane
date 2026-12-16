@@ -65,7 +65,7 @@ export const skillService = {
   },
 
   /** 列出 Claude / Codex / plugin 外部 Skill */
-  async listExternalSkills(source?: "claude" | "codex" | "plugin"): Promise<DiscoveredExternalSkill[]> {
+  async listExternalSkills(source?: string): Promise<DiscoveredExternalSkill[]> {
     return invokeOrApi<DiscoveredExternalSkill[]>("list_external_skills", { source: source ?? null }, () =>
       apiGet<DiscoveredExternalSkill[]>("/api/external-skills", { source: source ?? null }),
     );
