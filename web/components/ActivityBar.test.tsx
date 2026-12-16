@@ -14,6 +14,7 @@ import type { ExperimentalSettings, TaskBinding } from "@/types";
 import { useAiPanelStore } from "@/stores/useAiPanelStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
+import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 
 // jsdom 缺少 ResizeObserver，Radix Tooltip 依赖它（否则 hover 交互抛错中断 userEvent）
 class ResizeObserverStub {
@@ -79,9 +80,9 @@ describe("ActivityBar", () => {
   it("实验功能全关（release 默认）时只有常驻入口", () => {
     const { container } = renderBar();
     expect(screen.getByTestId("layout-bar-stub")).toBeInTheDocument();
-    // Home + explorer + providers + resources + 设备(ssh)/todo + 添加模块 + settings（SSH 机器与设备已合并为一个入口）
+    // Home + explorer + providers + resources + 工作台/设备(ssh)/todo + 添加模块 + settings（SSH 机器与设备已合并为一个入口）
     //（files 与 sessions 图标已移除；通讯录从资源管理器标题旁移到这里，多一个常驻入口；供应商独立入口在工作空间下方）
-    expect(container.querySelectorAll("button")).toHaveLength(10);
+    expect(container.querySelectorAll("button")).toHaveLength(11);
     fireEvent.click(screen.getByRole("button", { name: /联系人|通讯录|Contacts/ }));
     expect(useActivityBarStore.getState().activeView).toBe("contacts");
     expect(container.querySelector('[data-module-id="devices"]')).toBeNull();
@@ -110,6 +111,31 @@ describe("ActivityBar", () => {
     expect(useActivityBarStore.getState().appViewMode).toBe("panes");
     await user.click(homeBtn);
     expect(useActivityBarStore.getState().appViewMode).toBe("home");
+  });
+
+  it("工作台是独立的模块入口：打开首页画布、再点回到分屏；Home 入口不受影响", async () => {
+    const user = userEvent.setup();
+    useActivityBarStore.setState({ appViewMode: "panes" });
+    useWorkbenchStore.setState({ homeMode: "overview" });
+    const { container } = renderBar();
+    const button = container.querySelector('[data-module-id="workbench"] button');
+    expect(button).not.toBeNull();
+    expect(screen.getByTestId("activity-bar-home")).toBeInTheDocument();
+
+    await user.click(button!);
+    expect(useActivityBarStore.getState().appViewMode).toBe("home");
+    expect(useWorkbenchStore.getState().homeMode).toBe("workbench");
+    expect(container.querySelector('[data-module-id="workbench"] span[aria-hidden]')).not.toBeNull();
+
+    await user.click(button!);
+    expect(useActivityBarStore.getState().appViewMode).toBe("panes");
+  });
+
+  it("工作台挪到右侧面板后不在左栏出现", () => {
+    const preferences = createDefaultModulePreferences();
+    useModulePrefsStore.setState({ preferences: { ...preferences, workbench: { enabled: true, position: "rightDock" } } });
+    const { container } = renderBar();
+    expect(container.querySelector('[data-module-id="workbench"]')).toBeNull();
   });
 
   it("点击 Todo 图标进入视图，再次点击折叠任务侧栏", async () => {

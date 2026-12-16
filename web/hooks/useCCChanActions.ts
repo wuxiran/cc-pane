@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 import { emitTo } from "@tauri-apps/api/event";
 import { focusNotificationSession } from "@/components/notifications/notificationActions";
+import { collectPanels } from "@/lib/paneTree";
+import { clampNotificationPrompt } from "@/lib/notificationPrompt";
+import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
 import { navigateToSettings } from "@/components/settings/settingsNavigation";
 import { openBotChat, requestBotCreate } from "@/components/bots/openBotChat";
 import { botService } from "@/services/botService";
@@ -48,6 +51,7 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
   const bindings = useResumeBindingStore.getState().bindings;
   const workspaces = useWorkspacesStore.getState().workspaces;
   const activePanel = panes.activePane();
+  const promptState = useSessionPromptStore.getState();
   const entries: SessionDirectoryEntry[] = [];
   for (const sessionId of useTerminalStatusStore.getState().statusMap.keys()) {
     const location = panes.findTabBySessionAcrossLayouts(sessionId);
@@ -59,6 +63,10 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
       labels,
       workspaces,
     });
+    // 与 locateNotificationSession 同口径的 1 起窗格序号（复用本次反查结果，不再查第二遍）。
+    const paneIndex = location
+      ? Math.max(collectPanels(location.tree).findIndex((panel) => panel.id === location.panel.id), 0) + 1
+      : null;
     entries.push({
       sessionId,
       title: naming.title,
@@ -68,6 +76,11 @@ export function buildSessionDirectory(focused: boolean, labels?: SessionLabelInd
       lastInputAt: inputs[sessionId]?.lastInputAt ?? null,
       active: Boolean(location && tab && activePanel?.id === location.panel.id && activePanel.activeTabId === tab.id),
       inLayout: Boolean(tab),
+      layoutName: location?.layoutName ?? null,
+      paneIndex,
+      lastPrompt: clampNotificationPrompt(promptState.prompts[sessionId]) ?? null,
+      lastPromptAt: promptState.promptAt[sessionId] ?? null,
+      turnStartedAt: promptState.turnStartedAt[sessionId] ?? null,
     });
   }
   return entries;
@@ -146,6 +159,7 @@ function startDirectoryPublisher(): () => void {
     useTerminalInputActivityStore.subscribe(schedule),
     useResumeBindingStore.subscribe(schedule),
     useWorkspacesStore.subscribe(schedule),
+    useSessionPromptStore.subscribe(schedule),
   ];
   window.addEventListener("focus", schedule);
   window.addEventListener("blur", schedule);

@@ -4,9 +4,10 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { ViewAggregate } from "@/stores/useTabViewStateStore";
 import type { Panel, Tab, TerminalPaneLeaf } from "@/types";
 
-const { invokeIfTauriMock, focusNotificationSession, popOutNotificationSession, toastErr } = vi.hoisted(() => ({
+const { invokeIfTauriMock, focusNotificationSession, goToNotificationLayout, popOutNotificationSession, toastErr } = vi.hoisted(() => ({
   invokeIfTauriMock: vi.fn(),
   focusNotificationSession: vi.fn(),
+  goToNotificationLayout: vi.fn(),
   popOutNotificationSession: vi.fn(),
   toastErr: vi.fn(),
 }));
@@ -18,6 +19,7 @@ vi.mock("@/services/runtime", async (importOriginal) => ({
 }));
 vi.mock("@/components/notifications/notificationActions", () => ({
   focusNotificationSession,
+  goToNotificationLayout,
   popOutNotificationSession,
 }));
 vi.mock("@/lib/feedback", () => ({ toastErr }));
@@ -85,6 +87,7 @@ describe("useNotifyPopupBridge", () => {
     invokeIfTauriMock.mockResolvedValue(undefined);
     focusNotificationSession.mockResolvedValue(true);
     popOutNotificationSession.mockResolvedValue(true);
+    goToNotificationLayout.mockResolvedValue(true);
     vi.mocked(getCurrentWebview().listen).mockImplementation(async (name, handler) => {
       handlers.set(name, handler as (event: { payload: unknown }) => void);
       return () => { handlers.delete(name); };
@@ -117,6 +120,25 @@ describe("useNotifyPopupBridge", () => {
     popOutNotificationSession.mockResolvedValue(false);
     await act(async () => handlers.get("notify-popup:pop-out")!({ payload: { sessionId: "s2" } }));
     expect(focusNotificationSession).toHaveBeenCalledWith("s2");
+  });
+
+  it("去布局：先唤起主窗口，再切布局并聚焦（不走弹出 / 不走查看）", async () => {
+    await mount();
+    const order: string[] = [];
+    invokeIfTauriMock.mockImplementation(async (command: string) => { order.push(command); });
+    goToNotificationLayout.mockImplementation(async () => { order.push("go-to-layout"); return true; });
+    await act(async () => handlers.get("notify-popup:go-to-layout")!({ payload: { sessionId: "s1" } }));
+    expect(goToNotificationLayout).toHaveBeenCalledWith("s1");
+    expect(order.slice(order.indexOf("focus_ccchan_main"))).toEqual(["focus_ccchan_main", "go-to-layout"]);
+    expect(popOutNotificationSession).not.toHaveBeenCalled();
+    expect(focusNotificationSession).not.toHaveBeenCalled();
+  });
+
+  it("去布局：会话已不在任何布局时退回查看口径", async () => {
+    goToNotificationLayout.mockResolvedValue(false);
+    await mount();
+    await act(async () => handlers.get("notify-popup:go-to-layout")!({ payload: { sessionId: "s1" } }));
+    expect(focusNotificationSession).toHaveBeenCalledWith("s1");
   });
 
   it("弹出终端抛错：提示并退回查看", async () => {

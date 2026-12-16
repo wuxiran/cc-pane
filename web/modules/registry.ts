@@ -4,6 +4,7 @@ import {
   ListTodo,
   Bell,
   Network,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
@@ -11,10 +12,13 @@ import { useAiPanelStore } from "@/stores/useAiPanelStore";
 import { useDialogStore } from "@/stores/useDialogStore";
 import { useDockChatStore } from "@/stores/useDockChatStore";
 import { useRightDockStore } from "@/stores/useRightDockStore";
+import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import type { TaskBinding } from "@/types";
 
 // `ssh` 是「设备」模块：SSH 主机与其他电脑上的 CC-Panes 合并后的唯一入口（0.12.23 起不再有独立的 devices 模块）。
+// `workbench` 是工作台画布的独立入口：与首页（House）共用同一块画布，可放活动栏或右侧面板。
 export const MODULE_IDS = [
+  "workbench",
   "ssh",
   "orchestration",
   "todo",
@@ -51,6 +55,26 @@ export interface ModuleDef {
   badge?: BadgeSource;
   minimal: boolean;
   configurable?: boolean;
+}
+
+/**
+ * 工作台：放在右侧面板时在面板里显示画布；否则（活动栏 / 隐藏后的命令面板入口）在主区打开首页的
+ * 工作台画布——复用首页那一层而不是另起一个主区视图，主区里永远只有一块画布。
+ * 只有活动栏图标是开关（再点一次回到分屏）；命令面板等入口（"hidden"）永远是「打开」。
+ */
+function openWorkbench(position: ModulePosition) {
+  if (position === "rightDock") {
+    useRightDockStore.setState({ visible: true, activeView: "workbench" });
+    return;
+  }
+  const activity = useActivityBarStore.getState();
+  const workbench = useWorkbenchStore.getState();
+  if (position === "activityBar" && activity.appViewMode === "home" && workbench.homeMode === "workbench") {
+    activity.setAppViewMode("panes");
+    return;
+  }
+  workbench.setHomeMode("workbench");
+  activity.setAppViewMode("home");
 }
 
 function openSsh(position: ModulePosition) {
@@ -121,6 +145,15 @@ function aiPanelBadge({ aiPanelUnreadCount = 0 }: ModuleBadgeContext): ModuleBad
 }
 
 export const MODULE_REGISTRY: readonly ModuleDef[] = [
+  {
+    id: "workbench",
+    icon: Workflow,
+    titleKey: "moduleNames.workbench",
+    surfaces: ["activityBar", "rightDock"],
+    defaultPosition: "activityBar",
+    open: openWorkbench,
+    minimal: false,
+  },
   {
     id: "ssh",
     icon: MonitorSmartphone,

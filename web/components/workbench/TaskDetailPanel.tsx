@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { CalendarClock, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -96,17 +96,30 @@ function SessionRow({
   );
 }
 
-function clampRect(rect: PanelRect, container: HTMLElement | null): PanelRect {
-  const maxW = container?.clientWidth ?? Infinity;
-  const maxH = container?.clientHeight ?? Infinity;
-  const width = Math.max(MIN_W, Math.min(rect.width, maxW));
-  const height = Math.max(MIN_H, Math.min(rect.height, maxH));
+export interface PanelBounds {
+  width: number;
+  height: number;
+}
+
+/**
+ * 显示用的面板矩形：尺寸不超过容器、整个面板落在可见区内。只管显示——存下的尺寸不跟着缩，
+ * 回到宽容器（右侧面板 → 首页）还是原来的大小。没量到容器（null）就原样返回。
+ */
+export function fitPanelToBounds(rect: PanelRect, bounds: PanelBounds | null): PanelRect {
+  if (!bounds) return rect;
+  const width = Math.min(rect.width, bounds.width);
+  const height = Math.min(rect.height, bounds.height);
   return {
     width,
     height,
-    x: Math.max(0, Math.min(rect.x, maxW - width)),
-    y: Math.max(0, Math.min(rect.y, maxH - height)),
+    x: Math.max(0, Math.min(rect.x, bounds.width - width)),
+    y: Math.max(0, Math.min(rect.y, bounds.height - height)),
   };
+}
+
+function measure(element: HTMLElement | null | undefined): PanelBounds | null {
+  if (!element || element.clientWidth === 0 || element.clientHeight === 0) return null;
+  return { width: element.clientWidth, height: element.clientHeight };
 }
 
 /** 卡片详情浮层（docs/118 §7.1）：拖标题栏移动，右下角调整大小，位置随画布视图持久化。 */
@@ -123,6 +136,21 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
 
   useEffect(() => setDraftTitle(thread.title), [thread.title]);
 
+  // 容器尺寸（挂载时量一次，之后跟着容器变）：存下的面板可能比当前容器宽（首页 → 窄的右侧面板），
+  // 也可能是面板打开后容器才被拖窄。显示时按它收进可见区（fitPanelToBounds），不落盘。
+  const [bounds, setBounds] = useState<PanelBounds | null>(null);
+  useLayoutEffect(() => {
+    const container = panelRef.current?.parentElement;
+    setBounds(measure(container));
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setBounds(measure(container)));
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+  const display = fitPanelToBounds(rect, bounds);
+  const displayRef = useRef(display);
+  displayRef.current = display;
+
   // CSS resize 改尺寸后同步回状态（并持久化）。
   useEffect(() => {
     const node = panelRef.current;
@@ -132,6 +160,8 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
       const width = Math.round(node.offsetWidth);
       const height = Math.round(node.offsetHeight);
       if (width === current.width && height === current.height) return;
+      // 只是被容器收窄（显示尺寸），不是用户拖的：不落盘。
+      if (width === displayRef.current.width && height === displayRef.current.height) return;
       const next = { ...current, width, height };
       setRect(next);
       onRectChange(next);
@@ -148,7 +178,10 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
     const origin = rectRef.current;
     const container = panelRef.current?.parentElement ?? null;
     const move = (moveEvent: PointerEvent) => {
-      setRect(clampRect({ ...origin, x: origin.x + moveEvent.clientX - startX, y: origin.y + moveEvent.clientY - startY }, container));
+      // 拖动只改位置；按当前显示尺寸收进容器，存下的尺寸不变。
+      const moved = { ...origin, x: origin.x + moveEvent.clientX - startX, y: origin.y + moveEvent.clientY - startY };
+      const fitted = fitPanelToBounds(moved, measure(container));
+      setRect({ ...origin, x: fitted.x, y: fitted.y });
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
@@ -192,7 +225,17 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
       ref={panelRef}
       data-testid="workbench-detail-panel"
       className="absolute z-20 flex flex-col overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-bg)] shadow-xl"
-      style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, resize: "both", minWidth: MIN_W, minHeight: MIN_H }}
+      style={{
+        left: display.x,
+        top: display.y,
+        width: display.width,
+        height: display.height,
+        resize: "both",
+        minWidth: Math.min(MIN_W, bounds?.width ?? MIN_W),
+        minHeight: Math.min(MIN_H, bounds?.height ?? MIN_H),
+        maxWidth: bounds?.width,
+        maxHeight: bounds?.height,
+      }}
       onContextMenu={(event) => event.stopPropagation()}
     >
       <div

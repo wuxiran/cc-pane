@@ -30,6 +30,7 @@
   "planLegacyLocationHint": "From .ccpanes/plans/ (pre-0.12.10 location, read-only). New archives go to the workspace folder.",
   "tools": "Tools",
   "moduleNames": {
+    "workbench": "Workbench",
     "ssh": "Devices",
     "orchestration": "Orchestration",
     "resources": "Resources",
@@ -578,6 +579,7 @@
   "rightDock.collapse": "Collapse right panel",
   "rightDock.resize": "Resize right panel",
   "rightDock.panelTitle": "Right panel",
+  "rightDock.loading": "Loading…",
   "sshFiles.machine": "SSH machine",
   "sshFiles.remotePath": "Remote path",
   "sshFiles.selectMachine": "Select an SSH machine to browse remote files",

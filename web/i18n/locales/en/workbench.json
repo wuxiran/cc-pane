@@ -48,6 +48,11 @@
   "search": "Search tasks",
   "searchNoMatch": "No matching task",
   "newTask": "New task",
+  "inDock": {
+    "title": "The workbench is open in the right dock",
+    "hint": "The canvas is shown in one place at a time so edits never overwrite each other.",
+    "showHere": "Show it here"
+  },
   "loading": "Loading workbench…",
   "toolbar": {
     "select": "Select (drag to box-select)",

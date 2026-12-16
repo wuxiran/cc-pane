@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { makeThread } from "@/test/utils/workbenchFixtures";
 import { ALL_CANVAS_ID, CANVAS_BOOK_STORAGE_KEY } from "@/lib/workbench/canvasBook";
 import { CARD_W } from "@/lib/workbench/canvasLayout";
-import { useCanvasModel } from "./useCanvasModel";
+import { resetCanvasModelSharedState, useCanvasModel } from "./useCanvasModel";
 import { useCanvasActions } from "./useCanvasActions";
 
 const threads = [makeThread({ id: "a" }), makeThread({ id: "b" }), makeThread({ id: "c" })];
@@ -17,7 +17,10 @@ function setup() {
 }
 
 describe("useCanvasActions", () => {
-  beforeEach(() => localStorage.removeItem(CANVAS_BOOK_STORAGE_KEY));
+  beforeEach(() => {
+    localStorage.removeItem(CANVAS_BOOK_STORAGE_KEY);
+    resetCanvasModelSharedState();
+  });
 
   it("绑定成组 → 解散，每步一条带说明的历史，可撤回", async () => {
     const { result } = setup();

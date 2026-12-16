@@ -44,7 +44,8 @@ export interface CanvasActions {
   /** 加到另一张画布；sheetId 为 null 时新建一张 */
   addToCanvas: (taskIds: readonly string[], sheetId: string | null) => void;
   removeFromCanvas: (taskIds: readonly string[]) => void;
-  tidy: (threads: readonly TaskThread[]) => void;
+  /** 整理；`aspect` 是画布容器的宽 / 高，整理结果按它分行，fitView 后正好铺满一屏。 */
+  tidy: (threads: readonly TaskThread[], aspect?: number) => void;
 }
 
 export function useCanvasActions(model: CanvasModel): CanvasActions {
@@ -109,10 +110,10 @@ export function useCanvasActions(model: CanvasModel): CanvasActions {
       },
       removeFromCanvas: (taskIds) => model.removeFromSheet(taskIds, label("removeFromCanvas", { count: taskIds.length })),
       // 整理只动没绑定的卡（绑定的跟着自己的框），整理好的放在所有区域框右边，不压到框上。
-      tidy: (threads) =>
+      tidy: (threads, aspect) =>
         model.editSheet(label("tidy"), (sheet) => {
           const free = threads.filter((thread) => !sheet.bindings[thread.id]);
-          const laid = tidyLayout(free);
+          const laid = tidyLayout(free, { aspect });
           const right = sheet.zones.length > 0 ? Math.max(...sheet.zones.map((zone) => zone.x + zone.width)) + ZONE_GAP : 0;
           const positions = { ...sheet.positions };
           for (const [id, at] of Object.entries(laid)) positions[id] = { x: at.x + right, y: at.y };

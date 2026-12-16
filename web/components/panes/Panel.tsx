@@ -56,7 +56,7 @@ export default memo(function Panel({ pane }: PanelProps) {
     splitAndMoveTab, splitTerminalPane, removeTerminalLeafInternal,
     moveTab, moveTabToLayoutPane,
     setActivePane, updateTabSession, reconnectTab,
-    setTabDisconnected, isTabPoppedOut,
+    setTabDisconnected,
   } = usePanesStore(useShallow((s) => ({
     selectTab: s.selectTab,
     togglePinTab: s.togglePinTab,
@@ -72,8 +72,10 @@ export default memo(function Panel({ pane }: PanelProps) {
     updateTabSession: s.updateTabSession,
     reconnectTab: s.reconnectTab,
     setTabDisconnected: s.setTabDisconnected,
-    isTabPoppedOut: s.isTabPoppedOut,
   })));
+  // 订阅弹出集合本身，而不是稳定的 isTabPoppedOut 函数：后者引用不变，弹出/收回时
+  // Panel 不会重渲染，原 TerminalView 会带着已断开的输出回调继续挂着（与弹出窗口抢同一条会话）。
+  const poppedOutTabs = usePanesStore((s) => s.poppedOutTabs);
 
   // Fullscreen store: action 同样合并
   const isFullscreen = useFullscreenStore((s) => s.isFullscreen);
@@ -457,7 +459,7 @@ export default memo(function Panel({ pane }: PanelProps) {
               layoutActive={layoutVisible}
               showTerminalStatusBar={showTerminalStatusBar}
               paneId={pane.id}
-              isPoppedOut={isTabPoppedOut(tab.id)}
+              isPoppedOut={poppedOutTabs.has(tab.id)}
               onSessionCreated={(sid, terminalPaneId) => handleSessionCreated(tab.id, sid, terminalPaneId)}
               onSessionExited={(code, terminalPaneId) => handleSessionExited(tab.id, code, terminalPaneId)}
               onTerminalRef={(terminalPaneId, ref) => setTerminalRef(`${tab.id}:${terminalPaneId}`, ref)}

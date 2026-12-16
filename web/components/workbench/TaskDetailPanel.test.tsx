@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { iso, makeSession, makeThread, needsYouThread, T0 } from "@/test/utils/workbenchFixtures";
 import type { TaskThread } from "@/types/workbench";
-import { TaskDetailPanel } from "./TaskDetailPanel";
+import { fitPanelToBounds, TaskDetailPanel } from "./TaskDetailPanel";
 
 function renderPanel(thread: TaskThread, threads: TaskThread[] = [thread]) {
   const handlers = {
@@ -70,5 +70,45 @@ describe("TaskDetailPanel", () => {
     expect(handlers.onReopen).toHaveBeenCalledWith(thread);
     fireEvent.click(screen.getByRole("button", { name: "关闭详情" }));
     expect(handlers.onClose).toHaveBeenCalled();
+  });
+
+  it("显示尺寸收进容器：宽度、高度、位置都不超出；没量到容器原样返回", () => {
+    const saved = { x: 900, y: 600, width: 360, height: 520 };
+    expect(fitPanelToBounds(saved, null)).toEqual(saved);
+    expect(fitPanelToBounds(saved, { width: 279, height: 400 })).toEqual({ x: 0, y: 0, width: 279, height: 400 });
+    expect(fitPanelToBounds({ x: 10, y: 20, width: 200, height: 300 }, { width: 1000, height: 800 }))
+      .toEqual({ x: 10, y: 20, width: 200, height: 300 });
+  });
+
+  it("窄容器（右侧面板）里打开：面板收窄到容器宽、挪回可见区，存下的尺寸不被改写", () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(279);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
+    const handlers = {
+      onRectChange: vi.fn(),
+      onClose: vi.fn(),
+      onTakeMeThere: vi.fn(),
+      onSelectTask: vi.fn(),
+      onMarkDone: vi.fn(),
+      onReopen: vi.fn(),
+      onRefreshDigest: vi.fn(),
+      onRename: vi.fn(),
+    };
+    try {
+      render(
+        <TooltipProvider>
+          <div>
+            <TaskDetailPanel thread={makeThread()} threads={[]} now={T0} rect={{ x: 900, y: 72, width: 420, height: 520 }} {...handlers} />
+          </div>
+        </TooltipProvider>,
+      );
+      const panel = screen.getByTestId("workbench-detail-panel");
+      expect(panel.style.width).toBe("279px");
+      expect(panel.style.left).toBe("0px");
+      expect(panel.style.maxWidth).toBe("279px");
+      expect(handlers.onRectChange).not.toHaveBeenCalled();
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+    }
   });
 });

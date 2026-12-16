@@ -10,6 +10,7 @@ import { useEffect } from "react";
 import { listenCCChan } from "@/ccchan/listen";
 import {
   focusNotificationSession,
+  goToNotificationLayout,
   popOutNotificationSession,
 } from "@/components/notifications/notificationActions";
 import { toastErr } from "@/lib/feedback";
@@ -19,6 +20,7 @@ import { eachLayoutTreeWithStarred } from "@/lib/paneTree";
 import {
   NOTIFY_POPUP_AUTO_POP_OUT_EVENT,
   NOTIFY_POPUP_DISMISSED_EVENT,
+  NOTIFY_POPUP_GO_TO_LAYOUT_EVENT,
   NOTIFY_POPUP_POP_OUT_EVENT,
   NOTIFY_POPUP_VIEW_EVENT,
   notifyPopupService,
@@ -141,6 +143,16 @@ export async function viewSessionFromPopup(sessionId: string): Promise<void> {
   await focusNotificationSession(sessionId);
 }
 
+/**
+ * 「去布局」：主窗口唤到前台，切到会话所在布局并聚焦；标签已弹出就先收回主窗口。
+ * 会话已不在任何布局（卡片发出后标签被关 / 目录过期）时退回「查看」的定位口径。
+ */
+export async function goToLayoutFromPopup(sessionId: string): Promise<void> {
+  await showMainWindow();
+  if (await goToNotificationLayout(sessionId)) return;
+  await focusNotificationSession(sessionId);
+}
+
 /** 「弹出终端」：弹不出（不在布局 / 不是活终端）就退回「查看」，让这一下点击总有结果。 */
 export async function popOutSessionFromPopup(sessionId: string): Promise<void> {
   let popped = false;
@@ -176,6 +188,11 @@ export function useNotifyPopupBridge(): void {
         if (!payload?.sessionId) return;
         void popOutSessionFromPopup(payload.sessionId)
           .catch((error) => console.warn("[notify-popup] pop out session:", error));
+      }),
+      listenCCChan<NotifyPopupSessionRequest>(NOTIFY_POPUP_GO_TO_LAYOUT_EVENT, ({ payload }) => {
+        if (!payload?.sessionId) return;
+        void goToLayoutFromPopup(payload.sessionId)
+          .catch((error) => console.warn("[notify-popup] go to layout:", error));
       }),
       listenCCChan<NotifyPopupAutoPopOutRequest>(NOTIFY_POPUP_AUTO_POP_OUT_EVENT, ({ payload }) => {
         if (!payload?.cardId || !payload.sessionId) return;

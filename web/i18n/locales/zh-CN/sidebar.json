@@ -30,6 +30,7 @@
   "planLegacyLocationHint": "来自 .ccpanes/plans/（0.12.10 前的位置，只读）。新归档写入工作空间目录。",
   "tools": "工具",
   "moduleNames": {
+    "workbench": "工作台",
     "ssh": "设备",
     "orchestration": "任务编排",
     "resources": "资源库",
@@ -578,6 +579,7 @@
   "rightDock.collapse": "折叠右侧面板",
   "rightDock.resize": "调整右侧面板宽度",
   "rightDock.panelTitle": "右侧面板",
+  "rightDock.loading": "正在加载…",
   "sshFiles.machine": "SSH 机器",
   "sshFiles.remotePath": "远程路径",
   "sshFiles.selectMachine": "选择一台 SSH 机器以浏览远程文件",

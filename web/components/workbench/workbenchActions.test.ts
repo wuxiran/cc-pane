@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { makeSession, makeThread } from "@/test/utils/workbenchFixtures";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
+import { createDefaultModulePreferences, useModulePrefsStore } from "@/stores/useModulePrefsStore";
+import { useRightDockStore } from "@/stores/useRightDockStore";
 import { resetWorkbenchStoreForTests, useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { bindLaunchToTask, continueTask, openWorkbench, takeMeThere } from "./workbenchActions";
 
@@ -18,6 +20,8 @@ describe("workbenchActions", () => {
     mockInvoke.mockReset();
     mockInvoke.mockResolvedValue(makeThread());
     focusNotificationSession.mockReset();
+    useRightDockStore.setState({ visible: false, activeView: "chat" });
+    useModulePrefsStore.setState({ preferences: createDefaultModulePreferences() });
   });
 
   it("还没开始的手建卡：先重开认领窗口，再用记下的 CLI 开会话", async () => {
@@ -83,5 +87,15 @@ describe("workbenchActions", () => {
     openWorkbench("t9", "switch");
     expect(useWorkbenchStore.getState().focusRequest).toMatchObject({ taskId: "t9", view: "switch" });
     expect(useActivityBarStore.getState().appViewMode).toBe("home");
+  });
+
+  it("openWorkbench：右侧面板正显示工作台时就在那里飞，主区不切首页", () => {
+    const preferences = createDefaultModulePreferences();
+    useModulePrefsStore.setState({ preferences: { ...preferences, workbench: { enabled: true, position: "rightDock" } } });
+    useRightDockStore.setState({ visible: true, activeView: "workbench" });
+    useActivityBarStore.setState({ appViewMode: "panes" });
+    openWorkbench("t9");
+    expect(useWorkbenchStore.getState().focusRequest?.taskId).toBe("t9");
+    expect(useActivityBarStore.getState().appViewMode).toBe("panes");
   });
 });

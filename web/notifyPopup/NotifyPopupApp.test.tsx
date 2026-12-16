@@ -71,21 +71,59 @@ describe("NotifyPopupApp", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("dismiss_notify_popup_card", { id: "6" }));
   });
 
-  it("查看 / 弹出终端 / 关闭 各发对应请求", async () => {
+  it("不在布局：只有「查看」；在布局：「弹出终端 / 去布局」替代「查看」，各发对应请求", async () => {
     await renderWith([makeCard("a")]);
     await screen.findByText(/任务完成/);
-    // 不在布局里的会话不给「弹出终端」
+    // 不在布局里的会话不给「弹出终端 / 去布局」，保留「查看」
     expect(screen.queryByRole("button", { name: "弹出终端" })).not.toBeInTheDocument();
-    pushDirectory([{ sessionId: "s-a", title: "T", viewed: false, inLayout: true }]);
+    expect(screen.queryByRole("button", { name: "去布局" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看" }));
+    await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:view", { sessionId: "s-a" }));
+
+    pushDirectory([{ sessionId: "s-a", title: "T", viewed: false, inLayout: true, layoutName: "主布局", paneIndex: 3 }]);
+    expect(screen.queryByRole("button", { name: "查看" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "弹出终端" }));
     await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:pop-out", { sessionId: "s-a" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "查看" }));
-    await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:view", { sessionId: "s-a" }));
+    const goToLayout = screen.getByRole("button", { name: "去布局" });
+    expect(goToLayout).toHaveAttribute("title", "去布局：主布局 · 窗格 3");
+    fireEvent.click(goToLayout);
+    await waitFor(() => expect(emitTo).toHaveBeenCalledWith("main", "notify-popup:go-to-layout", { sessionId: "s-a" }));
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("dismiss_notify_popup_card", { id: "a" }));
+  });
+
+  it("你的输入：标题改「任务完成 · 项目 (CLI)」，输入行快照后不随会话新输入变化", async () => {
+    const card = makeCard("a", { durationMs: 23_000 });
+    await renderWith([card]);
+    await screen.findByText(/任务完成/);
+    const turnStart = card.timestamp - 23_000;
+    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Claude", viewed: false, lastPrompt: "修一下登录页", lastPromptAt: turnStart + 100 }]);
+
+    expect(screen.getByText("任务完成 · cc-pane (Claude)")).toBeInTheDocument();
+    expect(screen.getByTestId("notification-last-prompt")).toHaveTextContent("你的输入：修一下登录页");
+    expect(screen.getByText(/^耗时 23s · /)).toBeInTheDocument();
+
+    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Claude", viewed: false, lastPrompt: "下一句", lastPromptAt: card.timestamp + 5_000 }]);
+    expect(screen.getByTestId("notification-last-prompt")).toHaveTextContent("你的输入：修一下登录页");
+  });
+
+  it("卡片还没输入时，之后某轮的输入不会被收成这张卡的输入", async () => {
+    const card = makeCard("a", { durationMs: 10_000 });
+    await renderWith([card]);
+    await screen.findByText(/任务完成/);
+    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Codex", viewed: false, lastPrompt: "后来的", lastPromptAt: card.timestamp + 1_000 }]);
+    expect(screen.queryByTestId("notification-last-prompt")).not.toBeInTheDocument();
+  });
+
+  it("拿不到输入（旧主窗口 / 其他 CLI）：不显示输入行，标题仍是任务标题", async () => {
+    await renderWith([makeCard("a")]);
+    await screen.findByText(/任务完成/);
+    pushDirectory([{ sessionId: "s-a", title: "修复登录", projectName: "cc-pane", cli: "Codex", viewed: false }]);
+    expect(screen.getByText("任务完成 · 修复登录")).toBeInTheDocument();
+    expect(screen.queryByTestId("notification-last-prompt")).not.toBeInTheDocument();
   });
 
   it("完成卡也有回复框：提交走 submitToSession，随后显示已回传", async () => {

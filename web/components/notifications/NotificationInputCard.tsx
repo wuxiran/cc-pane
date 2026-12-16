@@ -12,7 +12,13 @@ import {
 } from "@/stores/useNotificationStore";
 import { getErrorMessage } from "@/utils";
 import NotificationCard, { type NotificationCardProps } from "./NotificationCard";
-import { focusNotificationSession } from "./notificationActions";
+import {
+  focusNotificationSession,
+  goToNotificationLayout,
+  popOutOrFocusNotificationSession,
+} from "./notificationActions";
+import { useNotificationSessionLocation } from "./useNotificationSessionLocation";
+import SessionLocationActions from "./SessionLocationActions";
 
 export interface NotificationInputCardProps {
   record: NotificationRecord;
@@ -107,6 +113,9 @@ export default function NotificationInputCard({
     </div>
   );
 
+  // 响应式定位（布局改名 / tab 挪动后提示随之更新）。调用方覆盖 actions 时（通知卡片窗口）不用它。
+  const location = useNotificationSessionLocation(record.sessionId);
+
   const defaultActions = responded ? null : (
     <>
       <Button
@@ -117,7 +126,21 @@ export default function NotificationInputCard({
       >
         {t("center.ignore")}
       </Button>
-      {record.sessionId && sessionAlive && (
+      {record.sessionId && sessionAlive && location?.kind === "layout" && (
+        <SessionLocationActions
+          layoutName={location.layoutName}
+          paneIndex={location.paneIndex}
+          onPopOut={() => {
+            void popOutOrFocusNotificationSession(record.sessionId as string, t);
+            onDismiss(record.id);
+          }}
+          onGoToLayout={() => {
+            void goToNotificationLayout(record.sessionId as string);
+            onDismiss(record.id);
+          }}
+        />
+      )}
+      {record.sessionId && sessionAlive && location?.kind !== "layout" && (
         <Button
           size="sm"
           variant="secondary"

@@ -2,8 +2,7 @@ import { memo, Suspense, useCallback, type ReactNode } from "react";
 import { ExternalLink, Undo2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Tab } from "@/types";
-import { usePanesStore } from "@/stores";
-import { markTabReclaimed } from "@/services";
+import { reclaimPoppedOutTabFromPlaceholder } from "@/components/notifications/notificationActions";
 import { lazyWithRetry } from "@/lib/lazyRetry";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import TerminalTabContent from "./TerminalTabContent";
@@ -86,9 +85,10 @@ export default memo(function TabContentRenderer({
 }: TabContentRendererProps) {
   const { t } = useTranslation("panes");
 
+  // 收回走确认式路径：先关弹出窗口并确认销毁，再在主窗口重挂终端（否则两边同挂一条 PTY）。
   const handleReclaim = useCallback(() => {
-    usePanesStore.getState().markTabReclaimed(tab.id);
-    markTabReclaimed(tab.id);
+    void reclaimPoppedOutTabFromPlaceholder(tab.id).catch((error) =>
+      console.warn("[TabContentRenderer] reclaim popped-out tab failed:", error));
   }, [tab.id]);
 
   switch (tab.contentType) {

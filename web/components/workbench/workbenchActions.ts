@@ -7,9 +7,12 @@ import { toast } from "@/components/ui/toast";
 import { focusNotificationSession } from "@/components/notifications/notificationActions";
 import { workbenchService } from "@/services/workbenchService";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
+import { useModulePrefsStore } from "@/stores/useModulePrefsStore";
+import { useRightDockStore } from "@/stores/useRightDockStore";
 import { useWorkbenchStore, type WorkbenchFocusView } from "@/stores/useWorkbenchStore";
 import { resumableSession, targetSession } from "@/lib/workbench/threads";
 import type { OpenTerminalOptions } from "@/types";
+import { isWorkbenchShownInDock } from "./workbenchDock";
 import type { TaskThread } from "@/types/workbench";
 
 export type OpenTerminal = (opts: OpenTerminalOptions) => void;
@@ -86,11 +89,15 @@ export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTermina
   return continueTask(thread, openTerminal);
 }
 
-/** 打开首页工作台；给了任务就让画布飞到那张卡，给了视图就先切过去（例如切换图）。 */
+/**
+ * 打开工作台；给了任务就让画布飞到那张卡，给了视图就先切过去（例如切换图）。
+ * 右侧面板正显示着工作台时就在那里飞，不再把主区切到首页（首页那层此时只是占位）。
+ */
 export function openWorkbench(taskId?: string, view?: WorkbenchFocusView): void {
   const store = useWorkbenchStore.getState();
-  store.setHomeMode("workbench");
   if (taskId) store.requestFocus(taskId, view);
+  if (isWorkbenchShownInDock(useRightDockStore.getState(), useModulePrefsStore.getState().preferences)) return;
+  store.setHomeMode("workbench");
   useActivityBarStore.getState().setAppViewMode("home");
 }
 

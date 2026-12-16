@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { Suspense, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Folder, FolderOpen, FolderSync, GitBranch, MessageSquare, MessageSquareCode } from "lucide-react";
 import ExplorerFilesSection from "@/components/sidebar/ExplorerFilesSection";
@@ -40,6 +40,10 @@ import { useSshRemoteFilesStore } from "@/stores/useSshRemoteFilesStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { formatKeyCombo } from "@/stores/useShortcutsStore";
 import { getProjectName } from "@/utils/path";
+import { lazyWithRetry } from "@/lib/lazyRetry";
+
+// 画布依赖 @xyflow/react：工作台挂到右侧面板、第一次切过去才加载（与首页共用同一个分块）。
+const WorkbenchView = lazyWithRetry(() => import("@/components/workbench/WorkbenchView"), "WorkbenchView");
 
 export function resolveRightDockProject(
   workspace: Workspace | null,
@@ -128,9 +132,11 @@ export default function RightDock({ onOpenTerminal, overlay = false }: RightDock
   const sshDocked = dockModules.some((module) => module.id === "ssh");
   const aiPanelDocked = dockModules.some((module) => module.id === "aiPanel");
   const orchestrationDocked = dockModules.some((module) => module.id === "orchestration");
+  const workbenchDocked = dockModules.some((module) => module.id === "workbench");
   const activeDockModuleMissing = (activeView === "ssh" && !sshDocked)
     || (activeView === "aiPanel" && !aiPanelDocked)
     || (activeView === "orchestration" && !orchestrationDocked)
+    || (activeView === "workbench" && !workbenchDocked)
     || (activeView === "sshFiles" && !remoteMachineId);
   const resolvedActiveView = activeDockModuleMissing ? "git" : activeView === "sessionHistory" ? "chat" : activeView;
   // 有对话在跑而用户在看别的视图时，对话图标上挂个点。
@@ -259,6 +265,19 @@ export default function RightDock({ onOpenTerminal, overlay = false }: RightDock
       ) : resolvedActiveView === "orchestration" ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <OrchestratorView onOpenTerminal={onOpenTerminal} compact />
+        </div>
+      ) : resolvedActiveView === "workbench" ? (
+        // 同一时刻只挂一份画布：这里显示时首页那层换成占位（web/components/workbench/workbenchDock.ts）。
+        <div className="min-h-0 min-w-0 flex-1 overflow-hidden" data-testid="right-dock-workbench">
+          <Suspense
+            fallback={(
+              <div role="status" className="flex h-full items-center justify-center text-[length:var(--text-small)] text-[var(--app-text-tertiary)]">
+                {t("rightDock.loading")}
+              </div>
+            )}
+          >
+            <WorkbenchView onOpenTerminal={onOpenTerminal} compact />
+          </Suspense>
         </div>
       ) : resolvedActiveView === "aiPanel" ? (
         <div className="min-h-0 flex-1 overflow-hidden">

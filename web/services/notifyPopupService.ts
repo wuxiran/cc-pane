@@ -23,6 +23,8 @@ export const NOTIFY_POPUP_AUTO_POP_OUT_EVENT = "notify-popup:auto-pop-out";
 export const NOTIFY_POPUP_VIEW_EVENT = "notify-popup:view";
 /** 卡片窗口 → 主窗口：把会话所在终端标签弹成独立窗口。 */
 export const NOTIFY_POPUP_POP_OUT_EVENT = "notify-popup:pop-out";
+/** 卡片窗口 → 主窗口：去布局（唤起主窗口、切到会话所在布局并聚焦；已弹出的先收回）。 */
+export const NOTIFY_POPUP_GO_TO_LAYOUT_EVENT = "notify-popup:go-to-layout";
 /** 卡片窗口 → 主窗口：请推一次会话目录。 */
 export const NOTIFY_POPUP_REQUEST_DIRECTORY_EVENT = "notify-popup:request-directory";
 
