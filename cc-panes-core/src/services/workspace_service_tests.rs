@@ -1,5 +1,11 @@
 use super::*;
-use crate::models::{ProjectMigrationRequest, WorkspaceMigrationRequest};
+use crate::models::{
+    ProjectMigrationRequest, SshConnectionInfo, WorkspaceMigrationRequest,
+    WorkspaceMigrationStatus, WorkspaceMigrationTargetKind, WorkspaceProject,
+};
+use crate::services::workspace_projects_manifest as projects_manifest;
+use std::path::Path;
+use std::process::Command;
 
 fn make_service(dir: &tempfile::TempDir) -> WorkspaceService {
     WorkspaceService::new(dir.path().join("workspaces"))
