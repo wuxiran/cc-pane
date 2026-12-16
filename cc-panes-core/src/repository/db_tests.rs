@@ -1,4 +1,5 @@
 include!("task_binding_report_revision_migration_tests.rs");
+use super::migration_runner::{split_sql_statements, statement_head};
 use super::*;
 
 #[test]
