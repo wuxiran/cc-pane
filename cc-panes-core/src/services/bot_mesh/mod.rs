@@ -14,7 +14,6 @@ mod bonjour;
 pub mod deliver;
 pub mod mdns;
 pub mod outbound;
-pub mod peers;
 pub mod policy;
 pub mod records;
 pub mod trace;
@@ -24,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::services::bot_service::BotRuntime;
+use crate::services::device_client::{http, DeviceDirectory, DeviceHttpError};
 use crate::services::DeviceTokenService;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -155,7 +155,7 @@ pub struct BotMeshService {
     app: BotRuntime,
     bots: Arc<BotService>,
     acp: Arc<AcpChatService>,
-    peers: peers::PeerDirectory,
+    peers: Arc<DeviceDirectory>,
     tokens: Arc<DeviceTokenService>,
     guard: trace::TraceGuard,
     admission: parking_lot::Mutex<()>,
@@ -175,7 +175,7 @@ impl BotMeshService {
         app: BotRuntime,
         bots: Arc<BotService>,
         acp: Arc<AcpChatService>,
-        peers: peers::PeerDirectory,
+        peers: Arc<DeviceDirectory>,
         tokens: Arc<DeviceTokenService>,
     ) -> Self {
         Self {
@@ -221,7 +221,7 @@ impl BotMeshService {
         &self.bots
     }
 
-    pub fn peers(&self) -> &peers::PeerDirectory {
+    pub fn peers(&self) -> &Arc<DeviceDirectory> {
         &self.peers
     }
 
@@ -376,23 +376,23 @@ impl BotMeshService {
             }
         };
         group.address = Some(endpoint.base_url.clone());
-        if let Ok(info) = peers::peer_get(&endpoint, "/api/device/info").await {
+        if let Ok(info) = http::get(&endpoint, "/api/device/info").await {
             self.peers.remember_identity(device_id, &info);
         }
         let record = self.peers.record(device_id);
         group.instance_id = record.instance_id;
         group.last_seen_at = record.last_seen_at;
-        match peers::peer_get(&endpoint, "/api/bots").await {
+        match http::get(&endpoint, "/api/bots").await {
             Ok(value) => {
                 group.online = true;
                 group.status = "online".into();
                 group.bots = parse_bot_list(&value);
             }
             Err(error) => {
-                group.online = !matches!(error, peers::PeerHttpError::Unreachable(_));
+                group.online = !matches!(error, DeviceHttpError::Unreachable(_));
                 group.status = match &error {
-                    peers::PeerHttpError::Unauthorized => "unauthorized",
-                    peers::PeerHttpError::Unreachable(_) => "offline",
+                    DeviceHttpError::Unauthorized => "unauthorized",
+                    DeviceHttpError::Unreachable(_) => "offline",
                     other if other.unsupported() => "unsupported",
                     _ => "error",
                 }

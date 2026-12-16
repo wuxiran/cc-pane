@@ -330,7 +330,12 @@ impl DeviceService {
                 format!("http://{addr}")
             }
         };
-        Ok(DeviceEndpoint { base_url, token })
+        Ok(DeviceEndpoint {
+            device_id: device.id,
+            name: device.name,
+            base_url,
+            token,
+        })
     }
 
     /// 丢弃某台设备的端口转发（请求连续失败时调用，下次访问会重建）。

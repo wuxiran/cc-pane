@@ -53,6 +53,8 @@ pub struct DeviceAddRequest {
 /// 访问某台设备所需的 HTTP 端点与凭据（SSH 设备的 base_url 是本机转发端口）。
 #[derive(Debug, Clone)]
 pub struct DeviceEndpoint {
+    pub device_id: String,
+    pub name: String,
     pub base_url: String,
     pub token: Option<String>,
 }

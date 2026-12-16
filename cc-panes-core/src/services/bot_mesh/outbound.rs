@@ -10,10 +10,11 @@ use serde_json::{json, Value};
 use tracing::warn;
 
 use super::deliver::{is_remote_origin, InboundRequest};
-use super::peers::{self, PeerEndpoint};
 use super::records::{MeshError, MeshFrom, MeshMessage, MeshMessageStatus, MeshRelay, OutboxEntry};
 use super::{trace, BotMeshService, LOCAL_DEVICE, OUTBOX_CHANGED_EVENT};
+use crate::models::DeviceEndpoint;
 use crate::services::bot_service::bot_chat_id;
+use crate::services::device_client::http;
 use crate::utils::{AppError, AppResult};
 
 const MAX_TRACKED: usize = 16;
@@ -143,7 +144,7 @@ impl BotMeshService {
             Some(device_id) => {
                 let endpoint = self.resolve(device_id).await?;
                 let body = serde_json::to_value(RemoteBody::from(&inbound)).unwrap_or(Value::Null);
-                let ack = peers::peer_post(
+                let ack = http::post(
                     &endpoint,
                     &format!(
                         "/api/bots/{}/messages",
@@ -246,7 +247,7 @@ impl BotMeshService {
     async fn fetch_status(
         &self,
         entry: &OutboxEntry,
-        cached: &mut Option<PeerEndpoint>,
+        cached: &mut Option<DeviceEndpoint>,
     ) -> AppResult<MeshMessage> {
         if entry.device_id == LOCAL_DEVICE {
             return self.inbound_message(&entry.bot_id, &entry.id);
@@ -266,7 +267,7 @@ impl BotMeshService {
             urlencoding::encode(&entry.bot_id),
             urlencoding::encode(&entry.id)
         );
-        let value = peers::peer_get(&endpoint, &path)
+        let value = http::get(&endpoint, &path)
             .await
             .map_err(|e| e.into_app_error())?;
         *cached = Some(endpoint);
@@ -275,7 +276,7 @@ impl BotMeshService {
     }
 
     /// Bounded: `endpoint()` waits at most its resolve limit for the lookup.
-    async fn resolve(&self, device_id: &str) -> AppResult<PeerEndpoint> {
+    async fn resolve(&self, device_id: &str) -> AppResult<DeviceEndpoint> {
         self.peers.endpoint(device_id).await
     }
 
@@ -307,7 +308,7 @@ impl BotMeshService {
 
     async fn poll_replies(self: Arc<Self>, id: String, deadline: tokio::time::Instant) {
         let mut failures = 0;
-        let mut endpoint: Option<PeerEndpoint> = None;
+        let mut endpoint: Option<DeviceEndpoint> = None;
         let mut delay = POLL_MIN;
         loop {
             tokio::time::sleep(delay).await;
@@ -370,8 +371,8 @@ impl BotMeshService {
                 .respond_permission_by(&chat_id, request_key, option_id, "desktop")
                 .await;
         }
-        let endpoint: PeerEndpoint = self.peers.endpoint(device_id).await?;
-        peers::peer_post(
+        let endpoint: DeviceEndpoint = self.peers.endpoint(device_id).await?;
+        http::post(
             &endpoint,
             &format!(
                 "/api/acp/chats/{}/permission",
@@ -589,7 +590,7 @@ mod tests {
                 .database,
             )
         });
-        let peers = peers::PeerDirectory::follower(devices);
+        let peers = Arc::new(crate::services::DeviceDirectory::follower(devices));
         if let Some(db) = &db {
             peers.attach(db);
         }

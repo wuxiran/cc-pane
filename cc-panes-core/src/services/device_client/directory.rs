@@ -1,32 +1,22 @@
-//! 对端（已配对的其他 CC-Panes）：地址择优 + HTTP 调用（设备令牌）。
+//! 设备目录：设备注册表 + 地址候选（`mesh_peers` 表）→ 可用端点。
 //!
-//! 对端本体 = `DeviceService` 里的设备（docs/111，令牌在 keyring），组网附加信息
-//! （地址候选 / 实例 id / 最近在线）在 `mesh_peers` 表。探测只在被调用时做
-//! （列联系人 / 发消息），不起任何按对端的常驻轮询。
+//! 设备本体在 [`DeviceService`]（docs/111，令牌在 keyring），附加信息（地址候选 /
+//! 实例 id / 最近在线）在 `mesh_peers` 表。探测只在被调用时做，不起任何按设备的常驻轮询。
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use serde::Serialize;
+use serde_json::Value;
+
+use super::address::pick_reachable;
 use crate::models::{
     Device, DeviceConnection, DeviceEndpoint, DeviceSummary, MeshAddressSource, MeshPeerRecord,
 };
 use crate::repository::MeshPeerRepository;
 use crate::services::DeviceService;
-use serde::Serialize;
-use serde_json::Value;
-
 use crate::utils::{AppError, AppResult};
-
-const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
-const CALL_TIMEOUT: Duration = Duration::from_secs(15);
-
-#[derive(Debug, Clone)]
-pub struct PeerEndpoint {
-    pub device_id: String,
-    pub name: String,
-    pub base_url: String,
-    pub token: Option<String>,
-}
 
 /// 「其他电脑」列表视图。
 #[derive(Debug, Clone, Serialize)]
@@ -40,212 +30,6 @@ pub struct MeshPeerView {
     pub has_token: bool,
     #[serde(flatten)]
     pub mesh: MeshPeerRecord,
-}
-
-#[derive(Debug)]
-pub enum PeerHttpError {
-    Unreachable(String),
-    Unauthorized,
-    /// 对端回了 `{code,message}` 的错误体（或别的非 2xx）。
-    Status(u16, Option<String>, String),
-}
-
-impl PeerHttpError {
-    pub fn into_app_error(self) -> AppError {
-        match self {
-            Self::Unreachable(message) => AppError::coded(
-                "MESH_PEER_UNREACHABLE",
-                format!("Peer is unreachable: {message}"),
-            ),
-            Self::Unauthorized => AppError::coded(
-                "MESH_PEER_UNAUTHORIZED",
-                "The other computer rejected the saved device token; pair again",
-            ),
-            Self::Status(status, code, message) => AppError::coded(
-                code.as_deref().unwrap_or("MESH_PEER_ERROR"),
-                format!("Peer answered HTTP {status}: {message}"),
-            ),
-        }
-    }
-
-    /// 对端在线但不支持组网（旧版本 / headless 服务端没有 orchestrator）。
-    pub fn unsupported(&self) -> bool {
-        matches!(self, Self::Status(404 | 405, _, _))
-            || matches!(self, Self::Status(503, Some(code), _) if code == "ACP_HOST_UNAVAILABLE")
-    }
-}
-
-/// 组网共用一个客户端（连接池复用）；超时按请求设。组网流量不走系统代理
-/// （回环 / tailnet / 局域网都会被代理带偏）。
-pub fn shared_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(3))
-            .no_proxy()
-            .build()
-            .unwrap_or_default()
-    })
-}
-
-async fn read_response(response: reqwest::Response) -> Result<Value, PeerHttpError> {
-    let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(PeerHttpError::Unauthorized);
-    }
-    let text = response.text().await.unwrap_or_default();
-    if !status.is_success() {
-        let parsed = serde_json::from_str::<Value>(&text).ok();
-        let code = parsed
-            .as_ref()
-            .and_then(|v| v.get("code")?.as_str().map(str::to_string));
-        let message = parsed
-            .as_ref()
-            .and_then(|v| v.get("message")?.as_str().map(str::to_string))
-            .unwrap_or_else(|| text.chars().take(300).collect());
-        return Err(PeerHttpError::Status(status.as_u16(), code, message));
-    }
-    // 旧版本对未知 /api 路径回 SPA 的 HTML：当成不支持。
-    serde_json::from_str(&text).map_err(|_| {
-        PeerHttpError::Status(
-            404,
-            None,
-            "Peer does not speak the bot mesh API".to_string(),
-        )
-    })
-}
-
-pub async fn peer_request(
-    endpoint: &PeerEndpoint,
-    method: reqwest::Method,
-    path: &str,
-    body: Option<&Value>,
-    timeout: Duration,
-) -> Result<Value, PeerHttpError> {
-    let mut request = shared_client()
-        .request(method, format!("{}{path}", endpoint.base_url))
-        .timeout(timeout);
-    if let Some(token) = &endpoint.token {
-        request = request.bearer_auth(token);
-    }
-    if let Some(body) = body {
-        request = request.json(body);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| PeerHttpError::Unreachable(error.to_string()))?;
-    read_response(response).await
-}
-
-pub async fn peer_get(endpoint: &PeerEndpoint, path: &str) -> Result<Value, PeerHttpError> {
-    peer_request(endpoint, reqwest::Method::GET, path, None, CALL_TIMEOUT).await
-}
-
-pub async fn peer_post(
-    endpoint: &PeerEndpoint,
-    path: &str,
-    body: &Value,
-) -> Result<Value, PeerHttpError> {
-    peer_request(
-        endpoint,
-        reqwest::Method::POST,
-        path,
-        Some(body),
-        CALL_TIMEOUT,
-    )
-    .await
-}
-
-/// 免鉴权存活探针。
-pub async fn health_ok(base_url: &str) -> bool {
-    let request = shared_client()
-        .get(format!("{base_url}/api/health"))
-        .timeout(HEALTH_TIMEOUT);
-    match request.send().await {
-        Ok(response) => response
-            .json::<Value>()
-            .await
-            .is_ok_and(|v| v.get("ok").and_then(Value::as_bool) == Some(true)),
-        Err(_) => false,
-    }
-}
-
-/// 持有证明的结果（[`crate::services::mesh_proof`]）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProofOutcome {
-    /// 对端证明了它签发过这枚令牌。
-    Verified,
-    /// 对端在线但不认识 challenge 接口（旧版本）：只有手填地址才发令牌。
-    Unsupported,
-    /// 连不上 / 证明不对 / 对端不认识这枚令牌：绝不发令牌。
-    Failed,
-}
-
-/// 向 `base_url` 要一次持有证明。
-pub async fn prove_possession(base_url: &str, token: &str) -> ProofOutcome {
-    use crate::services::mesh_proof::{expected_proof, proof_matches};
-    let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let (key_id, expected) = expected_proof(token, &nonce);
-    let response = shared_client()
-        .post(format!("{base_url}/api/device/challenge"))
-        .timeout(HEALTH_TIMEOUT)
-        .json(&serde_json::json!({"keyId": key_id, "nonce": nonce}))
-        .send()
-        .await;
-    let Ok(response) = response else {
-        return ProofOutcome::Failed;
-    };
-    let status = response.status();
-    let body = response.json::<Value>().await.ok();
-    classify_proof(status.as_u16(), body.as_ref(), &expected, proof_matches)
-}
-
-/// 纯判定（便于测试）：200 + 正确 proof = Verified；本协议的拒绝码 / 错误 proof =
-/// Failed；其余（旧版本的 404 / 405 / SPA HTML）= Unsupported。
-pub fn classify_proof(
-    status: u16,
-    body: Option<&Value>,
-    expected: &str,
-    matches: fn(&str, &str) -> bool,
-) -> ProofOutcome {
-    let proof = body.and_then(|b| b.get("proof")).and_then(Value::as_str);
-    let code = body.and_then(|b| b.get("code")).and_then(Value::as_str);
-    match (status, proof, code) {
-        (200, Some(proof), _) if matches(expected, proof) => ProofOutcome::Verified,
-        (200, Some(_), _) => ProofOutcome::Failed,
-        (_, _, Some(code)) if code.starts_with("MESH_CHALLENGE") => ProofOutcome::Failed,
-        (200 | 404 | 405, _, _) => ProofOutcome::Unsupported,
-        _ => ProofOutcome::Failed,
-    }
-}
-
-/// 这个地址能不能带着令牌去连：手填地址只要活着；自动发现的地址必须先过持有证明
-/// （对端不支持 challenge 时宁可不连）。没有令牌就没有可泄露的东西，只看存活。
-async fn address_usable(url: &str, source: Option<MeshAddressSource>, token: Option<&str>) -> bool {
-    let trusted = source.is_some_and(|source| !source.requires_proof());
-    match token {
-        Some(token) if !trusted => prove_possession(url, token).await == ProofOutcome::Verified,
-        _ => health_ok(url).await,
-    }
-}
-
-/// 挑一个能安全连上的地址：先试上次成功的，再并发试其余，按探测顺序取胜者。
-pub async fn pick_reachable(record: &MeshPeerRecord, token: Option<&str>) -> Option<String> {
-    let order = record.probe_order();
-    let first = order.first()?.clone();
-    if address_usable(&first, record.source_of(&first), token).await {
-        return Some(first);
-    }
-    let rest: Vec<String> = order.into_iter().skip(1).collect();
-    let results = futures_util::future::join_all(
-        rest.iter()
-            .map(|url| address_usable(url, record.source_of(url), token)),
-    )
-    .await;
-    rest.into_iter()
-        .zip(results)
-        .find_map(|(url, ok)| ok.then_some(url))
 }
 
 /// 发现结果与已配对对端的关系。
@@ -317,7 +101,7 @@ impl Drop for LookupDone {
 /// The blocking body of a lookup. Direct addresses are picked from the stored
 /// record, so it is read for them. SSH never reads it here (success or
 /// failure): a contended follower connection must not keep this shared lookup
-/// registered. See [`PeerDirectory::endpoint_with_record`] for the fallback.
+/// registered. See [`DeviceDirectory::endpoint_with_record`] for the fallback.
 fn run_lookup(
     id: &str,
     device: Option<Device>,
@@ -383,10 +167,50 @@ impl RecordSource {
 }
 
 /// 设备注册表 + 组网附加信息。
-pub struct PeerDirectory {
+pub struct DeviceDirectory {
     devices: Arc<DeviceService>,
     records: PeerRecords,
     lookups: RunningLookups,
+    terminal_picks: std::sync::Mutex<HashMap<String, Arc<std::sync::Mutex<Option<TerminalPick>>>>>,
+}
+
+/// 自动发现的地址多久重做一次持有证明。
+const DISCOVERED_PICK_TTL: Duration = Duration::from_secs(30);
+/// 设备离线时，多久才再探测一轮。
+const OFFLINE_PICK_TTL: Duration = Duration::from_secs(5);
+/// 一轮探测的总上限（两批、每个地址各自还有更短的超时）。
+const PROBE_LIMIT: Duration = Duration::from_secs(8);
+
+struct TerminalPick {
+    /// 解析时的手填地址与令牌：任一变化即作废。
+    manual_url: String,
+    token: Option<String>,
+    url: String,
+    expires_at: Option<Instant>,
+}
+
+/// 从同步代码跑异步探测。用进程级常驻 runtime：调用方可能已在 tokio 线程上（不能
+/// `block_on`），而临时 runtime 退出会弄断共享连接池里由它驱动的连接。
+fn run_probe<T: Send + 'static>(
+    probe: impl std::future::Future<Output = Option<T>> + Send + 'static,
+) -> Option<T> {
+    static RUNTIME: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =
+        std::sync::OnceLock::new();
+    let runtime = RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("device-probe")
+                .enable_all()
+                .build()
+                .ok()
+        })
+        .as_ref()?;
+    let (reply, result) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        let _ = reply.send(probe.await);
+    });
+    result.recv_timeout(PROBE_LIMIT).ok().flatten()
 }
 
 enum PeerRecords {
@@ -396,12 +220,13 @@ enum PeerRecords {
     Follower(parking_lot::RwLock<std::sync::Weak<crate::repository::Database>>),
 }
 
-impl PeerDirectory {
+impl DeviceDirectory {
     pub fn new(devices: Arc<DeviceService>, repo: Arc<MeshPeerRepository>) -> Self {
         Self {
             devices,
             records: PeerRecords::Desktop(repo),
             lookups: Default::default(),
+            terminal_picks: Default::default(),
         }
     }
 
@@ -410,6 +235,7 @@ impl PeerDirectory {
             devices,
             records: PeerRecords::Follower(Default::default()),
             lookups: Default::default(),
+            terminal_picks: Default::default(),
         }
     }
 
@@ -528,7 +354,7 @@ impl PeerDirectory {
     }
 
     /// 解析可用端点。直连设备按地址候选择优；SSH 设备走 DeviceService 的转发（阻塞）。
-    pub async fn endpoint(&self, device_id: &str) -> AppResult<PeerEndpoint> {
+    pub async fn endpoint(&self, device_id: &str) -> AppResult<DeviceEndpoint> {
         self.endpoint_with_record(device_id).await.0
     }
 
@@ -537,7 +363,7 @@ impl PeerDirectory {
     pub async fn endpoint_with_record(
         &self,
         device_id: &str,
-    ) -> (AppResult<PeerEndpoint>, Option<MeshPeerRecord>) {
+    ) -> (AppResult<DeviceEndpoint>, Option<MeshPeerRecord>) {
         let lookup = self.blocking_lookup(device_id).await;
         let endpoint = self.finish_endpoint(device_id, &lookup).await;
         let record = match lookup.record.clone() {
@@ -569,7 +395,7 @@ impl PeerDirectory {
         tokio::time::timeout(LIMIT, record).await.ok()?.ok()
     }
 
-    async fn finish_endpoint(&self, device_id: &str, lookup: &Lookup) -> AppResult<PeerEndpoint> {
+    async fn finish_endpoint(&self, device_id: &str, lookup: &Lookup) -> AppResult<DeviceEndpoint> {
         let resolved = lookup.resolved.clone()?;
         let device = lookup
             .device
@@ -578,45 +404,126 @@ impl PeerDirectory {
         let base_url = match device.connection {
             DeviceConnection::Ssh { .. } => resolved.base_url,
             DeviceConnection::Direct { .. } => {
-                let mut record = lookup.record.clone().unwrap_or_default();
-                match pick_reachable(&record, resolved.token.as_deref()).await {
-                    Some(url) => {
-                        let now = chrono::Utc::now();
-                        let changed = record.preferred_url.as_deref() != Some(url.as_str())
-                            || record.last_error.is_some();
-                        if changed || last_seen_stale(record.last_seen_at.as_deref(), now) {
-                            record.preferred_url = Some(url.clone());
-                            record.last_seen_at = Some(now.to_rfc3339());
-                            record.last_error = None;
-                            if let Some(address) =
-                                record.addresses.iter_mut().find(|a| a.url == url)
-                            {
-                                address.last_ok_at = record.last_seen_at.clone();
-                            }
-                            self.save(&record);
-                        }
-                        url
-                    }
-                    None => {
-                        let message = "No trusted address answered (health / possession proof)";
-                        if record.last_error.as_deref() != Some(message) {
-                            record.last_error = Some(message.into());
-                            self.save(&record);
-                        }
-                        return Err(AppError::coded(
-                            "MESH_PEER_UNREACHABLE",
-                            format!("{} is offline or unreachable", device.name),
-                        ));
-                    }
-                }
+                let record = lookup.record.clone().unwrap_or_default();
+                let picked = pick_reachable(&record, resolved.token.as_deref()).await;
+                self.note_pick(record, picked.as_deref());
+                picked.ok_or_else(|| {
+                    AppError::coded(
+                        "MESH_PEER_UNREACHABLE",
+                        format!("{} is offline or unreachable", device.name),
+                    )
+                })?
             }
         };
-        Ok(PeerEndpoint {
+        Ok(DeviceEndpoint {
             device_id: device_id.to_string(),
             name: device.name,
             base_url,
             token: resolved.token,
         })
+    }
+
+    /// 记下一次直连择优的结果（首选地址 / 最近在线 / 错误），只在有变化或过期时落盘。
+    fn note_pick(&self, mut record: MeshPeerRecord, picked: Option<&str>) {
+        let Some(url) = picked else {
+            let message = "No trusted address answered (health / possession proof)";
+            if record.last_error.as_deref() != Some(message) {
+                record.last_error = Some(message.into());
+                self.save(&record);
+            }
+            return;
+        };
+        let now = chrono::Utc::now();
+        let changed = record.preferred_url.as_deref() != Some(url) || record.last_error.is_some();
+        if changed || last_seen_stale(record.last_seen_at.as_deref(), now) {
+            record.preferred_url = Some(url.to_string());
+            record.last_seen_at = Some(now.to_rfc3339());
+            record.last_error = None;
+            if let Some(address) = record.addresses.iter_mut().find(|a| a.url == url) {
+                address.last_ok_at = record.last_seen_at.clone();
+            }
+            self.save(&record);
+        }
+    }
+
+    /// 终端用的同步解析（可能阻塞，任何线程都能调）。终端每次按键都要端点，所以直连
+    /// 设备的择优结果会缓存，直到 [`Self::invalidate`]、令牌 / 配置变化或到期。
+    ///
+    /// - 只考虑 `http://` 候选（终端客户端是裸 TCP，不支持 TLS）；
+    /// - 自动发现的地址到期后必须重过持有证明：IP 可能已被别的机器占用；
+    /// - 全都不通时退回用户手填的地址，让调用方得到真实的连接错误，并短暂缓存，
+    ///   免得离线期间每次按键都探测一轮。
+    pub fn terminal_endpoint(&self, device_id: &str) -> AppResult<DeviceEndpoint> {
+        let mut endpoint = self
+            .devices
+            .endpoint(device_id)
+            .map_err(|error| AppError::from(format!("{error:#}")))?;
+        let is_direct = self
+            .devices
+            .get(device_id)
+            .is_some_and(|device| matches!(device.connection, DeviceConnection::Direct { .. }));
+        if !is_direct {
+            return Ok(endpoint);
+        }
+        // 每台设备一把锁：并发调用合并成一次探测，慢设备不挡别的设备。
+        let slot = self
+            .terminal_picks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(device_id.to_string())
+            .or_default()
+            .clone();
+        let mut slot = slot.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(pick) = slot.as_ref() {
+            if pick.manual_url == endpoint.base_url
+                && pick.token == endpoint.token
+                && pick.expires_at.is_none_or(|at| Instant::now() < at)
+            {
+                endpoint.base_url = pick.url.clone();
+                return Ok(endpoint);
+            }
+        }
+        let record = self.record(device_id);
+        let mut candidates = record.clone();
+        candidates
+            .addresses
+            .retain(|address| address.url.starts_with("http://"));
+        candidates.preferred_url = candidates
+            .preferred_url
+            .filter(|url| url.starts_with("http://"));
+        let token = endpoint.token.clone();
+        let picked = run_probe(async move { pick_reachable(&candidates, token.as_deref()).await });
+        let reached = picked.is_some();
+        let (url, ttl) = match picked {
+            Some(url) => {
+                let discovered = record
+                    .source_of(&url)
+                    .is_none_or(|source| source.requires_proof());
+                (url, discovered.then_some(DISCOVERED_PICK_TTL))
+            }
+            None => (endpoint.base_url.clone(), Some(OFFLINE_PICK_TTL)),
+        };
+        // 只在换到新地址时写库；「最近在线」由组网与设备面板维护。
+        if reached && slot.as_ref().is_none_or(|pick| pick.url != url) {
+            self.note_pick(record, Some(&url));
+        }
+        *slot = Some(TerminalPick {
+            manual_url: endpoint.base_url.clone(),
+            token: endpoint.token.clone(),
+            url: url.clone(),
+            expires_at: ttl.map(|ttl| Instant::now() + ttl),
+        });
+        endpoint.base_url = url;
+        Ok(endpoint)
+    }
+
+    /// 网络错误后调用：丢掉 SSH 转发与终端的择优缓存，下次重新解析。
+    pub fn invalidate(&self, device_id: &str) {
+        self.devices.drop_forward(device_id);
+        self.terminal_picks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(device_id);
     }
 
     /// Every blocking step of a resolution (device config, credential store,
@@ -702,6 +609,8 @@ impl PeerDirectory {
 
 #[cfg(test)]
 mod tests {
+    use super::super::address::{classify_proof, ProofOutcome};
+    use super::super::http::{get as peer_get, DeviceHttpError};
     use super::*;
 
     fn spawn_thread<T: Send + 'static>(
@@ -776,6 +685,8 @@ mod tests {
                         Some(device.clone()),
                         || match up {
                             true => Ok(DeviceEndpoint {
+                                device_id: "ssh-1".into(),
+                                name: "Box".into(),
                                 base_url: "http://127.0.0.1:4100".into(),
                                 token: Some("token".into()),
                             }),
@@ -830,7 +741,7 @@ mod tests {
                 dir.path().join("ssh-known-hosts"),
             )),
         ));
-        let peers = Arc::new(PeerDirectory::follower(devices));
+        let peers = Arc::new(DeviceDirectory::follower(devices));
         peers.attach(&follower);
 
         // Hold the follower connection so the next peer lookup blocks on it.
@@ -870,16 +781,16 @@ mod tests {
 
     #[test]
     fn unsupported_peer_statuses() {
-        assert!(PeerHttpError::Status(404, None, String::new()).unsupported());
+        assert!(DeviceHttpError::Status(404, None, String::new()).unsupported());
         assert!(
-            PeerHttpError::Status(503, Some("ACP_HOST_UNAVAILABLE".into()), String::new())
+            DeviceHttpError::Status(503, Some("ACP_HOST_UNAVAILABLE".into()), String::new())
                 .unsupported()
         );
         assert!(
-            !PeerHttpError::Status(403, Some("BOT_REMOTE_DENIED".into()), String::new())
+            !DeviceHttpError::Status(403, Some("BOT_REMOTE_DENIED".into()), String::new())
                 .unsupported()
         );
-        assert!(!PeerHttpError::Unauthorized.unsupported());
+        assert!(!DeviceHttpError::Unauthorized.unsupported());
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -946,7 +857,10 @@ mod tests {
         (url, seen)
     }
 
-    fn directory_with_device(dir: &tempfile::TempDir, manual_url: &str) -> (PeerDirectory, String) {
+    fn directory_with_device(
+        dir: &tempfile::TempDir,
+        manual_url: &str,
+    ) -> (DeviceDirectory, String) {
         use crate::models::{DeviceAddRequest, DeviceConnection};
         use crate::services::{
             MemoryDeviceTokenStore, SshConnectionService, SshCredentialService, SshMachineService,
@@ -974,7 +888,7 @@ mod tests {
             })
             .unwrap();
         let db = Arc::new(crate::repository::Database::new(dir.path().join("data.db")).unwrap());
-        let directory = PeerDirectory::new(devices, Arc::new(MeshPeerRepository::new(db)));
+        let directory = DeviceDirectory::new(devices, Arc::new(MeshPeerRepository::new(db)));
         let mut record = directory.record(&device.id);
         record.instance_id = Some("inst-b".into());
         directory.save(&record);
@@ -1012,14 +926,17 @@ mod tests {
         assert_eq!(saved.preferred_url.as_deref(), Some(live.as_str()));
         assert!(saved.last_seen_at.is_some());
         let bots = peer_get(&endpoint, "/api/bots").await.unwrap();
-        assert_eq!(super::super::parse_bot_list(&bots)[0].name, "Remote");
-        let anonymous = PeerEndpoint {
+        assert_eq!(
+            crate::services::bot_mesh::parse_bot_list(&bots)[0].name,
+            "Remote"
+        );
+        let anonymous = DeviceEndpoint {
             token: None,
             ..endpoint
         };
         assert!(matches!(
             peer_get(&anonymous, "/api/bots").await,
-            Err(PeerHttpError::Unauthorized)
+            Err(DeviceHttpError::Unauthorized)
         ));
     }
 
@@ -1097,11 +1014,11 @@ mod tests {
 
     #[test]
     fn peer_errors_keep_remote_codes() {
-        let error = PeerHttpError::Status(409, Some("MESH_LOOP_DETECTED".into()), "x".into())
+        let error = DeviceHttpError::Status(409, Some("MESH_LOOP_DETECTED".into()), "x".into())
             .into_app_error();
         assert_eq!(error.code(), Some("MESH_LOOP_DETECTED"));
         assert_eq!(
-            PeerHttpError::Unauthorized.into_app_error().code(),
+            DeviceHttpError::Unauthorized.into_app_error().code(),
             Some("MESH_PEER_UNAUTHORIZED")
         );
     }
