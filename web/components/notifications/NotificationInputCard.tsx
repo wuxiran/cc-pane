@@ -15,9 +15,9 @@ import NotificationCard, { type NotificationCardProps } from "./NotificationCard
 import {
   focusNotificationSession,
   goToNotificationLayout,
-  locateNotificationSession,
   popOutOrFocusNotificationSession,
 } from "./notificationActions";
+import { useNotificationSessionLocation } from "./useNotificationSessionLocation";
 import SessionLocationActions from "./SessionLocationActions";
 
 export interface NotificationInputCardProps {
@@ -113,10 +113,8 @@ export default function NotificationInputCard({
     </div>
   );
 
-  // 只在要渲染默认动作行时定位（调用方覆盖 actions 时——如通知卡片窗口——读不到主窗口布局）。
-  const location = actionsOverride === undefined && !responded
-    ? locateNotificationSession(record.sessionId)
-    : null;
+  // 响应式定位（布局改名 / tab 挪动后提示随之更新）。调用方覆盖 actions 时（通知卡片窗口）不用它。
+  const location = useNotificationSessionLocation(record.sessionId);
 
   const defaultActions = responded ? null : (
     <>

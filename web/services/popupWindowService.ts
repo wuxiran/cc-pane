@@ -29,6 +29,17 @@ export interface PopupTabData {
 
 /** 已弹出的 tabId -> window label 映射 */
 const poppedTabs = new Map<string, string>();
+/**
+ * 每次弹出递增的代号：label 恒为 `popup-<tabId>`，区分不了「旧窗口」与「同一 tab 重新弹出的新窗口」。
+ * 异步回收在 await 关窗期间若遇到重新弹出，凭代号变化放弃清理，不误伤新窗口的归属。
+ */
+const popGenerations = new Map<string, number>();
+let popGenerationSeq = 0;
+
+/** 当前弹出代号；未弹出返回 null。 */
+export function getPopupGeneration(tabId: string): number | null {
+  return poppedTabs.has(tabId) ? popGenerations.get(tabId) ?? null : null;
+}
 
 /** 弹出标签为独立窗口 */
 export async function popOutTab(data: PopupTabData): Promise<void> {
@@ -42,6 +53,7 @@ export async function popOutTab(data: PopupTabData): Promise<void> {
     label,
   });
   poppedTabs.set(data.tabId, label);
+  popGenerations.set(data.tabId, ++popGenerationSeq);
 }
 
 /** 检查标签是否已弹出 */
@@ -69,28 +81,48 @@ export async function focusPoppedOutTab(tabId: string): Promise<boolean> {
   }
 }
 
-/** 标记标签已回收 */
-export function markTabReclaimed(tabId: string): void {
+/**
+ * 标记标签已回收。传 `generation` 时只在代号仍匹配时清理（异步回收方用来确认身份，
+ * 避免清掉期间重新弹出的新窗口）；不传保持原语义。
+ */
+export function markTabReclaimed(tabId: string, generation?: number): void {
+  if (generation !== undefined && getPopupGeneration(tabId) !== generation) return;
   poppedTabs.delete(tabId);
 }
 
+const CLOSE_CONFIRM_TIMEOUT_MS = 3_000;
+const CLOSE_POLL_INTERVAL_MS = 50;
+
 /**
- * 关闭已弹出 tab 的独立窗口，把终端「放回」主窗口（通知卡「去布局」）。
+ * 关闭已弹出 tab 的独立窗口，并**确认它真的没了**才返回 true（通知卡「去布局」）。
  *
- * 只关窗，不碰回收态：调用方紧接着要同步做两份真相的回收（store `markTabReclaimed`
- * 递增 reclaimKey 让主窗口重挂 TerminalView + 本服务的 label 映射），
- * 先关窗再回收，主窗口重挂时弹出窗口那份视图已卸载，不会两边同时挂着同一条会话。
- * 关窗触发的 `popup-window-closing` 事件随后到达时映射已清，监听方查不到即无操作。
- * 关闭失败（窗口已不在等）只记录，不抛：回收照样进行。
+ * `WebviewWindow.close()` 只是排队一个关闭请求，真正销毁在之后的事件循环里；
+ * 弹出窗口没死透就让主窗口重挂 TerminalView，会出现两个视图同挂一条 PTY。
+ * 所以关窗后轮询窗口是否还在，直到确认消失或超时。
+ *
+ * 返回 false = 结果不明（close 报错 / 超时仍在 / 非桌面运行时）：调用方必须保留弹出归属，
+ * 不得回收。只关窗、不碰回收态——回收由调用方在确认后做。
  */
-export async function closePoppedOutTabWindow(tabId: string): Promise<void> {
-  const label = poppedTabs.get(tabId);
-  if (!label || !isTauriRuntime()) return;
+export async function closePoppedOutTabWindow(
+  tabId: string,
+  timeoutMs: number = CLOSE_CONFIRM_TIMEOUT_MS,
+): Promise<boolean> {
+  // 映射丢了（store 仍认为弹出）也按约定 label 查：窗口确实不在就能确认缺席、正常回收。
+  const label = poppedTabs.get(tabId) ?? `popup-${tabId}`;
+  if (!isTauriRuntime()) return false;
   try {
     const win = await WebviewWindow.getByLabel(label);
-    await win?.close();
+    if (!win) return true; // 窗口早已不在（关闭事件丢失）：确认缺席
+    await win.close();
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (!(await WebviewWindow.getByLabel(label))) return true;
+      if (Date.now() >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, CLOSE_POLL_INTERVAL_MS));
+    }
   } catch (err) {
     console.warn("[popupWindowService] Failed to close popup window:", err);
+    return false;
   }
 }
 

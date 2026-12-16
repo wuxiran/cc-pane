@@ -1,7 +1,7 @@
 import { NotificationSoundControl, NotificationSnoozeControl } from "./NotificationPreferenceControls";
 // 标准通知卡：淡底 severity 图标块 + 标题行 + 定位元信息 + 正文截断/展开。
 // askInput 的输入区由 NotificationInputCard 包装追加，本组件只负责公共骨架。
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
@@ -22,11 +22,10 @@ import {
   goToNotificationLayout,
   handleAdoptQuickTerminal,
   jumpToNotificationTask,
-  locateNotificationSession,
   popOutOrFocusNotificationSession,
 } from "./notificationActions";
 import SessionLocationActions from "./SessionLocationActions";
-import { useQuickTerminalSessionStore } from "@/stores/useQuickTerminalSessionStore";
+import { useNotificationSessionLocation } from "./useNotificationSessionLocation";
 
 /** 正文超过此长度才出现「展开全文」；2 行 clamp 大约容纳 60 个中文字符 */
 const EXPANDABLE_BODY_LENGTH = 56;
@@ -67,16 +66,9 @@ export default function NotificationCard({
   const [expanded, setExpanded] = useState(false);
   const severity = classifyNotification(record).severity;
   const style = SEVERITY_STYLE[severity];
-  // 订阅快捷终端登记（F1.4）：定位回退读它，不订阅的话卡片挂载时算一次就定住了，
-  // 快捷窗口后开的会话永远长不出「聚焦会话」。选中 id 而非整条记录，
-  // 避免登记项换引用就重算（定位结果只依赖是否匹配这条通知的会话）。
-  const quickTerminalSessionId = useQuickTerminalSessionStore((s) => s.session?.sessionId);
-  const location = useMemo(
-    () => locateNotificationSession(record.sessionId),
-    // quickTerminalSessionId 变化时重算：回退分支的结论取决于它。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [record.sessionId, quickTerminalSessionId],
-  );
+  // 响应式定位：快捷终端登记（F1.4）、布局改名 / tab 挪动都会让它重算，
+  // 定位段与「去布局」提示不会停在卡片挂载那一刻。
+  const location = useNotificationSessionLocation(record.sessionId);
   const body = record.body?.trim();
   const expandable = Boolean(body && body.length > EXPANDABLE_BODY_LENGTH);
   const canFocusSession = Boolean(record.sessionId && location);

@@ -27,6 +27,7 @@ import {
   popOutOrFocusNotificationSession,
 } from "./notificationActions";
 import SessionLocationActions from "./SessionLocationActions";
+import { useNotificationLocationVersion } from "./useNotificationSessionLocation";
 
 type HistoryFilter = "all" | "errors" | "completed" | "askInput" | "system";
 
@@ -73,6 +74,8 @@ export default function NotificationHistoryPanel() {
   const clear = useNotificationStore((state) => state.clear);
   const setHistoryOpen = useNotificationStore((state) => state.setHistoryOpen);
   const [filter, setFilter] = useState<HistoryFilter>("all");
+  // 行尾按钮的布局提示要跟着布局改名 / tab 挪动刷新：订阅定位依赖，变化即重渲染逐行重算。
+  useNotificationLocationVersion();
 
   const unreadCount = selectUnreadCount({ notifications });
   const groups = useMemo(

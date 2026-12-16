@@ -11,7 +11,9 @@ vi.mock("@/hooks/useFocusTab", () => ({
 const focusPoppedOutTab = vi.fn();
 const serviceMarkTabReclaimed = vi.fn();
 const closePoppedOutTabWindow = vi.fn();
+const getPopupGeneration = vi.fn();
 vi.mock("@/services/popupWindowService", () => ({
+  getPopupGeneration: (...args: unknown[]) => getPopupGeneration(...args),
   closePoppedOutTabWindow: (...args: unknown[]) => closePoppedOutTabWindow(...args),
   focusPoppedOutTab: (...args: unknown[]) => focusPoppedOutTab(...args),
   markTabReclaimed: (...args: unknown[]) => serviceMarkTabReclaimed(...args),
@@ -398,7 +400,8 @@ describe("popOutNotificationSession (通知卡片窗口「弹出终端」)", () 
   it("未弹出：走 popOutTerminalTab 后主动聚焦新窗口（后台建窗不聚焦会白屏）", async () => {
     stubLocation("tab-1");
     await expect(popOutNotificationSession("s-1")).resolves.toBe(true);
-    expect(popOutTerminalTab).toHaveBeenCalledWith({ id: "tab-1" }, "pane-1");
+    // P2-4：显式传通知指向的会话，分屏 tab 里不会弹成当前激活的那一格
+    expect(popOutTerminalTab).toHaveBeenCalledWith({ id: "tab-1" }, "pane-1", "s-1");
     expect(focusPoppedOutTab).toHaveBeenCalledWith("tab-1");
   });
 
@@ -443,7 +446,9 @@ describe("popOutNotificationSession (通知卡片窗口「弹出终端」)", () 
 describe("goToNotificationLayout (通知卡「去布局」)", () => {
   beforeEach(() => {
     isTabPoppedOut.mockReturnValue(false);
-    closePoppedOutTabWindow.mockResolvedValue(undefined);
+    closePoppedOutTabWindow.mockResolvedValue(true);
+    getPopupGeneration.mockReturnValue(7);
+    focusPoppedOutTab.mockResolvedValue(true);
   });
 
   it("未弹出：切到会话所在布局并选中 + 聚焦该 tab，不碰弹出窗口", async () => {
@@ -459,7 +464,7 @@ describe("goToNotificationLayout (通知卡「去布局」)", () => {
     stubLocation("tab-1");
     isTabPoppedOut.mockReturnValue(true);
     const order: string[] = [];
-    closePoppedOutTabWindow.mockImplementation(async () => { order.push("close"); });
+    closePoppedOutTabWindow.mockImplementation(async () => { order.push("close"); return true; });
     storeMarkTabReclaimed.mockImplementation(() => { order.push("store-reclaim"); });
     serviceMarkTabReclaimed.mockImplementation(() => { order.push("service-reclaim"); });
     focusTab.mockImplementation(() => { order.push("focus"); return true; });
@@ -468,10 +473,82 @@ describe("goToNotificationLayout (通知卡「去布局」)", () => {
 
     expect(closePoppedOutTabWindow).toHaveBeenCalledWith("tab-1");
     expect(storeMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
-    expect(serviceMarkTabReclaimed).toHaveBeenCalledWith("tab-1");
+    // 带弹出代号回收：只清这一代窗口的归属
+    expect(serviceMarkTabReclaimed).toHaveBeenCalledWith("tab-1", 7);
     expect(focusTab).toHaveBeenCalledWith("tab-1", { switchAppView: true, focusContent: true });
     expect(focusPoppedOutTab).not.toHaveBeenCalled();
     expect(order).toEqual(["close", "store-reclaim", "service-reclaim", "focus"]);
+  });
+
+  it("P1-1 关窗未确认（报错 / 超时）：不回收、不在主窗口重挂，改为唤起弹出窗口", async () => {
+    stubLocation("tab-1");
+    isTabPoppedOut.mockReturnValue(true);
+    closePoppedOutTabWindow.mockResolvedValue(false);
+
+    await expect(goToNotificationLayout("s-1")).resolves.toBe(true);
+
+    expect(storeMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(serviceMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(focusTab).not.toHaveBeenCalled();
+    expect(focusPoppedOutTab).toHaveBeenCalledWith("tab-1");
+  });
+
+  it("P2-3 同一 tab 并发两次去布局：只关一次窗、只回收一次", async () => {
+    stubLocation("tab-1");
+    isTabPoppedOut.mockReturnValue(true);
+    let release: (value: boolean) => void = () => {};
+    closePoppedOutTabWindow.mockImplementation(() => new Promise<boolean>((resolve) => { release = resolve; }));
+
+    const first = goToNotificationLayout("s-1");
+    const second = goToNotificationLayout("s-1");
+    await Promise.resolve();
+    release(true);
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+
+    expect(closePoppedOutTabWindow).toHaveBeenCalledTimes(1);
+    expect(storeMarkTabReclaimed).toHaveBeenCalledTimes(1);
+    expect(serviceMarkTabReclaimed).toHaveBeenCalledTimes(1);
+  });
+
+  it("P2-3 关窗期间同一 tab 被重新弹出（代号变了）：不清新窗口的归属", async () => {
+    stubLocation("tab-1");
+    isTabPoppedOut.mockReturnValue(true);
+    getPopupGeneration.mockReturnValueOnce(7).mockReturnValue(8);
+
+    await goToNotificationLayout("s-1");
+
+    expect(storeMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(serviceMarkTabReclaimed).not.toHaveBeenCalled();
+    expect(focusPoppedOutTab).toHaveBeenCalledWith("tab-1");
+  });
+
+  it("P2-4 分屏 tab：定位到承载该会话的 leaf，而不是当前激活的 leaf", async () => {
+    findTabBySessionAcrossLayouts.mockReturnValue({
+      tab: {
+        id: "tab-1",
+        contentType: "terminal",
+        activeTerminalPaneId: "leaf-a",
+        terminalRootPane: {
+          type: "split", id: "split", direction: "horizontal", sizes: [50, 50],
+          children: [
+            { type: "leaf", id: "leaf-a", sessionId: "A" },
+            { type: "leaf", id: "leaf-b", sessionId: "B" },
+          ],
+        },
+      },
+      panel: { id: "pane-1" },
+      tree: {},
+      layoutName: "Layout A",
+      layoutId: "layout-a",
+    });
+
+    await goToNotificationLayout("B");
+
+    expect(focusTab).toHaveBeenCalledWith("tab-1", {
+      switchAppView: true,
+      focusContent: true,
+      terminalLeafId: "leaf-b",
+    });
   });
 
   it("快捷终端会话没有布局：返回 false，不唤快捷窗口也不接管", async () => {
@@ -496,7 +573,7 @@ describe("popOutOrFocusNotificationSession (主窗口通知卡「弹出终端」
   it("弹出成功：行为与 popOutNotificationSession 相同，不再聚焦主窗口内 tab", async () => {
     stubLocation("tab-1");
     await expect(popOutOrFocusNotificationSession("s-1", t)).resolves.toBe(true);
-    expect(popOutTerminalTab).toHaveBeenCalledWith({ id: "tab-1" }, "pane-1");
+    expect(popOutTerminalTab).toHaveBeenCalledWith({ id: "tab-1" }, "pane-1", "s-1");
     expect(focusTab).not.toHaveBeenCalled();
     expect(closePoppedOutTabWindow).not.toHaveBeenCalled();
   });

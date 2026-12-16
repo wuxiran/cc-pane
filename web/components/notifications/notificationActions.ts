@@ -4,12 +4,14 @@
 import { toastErr, toastOk } from "@/lib/feedback";
 import type { TFunction } from "i18next";
 import { focusTab } from "@/hooks/useFocusTab";
-import { collectPanels } from "@/lib/paneTree";
+import { collectPanels, findSessionInTab } from "@/lib/paneTree";
 import {
   closePoppedOutTabWindow,
   focusPoppedOutTab,
+  getPopupGeneration,
   markTabReclaimed,
 } from "@/services/popupWindowService";
+import type { Tab } from "@/types";
 import {
   destroyQuickTerminal,
   focusQuickTerminalWindow,
@@ -54,6 +56,15 @@ export function locateNotificationSession(
 }
 
 /**
+ * 分屏终端 tab 里承载该会话的 leaf id：通知指向的会话不一定是 tab 当前激活的 leaf，
+ * 定位 / 弹出都要落到这一格，否则用户可能对着另一条会话输入。
+ */
+function sessionLeafId(tab: Tab, sessionId: string): string | undefined {
+  if (tab.contentType !== "terminal" || !tab.terminalRootPane) return undefined;
+  return findSessionInTab(tab, sessionId)?.id;
+}
+
+/**
  * 与 OrchestratorTaskCard.focusSessionTab 同款：找到 tab 即聚焦并切回分屏视图。
  *
  * docs/105 F7.3：tab 若已弹出成独立系统窗口，主窗口里那个面板只剩「已弹出」占位符，
@@ -73,7 +84,7 @@ export async function focusNotificationSession(sessionId: string): Promise<boole
   if (usePanesStore.getState().isTabPoppedOut(tabId)) {
     if (await focusPoppedOutTab(tabId)) {
       // 主窗口内也切到那个面板：用户从弹出窗口切回来时停在同一个 tab 上。
-      focusTab(asTabId(tabId), { switchAppView: true });
+      focusTab(asTabId(tabId), { switchAppView: true, terminalLeafId: sessionLeafId(location.tab, sessionId) });
       return true;
     }
     // 窗口已不存在：两份真相一起回收（store 弹出态 + service label 映射），
@@ -82,7 +93,11 @@ export async function focusNotificationSession(sessionId: string): Promise<boole
     markTabReclaimed(tabId);
   }
 
-  return focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
+  return focusTab(asTabId(tabId), {
+    switchAppView: true,
+    focusContent: true,
+    terminalLeafId: sessionLeafId(location.tab, sessionId),
+  });
 }
 
 /**
@@ -111,7 +126,8 @@ export async function popOutNotificationSession(sessionId: string): Promise<bool
   // 动态加载：popOutTerminalTab 经 services 桶文件拖进 i18n 等重依赖，本模块也跑在 node 环境的测试里。
   const { canPopOutTerminalTab, popOutTerminalTab } = await import("@/components/panes/popOutTerminalTab");
   if (!canPopOutTerminalTab(tab)) return false;
-  await popOutTerminalTab(tab, location.panel.id);
+  // 显式传会话：分屏 tab 里要弹的是通知指向的那一格，而不是当前激活的 leaf。
+  await popOutTerminalTab(tab, location.panel.id, sessionId);
   await focusPoppedOutTab(tab.id);
   return true;
 }
@@ -133,11 +149,48 @@ export async function goToNotificationLayout(sessionId: string): Promise<boolean
   if (!location) return false;
   const tabId = location.tab.id;
   if (usePanesStore.getState().isTabPoppedOut(tabId)) {
-    await closePoppedOutTabWindow(tabId);
-    usePanesStore.getState().markTabReclaimed(tabId);
-    markTabReclaimed(tabId);
+    const reclaimed = await reclaimPoppedOutTab(tabId);
+    // 没能确认弹出窗口已关：保留弹出归属（主窗口不重挂终端，免得两边同挂一条 PTY），
+    // 退而把弹出窗口唤到前台——这一下点击至少落到那条会话上。
+    if (!reclaimed) return focusPoppedOutTab(tabId);
   }
-  return focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
+  return focusTab(asTabId(tabId), {
+    switchAppView: true,
+    focusContent: true,
+    terminalLeafId: sessionLeafId(location.tab, sessionId),
+  });
+}
+
+/** 同一 tab 的回收去重：连点、桥与卡片同时触发时共用一次关窗 + 回收。 */
+const inflightReclaims = new Map<string, Promise<boolean>>();
+
+/**
+ * 把弹出的 tab 收回主窗口：关窗并**确认窗口已消失**后才回收（store 弹出态 + reclaimKey、
+ * service 映射）。返回 true = 已回收（或期间已被别的路径回收），false = 窗口状态不明，未回收。
+ *
+ * - 确认销毁：`closePoppedOutTabWindow` 轮询到窗口消失才返回 true；close 报错 / 超时一律 false。
+ * - 幂等：关窗会触发 `popup-window-closing`，主窗口监听可能先一步回收；store 的
+ *   markTabReclaimed 对未弹出 tab 是 no-op，reclaimKey 只跳一次。
+ * - 身份：await 期间同一 tab 若被重新弹出（新窗口同 label），弹出代号会变，放弃清理新窗口的归属。
+ */
+export function reclaimPoppedOutTab(tabId: string): Promise<boolean> {
+  const existing = inflightReclaims.get(tabId);
+  if (existing) return existing;
+  const run = (async () => {
+    const generation = getPopupGeneration(tabId);
+    const closed = await closePoppedOutTabWindow(tabId);
+    if (!closed) return false;
+    const currentGeneration = getPopupGeneration(tabId);
+    // 已被重新弹出成一个新窗口：那是新归属，不能清。
+    if (currentGeneration !== null && currentGeneration !== generation) return false;
+    usePanesStore.getState().markTabReclaimed(tabId);
+    if (generation !== null) markTabReclaimed(tabId, generation);
+    return true;
+  })().finally(() => {
+    inflightReclaims.delete(tabId);
+  });
+  inflightReclaims.set(tabId, run);
+  return run;
 }
 
 /**

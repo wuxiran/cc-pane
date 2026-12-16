@@ -24,6 +24,7 @@ vi.mock("./notificationActions", async (importOriginal) => {
   };
 });
 
+import { usePanesStore } from "@/stores";
 import NotificationCard from "./NotificationCard";
 
 function makeRecord(overrides: Partial<NotificationRecord> = {}): NotificationRecord {
@@ -163,5 +164,20 @@ describe("NotificationCard 弹出终端 / 去布局", () => {
     expect(popOutOrFocusNotificationSession.mock.calls[0][0]).toBe("s-1");
     expect(goToNotificationLayout).not.toHaveBeenCalled();
     expect(onDismiss).toHaveBeenCalledWith("n1");
+  });
+});
+
+describe("NotificationCard 定位提示随布局变化 (P2-6)", () => {
+  it("布局改名后「去布局」提示跟着更新，不停在挂载那一刻", () => {
+    locateNotificationSession.mockReturnValue({ kind: "layout", layoutName: "L", paneIndex: 1 });
+    renderCard();
+    expect(screen.getByRole("button", { name: "去布局" })).toHaveAttribute("title", "去布局：L · 窗格 1");
+
+    locateNotificationSession.mockReturnValue({ kind: "layout", layoutName: "RENAMED", paneIndex: 1 });
+    act(() => {
+      usePanesStore.setState({ layouts: [...usePanesStore.getState().layouts] });
+    });
+
+    expect(screen.getByRole("button", { name: "去布局" })).toHaveAttribute("title", "去布局：RENAMED · 窗格 1");
   });
 });

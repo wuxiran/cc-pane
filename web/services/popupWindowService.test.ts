@@ -6,6 +6,12 @@ import {
 } from "@/test/utils/mockTauriInvoke";
 import type { PopupTabData } from "./popupWindowService";
 
+// 关窗确认：getByLabel 按脚本依次返回「窗口还在 / 已消失」。
+const getByLabel = vi.fn();
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  WebviewWindow: { getByLabel: (...args: unknown[]) => getByLabel(...args) },
+}));
+
 const originalTauriInternals = window.__TAURI_INTERNALS__;
 
 function createTabData(overrides: Partial<PopupTabData> = {}): PopupTabData {
@@ -72,6 +78,71 @@ describe("popupWindowService", () => {
 
       expect(service.isTabPoppedOut("tab-1")).toBe(false);
       expect(service.getPoppedTabs().size).toBe(0);
+    });
+  });
+
+  describe("popup generation", () => {
+    it("每次弹出代号递增；带过期代号的回收不清新窗口", async () => {
+      const service = await importService();
+      mockTauriInvoke({ create_popup_terminal_window: undefined });
+      await service.popOutTab(createTabData());
+      const first = service.getPopupGeneration("tab-1");
+      service.markTabReclaimed("tab-1");
+      expect(service.getPopupGeneration("tab-1")).toBeNull();
+      await service.popOutTab(createTabData());
+      const second = service.getPopupGeneration("tab-1");
+      expect(second).not.toBe(first);
+
+      service.markTabReclaimed("tab-1", first as number);
+      expect(service.isTabPoppedOut("tab-1")).toBe(true);
+      service.markTabReclaimed("tab-1", second as number);
+      expect(service.isTabPoppedOut("tab-1")).toBe(false);
+    });
+  });
+
+  describe("closePoppedOutTabWindow (P1-1 确认销毁)", () => {
+    beforeEach(() => getByLabel.mockReset());
+
+    it("close 后轮询到窗口消失才返回 true", async () => {
+      const service = await importService();
+      mockTauriInvoke({ create_popup_terminal_window: undefined });
+      await service.popOutTab(createTabData());
+      const close = vi.fn().mockResolvedValue(undefined);
+      const win = { close };
+      getByLabel.mockResolvedValueOnce(win).mockResolvedValueOnce(win).mockResolvedValue(null);
+
+      await expect(service.closePoppedOutTabWindow("tab-1")).resolves.toBe(true);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(getByLabel).toHaveBeenCalledTimes(3);
+      // 只关窗不回收：归属由调用方确认后再清
+      expect(service.isTabPoppedOut("tab-1")).toBe(true);
+    });
+
+    it("close 报错：返回 false（状态不明，调用方不得回收）", async () => {
+      const service = await importService();
+      mockTauriInvoke({ create_popup_terminal_window: undefined });
+      await service.popOutTab(createTabData());
+      getByLabel.mockResolvedValue({ close: vi.fn().mockRejectedValue(new Error("nope")) });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      await expect(service.closePoppedOutTabWindow("tab-1")).resolves.toBe(false);
+      warn.mockRestore();
+    });
+
+    it("超时窗口仍在：返回 false", async () => {
+      const service = await importService();
+      mockTauriInvoke({ create_popup_terminal_window: undefined });
+      await service.popOutTab(createTabData());
+      getByLabel.mockResolvedValue({ close: vi.fn().mockResolvedValue(undefined) });
+
+      await expect(service.closePoppedOutTabWindow("tab-1", 0)).resolves.toBe(false);
+    });
+
+    it("窗口早已不在：确认缺席，返回 true", async () => {
+      const service = await importService();
+      getByLabel.mockResolvedValue(null);
+      await expect(service.closePoppedOutTabWindow("tab-1")).resolves.toBe(true);
+      expect(getByLabel).toHaveBeenCalledWith("popup-tab-1");
     });
   });
 
