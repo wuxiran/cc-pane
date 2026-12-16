@@ -1,0 +1,65 @@
+# 124 · CLI 知识收口：六组能力
+
+**判断标准**：一段代码只要需要知道「这是哪个 CLI」才能写对，这份知识就由该 CLI 的适配器声明；
+功能本身的流程留在外面，只查能力、不认 CLI。
+
+现状（2026-12-16，`dev/v0.13.10`）：适配器之外按 CLI 写死的分支有 339 处、57 个文件
+（`node scripts/check-cli-leaks.mjs`）。`CliToolAdapter` 已统一本机启动、MCP / Skills 注入与 hook 映射，
+其余知识各处各写一份，并已出现不一致。
+
+## 六组能力
+
+| 组 | 内容 | 位置 |
+| --- | --- | --- |
+| descriptor | 可执行名、主目录与环境变量、共享 / 隔离条目、安装与升级、供应商冲突变量、接口类型、ACP 命令 | `cc-cli-adapters/src/descriptor.rs` |
+| launch | 三种运行时共用的启动参数、会话 id 获取策略、信任目录 | `cc-cli-adapters/src/launch_args.rs` |
+| injection | MCP / Skills / 提示词注入 | 已有 `InjectionProfile`（docs/110） |
+| discovery | 读取用户已有的 Skills、MCP | `cc-cli-adapters/src/discovery.rs` |
+| events | hook 映射、hook 内容解析、终端状态、权限审批 | `cc-cli-adapters/src/hook_turn.rs` 等 |
+| sessions | 会话目录、列表、记录、用量、额度、登录状态 | `cc-panes-core/src/services/cli_sessions/` |
+
+`sessions` 与登录状态依赖账号、WSL 发现，实现放 core；其余放适配器 crate。
+适配器 crate 不得依赖 `cc-panes-core`。
+
+## 约定
+
+1. **每组一个模块**，`CliToolAdapter` 上每组只加少量方法，默认值一律保守（空 / 不支持）。
+   不把六组揉成一个大结构。
+2. **不支持要说出来**。运行时做不到的选项返回「已丢弃」清单并记日志，不许静默忽略；
+   不许用 `_ => {}` 吞掉未处理的 CLI。
+3. **不猜**。没核实过的字段名、包名、路径按「未知」返回，并在注释里写依据。
+4. **行为不变优先**。迁移 PR 只改结构；顺带修的 bug 单列在 PR 说明里并配测试。
+5. **各 CLI 的配置格式留在各自适配器里**，`CliTool` 枚举与穷举 match 的保护作用保留。
+
+### launch
+
+本机 `build_command` 把「传什么参数」和「在本机找到程序、写配置文件」混在一起，WSL 因此在
+`wsl_codex.rs` 重写了一遍参数，SSH 又有一张表。拆成：
+
+```rust
+/// 纯函数：不解析可执行文件、不读写文件、不含本机绝对路径，所有平台都能编译和测试。
+fn launch_args(&self, input: &LaunchArgsInput) -> Result<LaunchArgs>;
+
+pub enum LaunchRuntime { Local, Wsl, Ssh }
+pub struct LaunchArgs {
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub dropped: Vec<&'static str>, // 这个运行时做不到的选项
+}
+```
+
+- `input` 里的路径由调用方先换成**目标运行时**可见的形式；MCP 配置路径等也作为输入传进来。
+- 本机 `build_command` = `launch_args` + 写配置 + `resolve_launch`；WSL = `launch_args` + 登录 shell 前置脚本；
+  SSH = `launch_args` + 远端 `exec`。
+- SSH 表此前刻意不下沉，理由是怕把本机解析出的绝对路径带到远端。`launch_args` 不含解析结果，
+  可执行名取 descriptor 里的裸名，这个前提不再成立。
+
+### events
+
+由 `fix/notify-result-daemon` 起的 `hook_turn_info` 扩展而来：把一条 hook 内容解析为标准字段
+（prompt、回复、记录路径、工具名 / id / 摘要、错误类型），状态机不认识任何一家的字段名。
+
+## 防回退
+
+`scripts/check-cli-leaks.mjs` 在 CI 里逐文件比较 `scripts/cli-leaks-baseline.json`：增加即失败，减少放行。
+迁移完成后用 `--update` 收紧。`CliTool::None` / `ALL` 与测试代码不计入。
