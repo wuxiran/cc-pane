@@ -201,17 +201,7 @@ fn windows_user_profile_from_cmd() -> Option<String> {
 }
 
 fn windows_path_to_wsl_path(path: &str) -> Option<PathBuf> {
-    let normalized = path.trim().trim_matches('"').replace('\\', "/");
-    let bytes = normalized.as_bytes();
-    if bytes.len() < 2 || bytes[1] != b':' {
-        return None;
-    }
-    let drive = (bytes[0] as char).to_ascii_lowercase();
-    if !drive.is_ascii_alphabetic() {
-        return None;
-    }
-    let rest = normalized[2..].trim_start_matches('/');
-    Some(PathBuf::from(format!("/mnt/{drive}/{rest}")))
+    cc_panes_paths::drive_to_wsl_posix(path.trim().trim_matches('"')).map(PathBuf::from)
 }
 
 fn main() -> anyhow::Result<()> {

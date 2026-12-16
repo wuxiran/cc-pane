@@ -65,6 +65,15 @@
 
 服务端发布包用 `--no-default-features` 构建，不带 Secret Service，所以运行时不依赖 libdbus。只依赖 glibc ≥ 2.35 和 OpenSSL 3。
 
+### 访问设备（`cc-panes-core/src/services/device_client/`）
+
+终端、设备面板、远程审批、Bot 组网都经 `DeviceDirectory` 解析端点，共用一套令牌、超时与错误分类：
+
+- **直连设备**按地址候选择优（上次可用 → 手填 → 已确认的发现地址）。自动发现的地址必须先过令牌持有证明才会收到令牌。
+- **终端**的择优结果会缓存，连接出错时作废；发现地址每 30 秒重新验证。WebSocket 每次重连都重新解析地址，不复用带令牌的旧 URL。
+- **面板与审批**在存活探测失败时退回手填地址，由请求自己的超时判断是否离线。
+- 写入、创建会话、审批决定失败后都不自动重发。
+
 ### 远程会话
 
 对端 cc-panes-web 的会话 API 与 cc-panes-daemon 同构：
@@ -75,7 +84,7 @@
 所以远程会话直接复用 `DaemonTerminalBackend` 和桌面端的 `TerminalDaemonEventBridge`，只是地址换成设备地址、令牌换成设备令牌。
 
 - **`DeviceTerminalBackend`**：
-  - 每次调用解析设备端点。隧道重建（本地端口变化）或令牌更新后自动换用新的 client；
+  - 每次调用经 `DeviceDirectory` 解析设备端点。隧道重建（本地端口变化）或令牌更新后自动换用新的 client；
   - 遇到传输错误时，丢掉隧道重试一次；
   - 缓存最近一次拿到的会话状态。
 - **`RemoteSessionRouter`**：记录会话 id → 设备的映射，存到 `remote-sessions.json`，应用重启后已打开的远程标签仍能重连。

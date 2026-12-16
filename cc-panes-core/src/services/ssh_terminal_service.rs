@@ -1,6 +1,7 @@
 use crate::models::{PolicyOutcome, SessionResourcePolicy, SshConnectionInfo};
 use crate::pty::{PtyProcess, PtySpawnResult};
 use anyhow::{anyhow, Context, Result};
+use cc_panes_paths::posix_quote;
 use ssh2::{Channel, ErrorCode, ExtendedData, Session, Stream};
 use std::io::{self, Read, Write};
 use std::process::ExitStatus;
@@ -30,15 +31,11 @@ pub(super) struct SshTerminalConfig<'a> {
 /// 脚本里只能用双引号——外层用单引号包给 `sh -c`。
 const WRITE_ENV_FILE_SCRIPT: &str = "sh -c 'umask 077 && f=$(mktemp \"${TMPDIR:-/tmp}/.ccpanes-env.XXXXXX\") && cat > \"$f\" && printf %s \"$f\"'";
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 /// 环境文件内容：每行一条 `export K='v'`（POSIX 单引号转义）。
 pub(super) fn env_file_content(secret_env: &[(String, String)]) -> String {
     secret_env
         .iter()
-        .map(|(key, value)| format!("export {key}={}\n", shell_quote(value)))
+        .map(|(key, value)| format!("export {key}={}\n", posix_quote(value)))
         .collect()
 }
 
@@ -74,7 +71,7 @@ fn upload_secret_env(session: &Session, secret_env: &[(String, String)]) -> Resu
 /// 启动失败时尽力删掉还没被读走的环境文件。
 fn remove_remote_file(session: &Session, path: &str) {
     if let Ok(mut channel) = session.channel_session() {
-        let _ = channel.exec(&format!("rm -f {}", shell_quote(path)));
+        let _ = channel.exec(&format!("rm -f {}", posix_quote(path)));
         let _ = channel.wait_close();
     }
 }
@@ -91,7 +88,7 @@ pub(super) fn spawn_ssh_terminal(
     };
     let remote_command = match env_file.as_deref() {
         Some(path) => {
-            let quoted = shell_quote(path);
+            let quoted = posix_quote(path);
             format!(". {quoted} && rm -f {quoted} && {}", config.remote_command)
         }
         None => config.remote_command.to_string(),

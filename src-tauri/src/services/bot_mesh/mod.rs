@@ -3,10 +3,10 @@ pub mod discovery;
 pub mod routes;
 use crate::services::{AcpChatService, BotService, WebAccessLifecycle};
 use cc_panes_core::models::MeshAddressSource;
-use cc_panes_core::repository::MeshPeerRepository;
 pub use cc_panes_core::services::bot_mesh::*;
 use cc_panes_core::services::{
-    BotMeshService as Mesh, DeviceService, DeviceTokenService, SettingsService,
+    device_client::{address::health_ok, AttachOutcome},
+    BotMeshService as Mesh, DeviceDirectory, DeviceTokenService, SettingsService,
 };
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
@@ -35,8 +35,7 @@ impl BotMeshService {
         app: AppHandle,
         bots: Arc<BotService>,
         acp: Arc<AcpChatService>,
-        devices: Arc<DeviceService>,
-        repo: Arc<MeshPeerRepository>,
+        devices: Arc<DeviceDirectory>,
         tokens: Arc<DeviceTokenService>,
         settings: Arc<SettingsService>,
     ) -> Self {
@@ -53,7 +52,7 @@ impl BotMeshService {
                 crate::services::bot_service::runtime(&app),
                 bots,
                 acp,
-                peers::PeerDirectory::new(devices, repo),
+                devices,
                 tokens,
             )),
             settings,
@@ -100,7 +99,7 @@ impl BotMeshService {
     }
 
     /// 按需发现：mDNS 浏览 + Tailscale 节点探测；标出哪些地址已属于已配对对端、
-    /// 哪些只是实例 id 对上的候选（不自动并入，见 [`peers::PeerDirectory::attach_address`]）。
+    /// 哪些只是实例 id 对上的候选（不自动并入，见 [`DeviceDirectory::attach_address`]）。
     pub async fn discover(self: &Arc<Self>) -> discovery::DiscoveryReport {
         let this = self.clone();
         let own = self.instance_id();
@@ -138,13 +137,13 @@ impl BotMeshService {
                     .peers()
                     .attach_address(node.instance_id.as_deref(), url)
                 {
-                    peers::AttachOutcome::Known(device_id) => {
+                    AttachOutcome::Known(device_id) => {
                         node.paired_device_id = Some(device_id);
                     }
-                    peers::AttachOutcome::Candidate(device_id) => {
+                    AttachOutcome::Candidate(device_id) => {
                         node.candidate_device_id.get_or_insert(device_id);
                     }
-                    peers::AttachOutcome::None => {}
+                    AttachOutcome::None => {}
                 }
             }
             if node.paired_device_id.is_some() {
@@ -174,7 +173,7 @@ impl BotMeshService {
                     for ip in &peer.ips {
                         for port in &ports {
                             let url = format!("http://{ip}:{port}");
-                            if peers::health_ok(&url).await {
+                            if health_ok(&url).await {
                                 reachable.push(url);
                             }
                         }
