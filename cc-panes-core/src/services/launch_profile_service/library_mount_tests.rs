@@ -3,9 +3,12 @@
 //! 测量：`cargo test -p cc-panes-core --lib library_mount_prompt_bytes -- --nocapture`
 
 use super::*;
-use crate::models::launch_profile::{LaunchProfileDraft, LaunchProfileSkillPolicy};
+use crate::models::launch_profile::{
+    LaunchProfileDraft, LaunchProfileSkillMode, LaunchProfileSkillPolicy,
+};
 use crate::services::library_skill_sets::library_mount_dir;
-use crate::services::InstalledUserSkill;
+use crate::services::{InstalledUserSkill, UserSkillService};
+use std::collections::BTreeSet;
 
 fn service(tmp: &Path) -> LaunchProfileService {
     let registry = Arc::new(ExternalSkillRegistry::with_roots_for_test(
