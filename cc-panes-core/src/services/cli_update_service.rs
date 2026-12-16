@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use cc_cli_adapters::descriptor::InstallDescriptor;
 use serde::Serialize;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -50,70 +51,16 @@ pub struct CliUpdateInfo {
     pub update_command: Option<String>,
 }
 
-/// 已知 Agent：对应的 npm 包（原生安装的也拿它当「最新版本」的参照）与自带升级命令。
-/// 包名与首页 agentCatalog.ts 的安装命令保持一致。
-struct KnownAgent {
-    id: &'static str,
-    npm_package: Option<&'static str>,
-    /// Python 发行的 CLI（uv tool / pipx / pip 装的）：最新版本查 PyPI。
-    pypi_package: Option<&'static str>,
-    self_update: Option<&'static str>,
+/// 包名与自带升级命令由适配器声明（docs/124）。
+fn known(id: &str) -> Option<&'static InstallDescriptor> {
+    cc_cli_adapters::descriptor_for(id).map(|cli| &cli.install)
 }
 
-const KNOWN_AGENTS: &[KnownAgent] = &[
-    KnownAgent {
-        id: "claude",
-        npm_package: Some("@anthropic-ai/claude-code"),
-        pypi_package: None,
-        self_update: Some("claude update"),
-    },
-    KnownAgent {
-        id: "codex",
-        npm_package: Some("@openai/codex"),
-        pypi_package: None,
-        self_update: None,
-    },
-    KnownAgent {
-        id: "gemini",
-        npm_package: Some("@google/gemini-cli"),
-        pypi_package: None,
-        self_update: None,
-    },
-    KnownAgent {
-        id: "opencode",
-        npm_package: Some("opencode-ai"),
-        pypi_package: None,
-        self_update: Some("opencode upgrade"),
-    },
-    KnownAgent {
-        id: "grok",
-        npm_package: Some("@xai-official/grok"),
-        pypi_package: None,
-        self_update: None,
-    },
-    KnownAgent {
-        id: "pi",
-        npm_package: Some("@earendil-works/pi-coding-agent"),
-        pypi_package: None,
-        self_update: None,
-    },
-    KnownAgent {
-        id: "omp",
-        npm_package: Some("@oh-my-pi/pi-coding-agent"),
-        pypi_package: None,
-        self_update: None,
-    },
-    // `freehand update` 按安装它的工具（uv / pipx / pip）升级，装法不用我们判断。
-    KnownAgent {
-        id: "freehand",
-        npm_package: None,
-        pypi_package: Some("freehand-ai"),
-        self_update: Some("freehand update"),
-    },
-];
-
-fn known(id: &str) -> Option<&'static KnownAgent> {
-    KNOWN_AGENTS.iter().find(|agent| agent.id == id)
+#[cfg(test)]
+pub(crate) fn known_agent_for_tests(id: &str) -> [Option<&'static str>; 3] {
+    known(id).map_or([None; 3], |agent| {
+        [agent.npm_package, agent.pypi_package, agent.self_update]
+    })
 }
 
 fn segment_after<'a>(path: &'a str, marker: &str) -> Option<&'a str> {

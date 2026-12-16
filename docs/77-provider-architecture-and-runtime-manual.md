@@ -1224,10 +1224,7 @@ WSL 不是把 Windows 环境整包透传给 Linux。`wsl_codex.rs` 会：
 
 关键函数包括：
 
-- [`build_wsl_managed_adapter_plan`](../cc-panes-core/src/services/terminal_service/wsl_codex.rs#L722)
-- [`wsl_model_id`](../cc-panes-core/src/services/terminal_service/wsl_codex.rs#L767)
-- Claude effort 注入 [`wsl_codex.rs:1199`](../cc-panes-core/src/services/terminal_service/wsl_codex.rs#L1199)
-- Codex effort 注入 [`wsl_codex.rs:1609`](../cc-panes-core/src/services/terminal_service/wsl_codex.rs#L1609)
+- 启动参数 / 模型 / effort：各适配器的 `launch_args`（[`launch_args.rs`](../cc-cli-adapters/src/launch_args.rs)，本机 / WSL / SSH 共用，docs/124）
 
 ### 15.3 SSH
 
@@ -1409,7 +1406,7 @@ opencode + qwen3-coder          -> opencode/qwen3-coder
 custom/foo                      -> custom/foo（已有斜杠，不重复加前缀）
 ```
 
-Local 实现在 [`qualified_model_id`](../cc-cli-adapters/src/opencode.rs#L60)，WSL 镜像实现在 [`wsl_model_id`](../cc-panes-core/src/services/terminal_service/wsl_codex.rs#L767)。
+Local 实现在 [`qualified_model_id`](../cc-cli-adapters/src/opencode.rs#L60)，WSL 与本机共用（docs/124 launch 组）。
 
 ### 17.5 超时与降级
 

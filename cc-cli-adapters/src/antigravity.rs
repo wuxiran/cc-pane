@@ -60,6 +60,14 @@
 //! - ACP：agy 原生提供 `agy acp`，已在「对 agent 说」引擎表登记（src-tauri
 //!   acp_chat_commands.rs），与本适配器的终端启动面无关。
 
+use crate::descriptor::{
+    AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
+    InstallDescriptor, InstallMethod, ProviderEnvDescriptor, SCRIPT, UNIX, WINDOWS,
+};
+use crate::launch_args::{
+    build_launch_args, nonblank, push_flag, LaunchArgs, LaunchArgsInput, LaunchOption,
+    LaunchRuntime, SelectedModel,
+};
 use crate::{
     extra_args_from_options, CliAdapterContext, CliCommandResult, CliToolAdapter,
     CliToolCapabilities, CliToolInfo,
@@ -228,35 +236,38 @@ fn model_from_extra_args(args: &[String]) -> Option<String> {
     model.filter(|model| !model.trim().is_empty())
 }
 
-/// 本次启动要传的 `--effort` 档位（None = 不传，原因记日志）。
-fn effort_for_launch(ctx: &CliAdapterContext, extra_args: &[String]) -> Option<&'static str> {
-    let requested = crate::effort_from_options(&ctx.adapter_options)?;
-    // 请求档位无效时连设置文件都不读
-    effort_level_index(&requested)?;
-    let model = match model_from_extra_args(extra_args) {
-        Some(model) => Some(model),
-        None => match selected_model(ctx.provider.as_ref()) {
-            Ok(model) => model,
-            Err(error) => {
-                tracing::warn!(
-                    session_id = %ctx.session_id,
-                    %error,
-                    "antigravity: selected model unreadable, --effort skipped"
-                );
-                return None;
-            }
-        },
-    };
-    let level = antigravity_effort_for_model(&requested, model.as_deref());
-    if level.is_none() {
-        info!(
-            session_id = %ctx.session_id,
-            requested = %requested,
-            model = ?model,
-            "antigravity: model has no known effort levels, --effort skipped"
-        );
+/// 本机启动要按哪个模型收敛推理强度。没请求有效档位、或 extraArgs 已经给了模型时不读设置文件。
+fn selected_model_for_launch(ctx: &CliAdapterContext) -> SelectedModel {
+    let requested = crate::effort_from_options(&ctx.adapter_options);
+    if requested.as_deref().and_then(effort_level_index).is_none()
+        || model_from_extra_args(&extra_args_from_options(&ctx.adapter_options)).is_some()
+    {
+        return SelectedModel::Unknown;
     }
-    level
+    match selected_model(ctx.provider.as_ref()) {
+        Ok(Some(model)) => SelectedModel::Named(model),
+        Ok(None) => SelectedModel::CliDefault,
+        Err(error) => {
+            tracing::warn!(
+                session_id = %ctx.session_id,
+                %error,
+                "antigravity: selected model unreadable, --effort skipped"
+            );
+            SelectedModel::Unknown
+        }
+    }
+}
+
+/// 要传的 `--effort` 档位；None = 不传（没请求，或模型没有 / 认不出档位）。
+fn effort_for_launch(input: &LaunchArgsInput<'_>, extra_args: &[String]) -> Option<&'static str> {
+    let requested = crate::effort_from_options(input.adapter_options)?;
+    let from_args = model_from_extra_args(extra_args);
+    let model = match (&from_args, &input.selected_model) {
+        (Some(model), _) | (None, SelectedModel::Named(model)) => Some(model.as_str()),
+        (None, SelectedModel::CliDefault) => None,
+        (None, SelectedModel::Unknown) => return None,
+    };
+    antigravity_effort_for_model(&requested, model)
 }
 
 /// 详细输出：agy 的 `Verbosity` 设置（`low` / `medium` / `high`，默认 `medium`；`high` 显示每个
@@ -306,12 +317,9 @@ pub(crate) fn gemini_dir_override(provider: Option<&crate::CliProvider>) -> Opti
 }
 
 /// 工作空间启动时要 `--add-dir` 的项目目录：有工作空间路径、且项目路径不是启动目录本身。
-fn workspace_project_dir(ctx: &CliAdapterContext) -> Option<&str> {
-    ctx.workspace_path
-        .as_deref()
-        .filter(|workspace| !workspace.trim().is_empty())?;
-    let project = ctx.project_path.trim();
-    (!project.is_empty() && project != ctx.launch_dir()).then_some(project)
+fn workspace_project_dir<'a>(input: &LaunchArgsInput<'a>) -> Option<&'a str> {
+    input.workspace_path.and_then(nonblank)?;
+    nonblank(input.project_path).filter(|project| *project != input.launch_dir)
 }
 
 /// 把本次会话的 hooks 文档（项目 hooks + 系统提示词）写进 staging（没有技能 staging 时单独建一个），
@@ -372,6 +380,81 @@ fn stage_session_hooks(
     Some(dir)
 }
 
+/// 静态知识（docs/124 descriptor 组）。
+pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
+    id: "antigravity",
+    display_name: "Antigravity",
+    product_name: "Antigravity",
+    short_name: "Antigravity",
+    executable: ANTIGRAVITY_EXECUTABLE,
+    always_auto_approves: false,
+    // 账号目录替换 `~/.gemini`。agy 1.5.14 实测不读 `GEMINI_HOME`，真正生效的是启动 / 登录命令里的
+    // `--gemini_dir <账号目录>`（适配器与 core 的 `login_command` 加）；`GEMINI_HOME` 仍随环境带上，
+    // 只作标记与兼容。只链接 T3 Code 验证过的技能目录和规则文件。
+    home: Some(HomeDescriptor {
+        dir_env_var: "GEMINI_HOME",
+        default_rel_home: ".gemini",
+        data_subdir: None,
+        transcript_subdir: None,
+        shared: &[
+            "AGENTS.md",
+            "GEMINI.md",
+            "config/skills.json",
+            "config/skills",
+            "antigravity-cli/skills",
+        ],
+        isolated: &[
+            "oauth_creds.json",
+            "google_accounts.json",
+            "antigravity-acp",
+            "antigravity-cli/conversations",
+        ],
+        // agy 把所有登录放进同一个钥匙串条目、不分目录；只有当它认为自己在远程连接里才改用目录里的
+        // 文件存凭据（T3 Code 的做法；agy 1.5.14 日志实测："Using file-based token storage because
+        // SSH session detected"）。所以它的登录账号在登录和启动时都带这个变量，否则换了目录
+        // （`--gemini_dir`）也还是同一个号。
+        isolation_env: Some(("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0")),
+    }),
+    install: InstallDescriptor {
+        // Google 的终端 agent，二进制名 agy（2026-06 起取代个人版 Gemini CLI）。
+        homepage: Some("https://github.com/google-antigravity/antigravity-cli"),
+        methods: &[
+            InstallMethod::new(SCRIPT, "curl -fsSL https://antigravity.google/cli/install.sh | bash", UNIX, Some("curl")),
+            InstallMethod::new(SCRIPT, "irm https://antigravity.google/cli/install.ps1 | iex", WINDOWS, None),
+        ],
+        npm_package: None,
+        pypi_package: None,
+        self_update: None,
+        wsl: None,
+        missing_hint: Some("Install Antigravity CLI with: curl -fsSL https://antigravity.google/cli/install.sh | bash (macOS/Linux) or irm https://antigravity.google/cli/install.ps1 | iex (Windows)"),
+    },
+    provider_env: ProviderEnvDescriptor {
+        // 只接 Gemini 类型：密钥账号用 `GEMINI_API_KEY`。两个都设时 agy 用 `GOOGLE_API_KEY`
+        // （1.5.14 二进制里的提示："Both GOOGLE_API_KEY and GEMINI_API_KEY are set. Using
+        // GOOGLE_API_KEY."），继承下来会盖掉托管密钥，所以清掉。
+        conflict_vars: &[
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GEMINI_API_BASE",
+            "GOOGLE_GEMINI_BASE_URL",
+        ],
+        telemetry_opt_out: &[],
+        endpoint: EndpointPreference::Gemini,
+        // agy CHANGELOG：Gemini API 直连时 "point `GOOGLE_GEMINI_BASE_URL` at a custom endpoint"。
+        gemini_base_url_var: "GOOGLE_GEMINI_BASE_URL",
+    },
+    // `agy acp`：官方文档 antigravity.google/docs/cli/acp 的原生 ACP 服务端
+    // （stdin/stdout JSON-RPC，复用交互 agy 的登录态，未登录时 `agy acp --login`）。
+    acp: Some(AcpDescriptor {
+        label: "Antigravity",
+        program: AcpProgram::Native,
+        args: &["acp"],
+        requirement: "Antigravity CLI (native ACP, signed in)",
+        env: &[],
+        registry_id: Some("antigravity-acp"),
+    }),
+};
+
 pub struct AntigravityAdapter {
     info: CliToolInfo,
     caps: CliToolCapabilities,
@@ -380,16 +463,7 @@ pub struct AntigravityAdapter {
 impl AntigravityAdapter {
     pub fn new() -> Self {
         Self {
-            info: CliToolInfo {
-                id: "antigravity".into(),
-                display_name: "Antigravity".into(),
-                executable: ANTIGRAVITY_EXECUTABLE.into(),
-                version_args: vec!["--version".into()],
-                installed: false,
-                version: None,
-                path: None,
-                capabilities: None,
-            },
+            info: DESCRIPTOR.tool_info(),
             caps: CliToolCapabilities {
                 // 只接 Gemini 类型供应商（见模块头）：登录账号 `--gemini_dir`，
                 // 密钥账号 `GEMINI_API_KEY` + `--settings {"modelProvider":"gemini"}`。
@@ -432,6 +506,10 @@ impl Default for AntigravityAdapter {
 }
 
 impl CliToolAdapter for AntigravityAdapter {
+    fn descriptor(&self) -> &'static CliDescriptor {
+        &DESCRIPTOR
+    }
+
     fn info(&self) -> &CliToolInfo {
         &self.info
     }
@@ -505,42 +583,67 @@ impl CliToolAdapter for AntigravityAdapter {
         Some(crate::antigravity_hooks::render_tool_matcher(matcher))
     }
 
-    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
-        let mut args = Vec::new();
+    /// 系统提示词（本机经 staging hook 送达）、推理强度、多目录、详细输出只在本机生效：
+    /// staging 与设置读取都在宿主侧（docs/122「运行时」），WSL / SSH 上报为已丢弃。
+    fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
+        let local = input.runtime == LaunchRuntime::Local;
+        // model 有意不消费：透传不受支持的值可能让启动直接失败（见模块头）
+        let mut unsupported = vec![LaunchOption::Model, LaunchOption::MaxTurns];
+        if !local {
+            unsupported.extend([
+                LaunchOption::SystemPrompt,
+                LaunchOption::Verbose,
+                LaunchOption::ProjectDir,
+            ]);
+        }
 
         // 供应商账号：登录账号换 `~/.gemini`，密钥账号打开 Gemini API 直连（见上）。
         // `--settings` 只能给一次：详细输出的 `verbosity` 与密钥账号的 `modelProvider` 合进同一份。
-        args.extend(merge_session_settings(
-            antigravity_provider_args(ctx.provider.as_ref()),
-            crate::verbose_from_options(&ctx.adapter_options),
-        ));
-
-        if let Some(resume_id) = ctx
-            .resume_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            args.push(ANTIGRAVITY_RESUME_FLAG.to_string());
-            args.push(resume_id.to_string());
+        let mut provider_args = antigravity_provider_args(input.provider);
+        if input.runtime == LaunchRuntime::Ssh && !provider_args.is_empty() {
+            // SSH 启动链只下发供应商环境变量，账号参数一直没有带过去
+            provider_args.clear();
+            unsupported.push(LaunchOption::ProviderSelection);
         }
+        let mut args = merge_session_settings(
+            provider_args,
+            local && crate::verbose_from_options(input.adapter_options),
+        );
 
-        if ctx.yolo_mode {
+        if let Some(resume_id) = input.resume_id.and_then(nonblank) {
+            push_flag(&mut args, ANTIGRAVITY_RESUME_FLAG, resume_id);
+        }
+        if input.yolo_mode {
             args.push(ANTIGRAVITY_YOLO_FLAG.to_string());
         }
-
-        let extra_args = extra_args_from_options(&ctx.adapter_options);
-        if let Some(level) = effort_for_launch(ctx, &extra_args) {
-            args.push(ANTIGRAVITY_EFFORT_FLAG.to_string());
-            args.push(level.to_string());
+        let extra_args = extra_args_from_options(input.adapter_options);
+        match effort_for_launch(input, &extra_args).filter(|_| local) {
+            Some(level) => push_flag(&mut args, ANTIGRAVITY_EFFORT_FLAG, level),
+            None => unsupported.push(LaunchOption::Effort),
         }
-
         // 多目录：工作空间启动时 cwd 是工作空间根，项目路径加进工作区（同 Claude）。
-        if let Some(project_dir) = workspace_project_dir(ctx) {
-            args.push("--add-dir".to_string());
-            args.push(project_dir.to_string());
+        if let Some(project_dir) = workspace_project_dir(input).filter(|_| local) {
+            push_flag(&mut args, "--add-dir", project_dir);
         }
+        for staging in &input.skill_mounts {
+            push_flag(&mut args, "--add-dir", staging);
+        }
+        args.extend(extra_args);
+        // 初始 prompt 必须走 --prompt-interactive：位置参数语义未文档化，而 -p 跑完即退
+        if let Some(prompt) = input
+            .initial_prompt
+            .filter(|value| !value.trim().is_empty())
+        {
+            push_flag(&mut args, ANTIGRAVITY_INITIAL_PROMPT_FLAG, prompt);
+        }
+        Ok(LaunchArgs {
+            args,
+            env: Default::default(),
+            dropped: input.dropped(&unsupported),
+        })
+    }
 
+    fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         // 技能挂载（docs/110 批 1）：`--add-dir` 把目录加进工作区（antigravity.google/docs/cli/
         // reference），agy 读每个工作区根下的 `.agents/skills/<name>/`（docs/skills），故 staging
         // 里摆一份 `.agents/skills`。
@@ -556,24 +659,13 @@ impl CliToolAdapter for AntigravityAdapter {
         );
         // 生命周期 hooks：同一个 staging 根的 `.agents/hooks.json`（见 antigravity_hooks）。
         let staging = stage_session_hooks(ctx, staging);
-        if let Some(staging) = staging {
-            args.push("--add-dir".to_string());
-            args.push(staging.to_string_lossy().into_owned());
-        }
-
-        args.extend(extra_args);
-
-        if let Some(prompt) = ctx
-            .initial_prompt
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            args.push(ANTIGRAVITY_INITIAL_PROMPT_FLAG.to_string());
-            args.push(prompt.to_string());
-        }
-
-        // model 有意不消费（见模块头），
-        // 静默忽略好过拼出 agy 不认的参数导致启动即崩。
+        let mut input = LaunchArgsInput::local(ctx);
+        input.skill_mounts = staging
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect();
+        input.selected_model = selected_model_for_launch(ctx);
+        let args = build_launch_args(self, &ctx.session_id, &input)?.args;
 
         // MCP：agy 只读全局 `<gemini 目录>/config/mcp_config.json`（见模块头与 antigravity_mcp）。
         let mcp = crate::antigravity_mcp::sync_for_launch(ctx);

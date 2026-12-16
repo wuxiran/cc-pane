@@ -1,0 +1,563 @@
+{
+  "antigravity": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "gemini"
+    ],
+    "executable": "agy",
+    "install": {
+      "homepage": "https://github.com/google-antigravity/antigravity-cli",
+      "methods": [
+        {
+          "command": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "irm https://antigravity.google/cli/install.ps1 | iex",
+          "label": "script",
+          "platforms": [
+            "windows"
+          ]
+        }
+      ],
+      "missingHint": "Install Antigravity CLI with: curl -fsSL https://antigravity.google/cli/install.sh | bash (macOS/Linux) or irm https://antigravity.google/cli/install.ps1 | iex (Windows)"
+    },
+    "loginDirEnvVar": "GEMINI_HOME",
+    "productName": "Antigravity",
+    "shortName": "Antigravity"
+  },
+  "claude": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "anthropic",
+      "bedrock",
+      "vertex",
+      "proxy",
+      "config_profile"
+    ],
+    "executable": "claude",
+    "install": {
+      "homepage": "https://code.claude.com/docs/en/setup",
+      "methods": [
+        {
+          "command": "curl -fsSL https://claude.ai/install.sh | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "irm https://claude.ai/install.ps1 | iex",
+          "label": "script",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "command": "brew install --cask claude-code",
+          "label": "Homebrew",
+          "platforms": [
+            "mac"
+          ],
+          "requires": "brew"
+        },
+        {
+          "command": "npm install -g @anthropic-ai/claude-code",
+          "label": "npm",
+          "platforms": [
+            "mac",
+            "linux",
+            "windows"
+          ],
+          "requires": "npm"
+        }
+      ],
+      "missingHint": null
+    },
+    "loginDirEnvVar": "CLAUDE_CONFIG_DIR",
+    "productName": "Claude Code",
+    "shortName": "Claude"
+  },
+  "codex": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "open_ai"
+    ],
+    "executable": "codex",
+    "install": {
+      "homepage": "https://github.com/openai/codex",
+      "methods": [
+        {
+          "command": "npm install -g @openai/codex",
+          "label": "npm",
+          "platforms": [
+            "mac",
+            "linux",
+            "windows"
+          ],
+          "requires": "npm"
+        },
+        {
+          "command": "brew install --cask codex",
+          "label": "Homebrew",
+          "platforms": [
+            "mac"
+          ],
+          "requires": "brew"
+        }
+      ],
+      "missingHint": null
+    },
+    "loginDirEnvVar": "CODEX_HOME",
+    "productName": "Codex",
+    "shortName": "Codex"
+  },
+  "cursor": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "cursor"
+    ],
+    "executable": "cursor-agent",
+    "install": {
+      "homepage": "https://cursor.com/cli",
+      "methods": [
+        {
+          "command": "curl https://cursor.com/install -fsS | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "irm 'https://cursor.com/install?win32=true' | iex",
+          "label": "script",
+          "platforms": [
+            "windows"
+          ]
+        }
+      ],
+      "missingHint": null
+    },
+    "loginDirEnvVar": null,
+    "productName": "Cursor Agent",
+    "shortName": "Cursor"
+  },
+  "freehand": {
+    "alwaysAutoApproves": true,
+    "compatibleProviderTypes": [
+      "anthropic",
+      "proxy",
+      "open_ai"
+    ],
+    "executable": "freehand",
+    "install": {
+      "homepage": "https://github.com/microsoft/FreeHand",
+      "methods": [
+        {
+          "command": "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "uv tool install freehand-ai",
+          "label": "uv",
+          "platforms": [
+            "mac",
+            "linux"
+          ]
+        },
+        {
+          "command": "pip install freehand-ai",
+          "label": "pip",
+          "platforms": [
+            "mac",
+            "linux"
+          ]
+        },
+        {
+          "command": "wsl -e sh -c \"curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh\"",
+          "label": "WSL2",
+          "platforms": [
+            "windows"
+          ]
+        }
+      ],
+      "missingHint": "Install Freehand with: uv tool install freehand-ai (or pip install freehand-ai, or curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh); macOS/Linux, Windows via WSL2 only. Then run: freehand login"
+    },
+    "loginDirEnvVar": null,
+    "productName": "Freehand",
+    "shortName": "Freehand"
+  },
+  "fx": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [],
+    "executable": "fx",
+    "install": {
+      "homepage": null,
+      "methods": [
+        {
+          "command": "curl -fsSL https://fx.sh/setup.sh | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        }
+      ],
+      "missingHint": "Install fx with: curl -fsSL https://fx.sh/setup.sh | bash (or Homebrew: fx-agent), then run: fx login"
+    },
+    "loginDirEnvVar": null,
+    "productName": "fx",
+    "shortName": "fx"
+  },
+  "gemini": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "gemini"
+    ],
+    "executable": "gemini",
+    "install": {
+      "homepage": "https://github.com/google-gemini/gemini-cli",
+      "methods": [
+        {
+          "command": "brew install gemini-cli",
+          "label": "Homebrew",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "brew"
+        },
+        {
+          "command": "npm install -g @google/gemini-cli",
+          "label": "npm",
+          "platforms": [
+            "mac",
+            "linux",
+            "windows"
+          ],
+          "requires": "npm"
+        }
+      ],
+      "missingHint": null
+    },
+    "loginDirEnvVar": "GEMINI_CLI_HOME",
+    "productName": "Gemini CLI",
+    "shortName": "Gemini"
+  },
+  "grok": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "grok"
+    ],
+    "executable": "grok",
+    "install": {
+      "homepage": "https://docs.x.ai/build/overview",
+      "methods": [
+        {
+          "command": "curl -fsSL https://x.ai/cli/install.sh | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "irm https://x.ai/cli/install.ps1 | iex",
+          "label": "script",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "command": "npm install -g @xai-official/grok",
+          "label": "npm",
+          "platforms": [
+            "mac",
+            "linux",
+            "windows"
+          ],
+          "requires": "npm"
+        }
+      ],
+      "missingHint": null
+    },
+    "loginDirEnvVar": "GROK_HOME",
+    "productName": "Grok",
+    "shortName": "Grok"
+  },
+  "jcode": {
+    "alwaysAutoApproves": true,
+    "compatibleProviderTypes": [
+      "anthropic",
+      "proxy"
+    ],
+    "executable": "jcode",
+    "install": {
+      "homepage": "https://jcode.sh",
+      "methods": [
+        {
+          "command": "curl -fsSL https://jcode.sh/install | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "irm https://jcode.sh/install.ps1 | iex",
+          "label": "script",
+          "platforms": [
+            "windows"
+          ]
+        }
+      ],
+      "missingHint": "Install Jcode with: curl -fsSL https://jcode.sh/install | bash (macOS/Linux) or irm https://jcode.sh/install.ps1 | iex (Windows)"
+    },
+    "loginDirEnvVar": null,
+    "productName": "JCode",
+    "shortName": "Jcode"
+  },
+  "kimi": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "kimi"
+    ],
+    "executable": "kimi",
+    "install": {
+      "homepage": "https://github.com/MoonshotAI/kimi-code",
+      "methods": [
+        {
+          "command": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+          "label": "script",
+          "platforms": [
+            "windows"
+          ]
+        }
+      ],
+      "missingHint": null
+    },
+    "loginDirEnvVar": null,
+    "productName": "Kimi Code",
+    "shortName": "Kimi"
+  },
+  "kiro": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [],
+    "executable": "kiro-cli",
+    "install": {
+      "homepage": null,
+      "methods": [
+        {
+          "command": "curl -fsSL https://cli.kiro.dev/install | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        }
+      ],
+      "missingHint": "Install Kiro CLI with: curl -fsSL https://cli.kiro.dev/install | bash, then run: kiro-cli login"
+    },
+    "loginDirEnvVar": null,
+    "productName": "Kiro CLI",
+    "shortName": "Kiro"
+  },
+  "muse": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [],
+    "executable": "muse",
+    "install": {
+      "homepage": null,
+      "methods": [
+        {
+          "command": "curl -fsSL https://dev.meta.ai/install.sh | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "irm https://dev.meta.ai/install.ps1 | iex",
+          "label": "script",
+          "platforms": [
+            "windows"
+          ]
+        }
+      ],
+      "missingHint": "Install Muse Code with: curl -fsSL https://dev.meta.ai/install.sh | bash (macOS/Linux) or irm https://dev.meta.ai/install.ps1 | iex (Windows), then run: muse login"
+    },
+    "loginDirEnvVar": null,
+    "productName": "Muse Code",
+    "shortName": "Muse Code"
+  },
+  "omp": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "anthropic",
+      "bedrock",
+      "vertex",
+      "open_ai",
+      "gemini",
+      "grok"
+    ],
+    "executable": "omp",
+    "install": {
+      "homepage": "https://omp.sh/docs/quickstart",
+      "methods": [
+        {
+          "command": "curl -fsSL https://omp.sh/install | sh",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "irm https://omp.sh/install.ps1 | iex",
+          "label": "script",
+          "platforms": [
+            "windows"
+          ]
+        },
+        {
+          "command": "brew install can1357/tap/omp",
+          "label": "Homebrew",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "brew"
+        },
+        {
+          "command": "bun install -g @oh-my-pi/pi-coding-agent",
+          "label": "Bun",
+          "platforms": [
+            "mac",
+            "linux",
+            "windows"
+          ],
+          "requires": "bun"
+        }
+      ],
+      "missingHint": "Install Oh My Pi with: irm https://omp.sh/install.ps1 | iex (Bun >= 1.3.14 required)"
+    },
+    "loginDirEnvVar": null,
+    "productName": "Oh My Pi",
+    "shortName": "Oh My Pi"
+  },
+  "opencode": {
+    "alwaysAutoApproves": false,
+    "compatibleProviderTypes": [
+      "open_ai",
+      "opencode",
+      "anthropic"
+    ],
+    "executable": "opencode",
+    "install": {
+      "homepage": "https://opencode.ai/docs/",
+      "methods": [
+        {
+          "command": "curl -fsSL https://opencode.ai/install | bash",
+          "label": "script",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "curl"
+        },
+        {
+          "command": "brew install anomalyco/tap/opencode",
+          "label": "Homebrew",
+          "platforms": [
+            "mac",
+            "linux"
+          ],
+          "requires": "brew"
+        },
+        {
+          "command": "scoop install opencode",
+          "label": "Scoop",
+          "platforms": [
+            "windows"
+          ],
+          "requires": "scoop"
+        },
+        {
+          "command": "npm install -g opencode-ai",
+          "label": "npm",
+          "platforms": [
+            "mac",
+            "linux",
+            "windows"
+          ],
+          "requires": "npm"
+        }
+      ],
+      "missingHint": "Install OpenCode with: npm install -g opencode-ai --registry=https://registry.npmjs.org"
+    },
+    "loginDirEnvVar": null,
+    "productName": "OpenCode",
+    "shortName": "OpenCode"
+  },
+  "pi": {
+    "alwaysAutoApproves": true,
+    "compatibleProviderTypes": [
+      "anthropic",
+      "bedrock",
+      "vertex",
+      "open_ai",
+      "gemini",
+      "grok"
+    ],
+    "executable": "pi",
+    "install": {
+      "homepage": "https://www.npmjs.com/package/@earendil-works/pi-coding-agent",
+      "methods": [
+        {
+          "command": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+          "label": "npm",
+          "platforms": [
+            "mac",
+            "linux",
+            "windows"
+          ],
+          "requires": "npm"
+        }
+      ],
+      "missingHint": "Install Pi with: npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
+    },
+    "loginDirEnvVar": null,
+    "productName": "Pi",
+    "shortName": "Pi"
+  }
+}
