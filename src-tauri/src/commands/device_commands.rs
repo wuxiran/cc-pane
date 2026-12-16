@@ -190,16 +190,6 @@ impl DeviceSnapshot {
     }
 }
 
-/// 端点解析失败归到哪一类。直连设备只有「本地配置 / 令牌读得出来、但没有地址能连」
-/// 才算 unreachable；读配置或 keyring 失败是本机的问题。
-fn resolve_error_kind(is_ssh: bool, local_lookup_ok: bool) -> &'static str {
-    match (is_ssh, local_lookup_ok) {
-        (true, _) => "ssh",
-        (false, true) => "unreachable",
-        (false, false) => "error",
-    }
-}
-
 fn http_error(error: DeviceHttpError) -> (&'static str, String) {
     match error {
         DeviceHttpError::Unauthorized => (
@@ -211,26 +201,22 @@ fn http_error(error: DeviceHttpError) -> (&'static str, String) {
     }
 }
 
-/// 解析端点；失败时给出快照用的 `(errorKind, message)`。
+/// 解析端点；失败时给出快照用的 `(errorKind, message)`。直连设备连不上不在这里报：
+/// 会退回手填地址，由随后的请求给出 `unreachable`。
 async fn resolve_endpoint(
     directory: &Arc<DeviceDirectory>,
     id: &str,
 ) -> Result<DeviceEndpoint, (&'static str, String)> {
-    let error = match directory.endpoint(id).await {
-        Ok(endpoint) => return Ok(endpoint),
-        Err(error) => error,
-    };
-    let devices = directory.devices().clone();
-    let is_ssh = devices
-        .get(id)
-        .is_some_and(|device| matches!(device.connection, DeviceConnection::Ssh { .. }));
-    // 直连设备的 `endpoint` 只读本地配置和令牌，不连网。
-    let device_id = id.to_string();
-    let local_lookup_ok = !is_ssh && blocking(move || devices.endpoint(&device_id)).await.is_ok();
-    Err((
-        resolve_error_kind(is_ssh, local_lookup_ok),
-        error.to_string(),
-    ))
+    directory.endpoint_or_manual(id).await.map_err(|error| {
+        let is_ssh = directory
+            .devices()
+            .get(id)
+            .is_some_and(|device| matches!(device.connection, DeviceConnection::Ssh { .. }));
+        (
+            if is_ssh { "ssh" } else { "error" },
+            error.message().to_string(),
+        )
+    })
 }
 
 async fn device_info(
@@ -705,9 +691,14 @@ pub async fn device_pair(
     service: State<'_, Arc<DeviceService>>,
 ) -> AppResult<DeviceSummary> {
     let base_url = base_url.trim().trim_end_matches('/').to_string();
-    let response = http::shared_client()
-        .post(format!("{base_url}/api/device/pair"))
+    // 首次连接可能很慢（例如 Tailscale 冷启动）：只受总超时约束，不用共享客户端的 3 秒连接超时。
+    let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(PAIR_TIMEOUT)
+        .build()
+        .map_err(|error| AppError::from(error.to_string()))?;
+    let response = client
+        .post(format!("{base_url}/api/device/pair"))
         .json(&serde_json::json!({ "code": code.trim(), "name": local_hostname() }))
         .send()
         .await
@@ -763,13 +754,6 @@ pub async fn device_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resolve_failures_keep_the_panel_error_kinds() {
-        assert_eq!(resolve_error_kind(true, false), "ssh");
-        assert_eq!(resolve_error_kind(false, true), "unreachable");
-        assert_eq!(resolve_error_kind(false, false), "error");
-    }
 
     #[test]
     fn http_failures_keep_the_panel_error_kinds() {

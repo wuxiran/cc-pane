@@ -96,7 +96,10 @@ async fn send<T: DeserializeOwned>(
     id: String,
     decision: Option<&Decision>,
 ) -> AppResult<T> {
-    let endpoint = directory.endpoint(&id).await.map_err(|_| unavailable())?;
+    let endpoint = directory
+        .endpoint_or_manual(&id)
+        .await
+        .map_err(|_| unavailable())?;
     let response = request(&endpoint, decision)?
         .send()
         .await

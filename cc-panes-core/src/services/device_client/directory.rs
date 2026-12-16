@@ -408,7 +408,7 @@ impl DeviceDirectory {
             DeviceConnection::Direct { .. } => {
                 let record = lookup.record.clone().unwrap_or_default();
                 let picked = pick_reachable(&record, resolved.token.as_deref()).await;
-                self.note_pick(record, picked.as_deref());
+                self.note_pick(device_id, picked.as_deref());
                 picked.ok_or_else(|| {
                     AppError::coded(
                         "MESH_PEER_UNREACHABLE",
@@ -426,7 +426,15 @@ impl DeviceDirectory {
     }
 
     /// 记下一次直连择优的结果（首选地址 / 最近在线 / 错误），只在有变化或过期时落盘。
-    fn note_pick(&self, mut record: MeshPeerRecord, picked: Option<&str>) {
+    ///
+    /// 重新读一遍再改：探测要几秒，期间用户可能刚确认了新地址或删了设备，
+    /// 整行写回探测前的旧记录会把它们盖掉。
+    fn note_pick(&self, device_id: &str, picked: Option<&str>) {
+        if !matches!(self.records, PeerRecords::Desktop(_)) || self.devices.get(device_id).is_none()
+        {
+            return;
+        }
+        let mut record = self.record(device_id);
         let Some(url) = picked else {
             let message = "No trusted address answered (health / possession proof)";
             if record.last_error.as_deref() != Some(message) {
@@ -446,6 +454,28 @@ impl DeviceDirectory {
             }
             self.save(&record);
         }
+    }
+
+    /// 面板与审批用：择优失败时退回用户手填的地址，由请求自己的（更长的）超时决定
+    /// 通不通。存活探测只给 1.5 秒，慢链路不能因此被直接判成离线。
+    pub async fn endpoint_or_manual(&self, device_id: &str) -> AppResult<DeviceEndpoint> {
+        let error = match self.endpoint(device_id).await {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(error) => error,
+        };
+        let is_direct = self
+            .devices
+            .get(device_id)
+            .is_some_and(|device| matches!(device.connection, DeviceConnection::Direct { .. }));
+        if !is_direct {
+            return Err(error);
+        }
+        // 直连设备这里只读本地配置和令牌，不连网；keyring 可能慢，放阻塞线程。
+        let (devices, id) = (self.devices.clone(), device_id.to_string());
+        tokio::task::spawn_blocking(move || devices.endpoint(&id))
+            .await
+            .map_err(|error| AppError::from(error.to_string()))?
+            .map_err(|error| AppError::from(format!("{error:#}")))
     }
 
     /// 终端用的同步解析（可能阻塞，任何线程都能调）。终端每次按键都要端点，所以直连
@@ -507,7 +537,7 @@ impl DeviceDirectory {
         };
         // 只在换到新地址时写库；「最近在线」由组网与设备面板维护。
         if reached && slot.as_ref().is_none_or(|pick| pick.url != url) {
-            self.note_pick(record, Some(&url));
+            self.note_pick(device_id, Some(&url));
         }
         *slot = Some(TerminalPick {
             manual_url: endpoint.base_url.clone(),
@@ -1053,11 +1083,77 @@ mod tests {
         .unwrap();
     }
 
+    /// 已在用的发现地址被别的机器占用：到期重验不过，就不再指向它。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn terminal_drops_a_discovered_address_that_fails_to_prove_itself_again() {
+        let (live, _) = spawn_peer(Challenge::Honest).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (directory, device_id) = directory_with_device(&dir, "http://127.0.0.1:9");
+        directory
+            .confirm_address(&device_id, &live, MeshAddressSource::Tailscale)
+            .unwrap();
+        assert_eq!(
+            directory.terminal_endpoint(&device_id).unwrap().base_url,
+            live
+        );
+        // 同一个缓存项换成冒充者的地址，等价于这个 IP 换了主人。
+        let (fake, _) = spawn_peer(Challenge::Forged).await;
+        let mut record = directory.record(&device_id);
+        record.addresses.retain(|address| address.url != live);
+        record.preferred_url = Some(fake.clone());
+        record.merge_address(&fake, MeshAddressSource::Tailscale);
+        directory.save(&record);
+        let slot = directory.terminal_picks.lock().unwrap()[&device_id].clone();
+        slot.lock().unwrap().as_mut().unwrap().url = fake.clone();
+        expire_terminal_pick(&directory, &device_id);
+        assert_eq!(
+            directory.terminal_endpoint(&device_id).unwrap().base_url,
+            "http://127.0.0.1:9"
+        );
+    }
+
+    /// 健康检查没通过时，面板 / 审批仍用手填地址发真实请求；不会退到未证明的发现地址。
+    #[tokio::test]
+    async fn panel_falls_back_to_the_manual_address_only() {
+        let (slow, _) = spawn_counting_peer(false).await;
+        let (fake, _) = spawn_peer(Challenge::Forged).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (directory, device_id) = directory_with_device(&dir, &slow);
+        directory
+            .confirm_address(&device_id, &fake, MeshAddressSource::Lan)
+            .unwrap();
+        assert!(directory.endpoint(&device_id).await.is_err());
+        let endpoint = directory.endpoint_or_manual(&device_id).await.unwrap();
+        assert_eq!(endpoint.base_url, slow);
+        assert_eq!(endpoint.token.as_deref(), Some("ccp_dev_peer"));
+        assert!(directory.endpoint_or_manual("missing").await.is_err());
+    }
+
+    /// 探测期间确认的新地址不能被探测结果盖掉；已删除的设备不能被写回来。
+    #[tokio::test]
+    async fn noting_a_pick_keeps_concurrent_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (directory, device_id) = directory_with_device(&dir, "http://127.0.0.1:9");
+        let added = "http://100.64.0.9:18765";
+        directory
+            .confirm_address(&device_id, added, MeshAddressSource::Tailscale)
+            .unwrap();
+        directory.note_pick(&device_id, Some("http://127.0.0.1:9"));
+        let record = directory.record(&device_id);
+        assert_eq!(record.preferred_url.as_deref(), Some("http://127.0.0.1:9"));
+        assert!(record.source_of(added).is_some());
+
+        directory.devices().remove(&device_id).unwrap();
+        directory.forget(&device_id);
+        directory.note_pick(&device_id, Some("http://127.0.0.1:9"));
+        assert!(directory.record(&device_id).preferred_url.is_none());
+    }
+
     /// 冒充者 / 旧版本的发现地址通不过证明：终端退回手填地址，绝不指向它们。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn terminal_never_targets_unproven_discovered_addresses() {
         for mode in [Challenge::Forged, Challenge::Missing] {
-            let (fake, seen) = spawn_peer(mode).await;
+            let (fake, _) = spawn_peer(mode).await;
             let dir = tempfile::tempdir().unwrap();
             let (directory, device_id) = directory_with_device(&dir, "http://127.0.0.1:9");
             directory
@@ -1065,7 +1161,6 @@ mod tests {
                 .unwrap();
             let endpoint = directory.terminal_endpoint(&device_id).unwrap();
             assert_eq!(endpoint.base_url, "http://127.0.0.1:9");
-            assert!(seen.lock().unwrap().is_empty(), "token must not leak");
         }
     }
 

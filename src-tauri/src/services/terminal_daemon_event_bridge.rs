@@ -176,6 +176,24 @@ enum DaemonStreamMessage {
     Unknown,
 }
 
+/// 每次连接都重新取地址，绝不复用上次的 URL：它带着设备令牌，而远程设备的地址会变
+/// （换网络、SSH 转发重建），旧 IP 也可能已被别的机器占用。解析可能阻塞，放阻塞线程。
+async fn connect_stream(
+    backend: Arc<dyn TerminalBackend>,
+    session_id: String,
+) -> anyhow::Result<DaemonWebSocket> {
+    connect_resolved(move || backend.event_stream_url(&session_id)).await
+}
+
+async fn connect_resolved(
+    resolve: impl FnOnce() -> Option<String> + Send + 'static,
+) -> anyhow::Result<DaemonWebSocket> {
+    let url = tokio::task::spawn_blocking(resolve)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("terminal event stream address is unavailable"))?;
+    Ok(connect_async(&url).await?.0)
+}
+
 impl TerminalDaemonEventBridge {
     pub fn new(
         app_handle: tauri::AppHandle,
@@ -297,12 +315,10 @@ impl TerminalDaemonEventBridge {
     async fn initial_websocket(
         &self,
         session_id: &str,
-        backend: &dyn TerminalBackend,
+        backend: Arc<dyn TerminalBackend>,
     ) -> Option<DaemonWebSocket> {
-        let url = backend.event_stream_url(session_id)?;
         let result = connect_with_retry(self.retry_policy, self.telemetry.clone(), || {
-            let url = url.clone();
-            async move { Ok(connect_async(&url).await?.0) }
+            connect_stream(backend.clone(), session_id.to_string())
         })
         .await;
         match result {
@@ -315,7 +331,7 @@ impl TerminalDaemonEventBridge {
     }
 
     async fn run_session(&self, session_id: String, backend: Arc<dyn TerminalBackend>) {
-        let mut websocket = self.initial_websocket(&session_id, backend.as_ref()).await;
+        let mut websocket = self.initial_websocket(&session_id, backend.clone()).await;
         loop {
             if let Some(stream) = websocket.take() {
                 self.set_session_mode(&session_id, BridgeMode::Websocket);
@@ -489,12 +505,8 @@ impl TerminalDaemonEventBridge {
         let mut interval = skip_missed_interval(POLL_INTERVAL);
         let mut schedule = PollingSchedule::default();
         let reconnect = async {
-            let Some(url) = backend.event_stream_url(session_id) else {
-                return std::future::pending::<DaemonWebSocket>().await;
-            };
             reconnect_when_available(self.retry_policy, self.telemetry.clone(), || {
-                let url = url.clone();
-                async move { Ok(connect_async(&url).await?.0) }
+                connect_stream(backend.clone(), session_id.to_string())
             })
             .await
         };

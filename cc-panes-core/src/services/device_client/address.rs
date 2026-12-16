@@ -4,14 +4,25 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::http::shared_client;
 use crate::models::{MeshAddressSource, MeshPeerRecord};
 
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// 探测必须新建连接：断网恢复后，池里的死连接会让活着的设备被误判成离线。
+fn probe_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap_or_default()
+    })
+}
+
 /// 免鉴权存活探针。
 pub async fn health_ok(base_url: &str) -> bool {
-    let request = shared_client()
+    let request = probe_client()
         .get(format!("{base_url}/api/health"))
         .timeout(HEALTH_TIMEOUT);
     match request.send().await {
@@ -39,7 +50,7 @@ pub async fn prove_possession(base_url: &str, token: &str) -> ProofOutcome {
     use crate::services::mesh_proof::{expected_proof, proof_matches};
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let (key_id, expected) = expected_proof(token, &nonce);
-    let response = shared_client()
+    let response = probe_client()
         .post(format!("{base_url}/api/device/challenge"))
         .timeout(HEALTH_TIMEOUT)
         .json(&serde_json::json!({"keyId": key_id, "nonce": nonce}))

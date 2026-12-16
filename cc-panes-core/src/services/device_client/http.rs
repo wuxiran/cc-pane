@@ -60,6 +60,8 @@ pub fn shared_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
             .no_proxy()
+            // 只为一次快照里的并发请求复用连接，不留到下次轮询。
+            .pool_idle_timeout(Duration::from_secs(5))
             .build()
             .unwrap_or_default()
     })

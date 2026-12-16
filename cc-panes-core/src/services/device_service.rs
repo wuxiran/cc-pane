@@ -311,7 +311,10 @@ impl DeviceService {
             bail!("Device {id} not found");
         }
         self.forget_cached_token(id);
-        self.tokens.set(id, token.trim())
+        let saved = self.tokens.set(id, token.trim());
+        // 写入期间的并发读取可能又缓存了旧令牌。
+        self.forget_cached_token(id);
+        saved
     }
 
     /// 解析访问端点。SSH 设备会在需要时（首次 / 断线后）建立端口转发——阻塞调用。
