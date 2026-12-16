@@ -94,6 +94,15 @@ vi.mock("@/components/sidebar/OrchestratorView", () => ({
   ),
 }));
 
+vi.mock("@/components/workbench/WorkbenchView", () => ({
+  default: ({ compact, onShowOverview }: { compact?: boolean; onShowOverview?: () => void }) => (
+    <div data-testid="right-dock-workbench-view">
+      {compact ? "compact" : "wide"}
+      {onShowOverview ? " overview" : ""}
+    </div>
+  ),
+}));
+
 const workspace: Workspace = {
   id: "workspace-1",
   name: "Workspace One",
@@ -283,6 +292,26 @@ describe("RightDock", () => {
 
     expect(useRightDockStore.getState().activeView).toBe("orchestration");
     expect(screen.getByTestId("right-dock-orchestration")).toHaveTextContent("compact orchestration");
+  });
+
+  it("工作台挪到右坞后挂紧凑画布（没有回概览按钮）", async () => {
+    const user = userEvent.setup();
+    useModulePrefsStore.getState().setPosition("workbench", "rightDock");
+    renderDock();
+
+    await user.click(screen.getByRole("tab", { name: "工作台" }));
+
+    expect(useRightDockStore.getState().activeView).toBe("workbench");
+    expect(await screen.findByTestId("right-dock-workbench-view")).toHaveTextContent(/^compact$/);
+  });
+
+  it("工作台不在右坞时没有它的 tab，残留的视图回落到 Git", () => {
+    useRightDockStore.setState({ activeView: "workbench" });
+    renderDock();
+
+    expect(screen.queryByRole("tab", { name: "工作台" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("right-dock-workbench-view")).not.toBeInTheDocument();
+    expect(useRightDockStore.getState().activeView).toBe("git");
   });
 
   it("SSH tab 驻留坞内并复用终端打开回调", async () => {

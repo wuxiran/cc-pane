@@ -48,6 +48,11 @@
   "search": "搜索任务",
   "searchNoMatch": "没有匹配的任务",
   "newTask": "新任务",
+  "inDock": {
+    "title": "工作台正在右侧面板中显示",
+    "hint": "画布同一时间只在一处显示，避免两边的改动互相覆盖。",
+    "showHere": "在这里显示"
+  },
   "loading": "正在加载工作台…",
   "toolbar": {
     "select": "选择（框选多张卡）",

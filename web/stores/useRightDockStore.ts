@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-export type RightDockView = "chat" | "git" | "files" | "ssh" | "sshFiles" | "aiPanel" | "sessionHistory" | "orchestration";
+export type RightDockView = "chat" | "git" | "files" | "ssh" | "sshFiles" | "aiPanel" | "sessionHistory" | "orchestration" | "workbench";
 
 export const RIGHT_DOCK_STORAGE_KEY = "cc-panes-right-dock";
 // 宽度含最右 40px 的视图竖栏；对话需要比文件树更宽的阅读列。
@@ -53,6 +53,7 @@ export const useRightDockStore = create<RightDockState>()(
             || persisted.activeView === "ssh"
             || persisted.activeView === "aiPanel"
             || persisted.activeView === "orchestration"
+            || persisted.activeView === "workbench"
             ? persisted.activeView
             : currentState.activeView,
           width: typeof persisted.width === "number"

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ReactFlowProvider } from "@xyflow/react";
 import { LayoutDashboard, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { SegmentedTabs } from "@/components/ui/segmented";
 import {
   AlertDialog,
@@ -36,9 +37,15 @@ import { useNow } from "./useNow";
 
 export type WorkbenchViewMode = SheetView;
 
+/** 已经处理过的定位请求（按对象身份；同一时刻只挂一份画布，见 workbenchDock.ts）。 */
+let handledFocusRequest: object | null = null;
+
 interface WorkbenchViewProps {
   onOpenTerminal: (opts: OpenTerminalOptions) => void;
-  onShowOverview: () => void;
+  /** 回首页概览；不给就不显示这个按钮（右侧面板里没有概览）。 */
+  onShowOverview?: () => void;
+  /** 窄容器（右侧面板）：HUD 不叠成固定两行，按宽度换行，画布标签跟在 HUD 下方。 */
+  compact?: boolean;
 }
 
 const COUNT_CHIPS: Array<{ key: "needsYou" | "running" | "parked"; state: WorkbenchState }> = [
@@ -48,7 +55,7 @@ const COUNT_CHIPS: Array<{ key: "needsYou" | "running" | "parked"; state: Workbe
 ];
 
 /** 首页工作台（docs/118 §7.1）：任务画布 / 时间线 / 切换图 三个视图，数据全部来自后端真实会话。 */
-export default function WorkbenchView({ onOpenTerminal, onShowOverview }: WorkbenchViewProps) {
+export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact = false }: WorkbenchViewProps) {
   const { t } = useTranslation("workbench");
   const threads = useWorkbenchStore((s) => s.threads);
   const loaded = useWorkbenchStore((s) => s.loaded);
@@ -95,7 +102,9 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
 
   // 侧栏「去工作台」/ 自动切段提示等入口：飞到某张卡，或切到指定视图并选中它。
   useEffect(() => {
-    if (!focusRequest) return;
+    // 每个请求只处理一次：工作台换挂载点（首页 ↔ 右侧面板）重新挂载时，不再对旧请求重飞一遍。
+    if (!focusRequest || focusRequest === handledFocusRequest) return;
+    handledFocusRequest = focusRequest;
     if (!focusRequest.view || focusRequest.view === "canvas") {
       fly(focusRequest.taskId);
       return;
@@ -178,10 +187,12 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden" data-testid="workbench-view" style={{ background: "var(--app-bg-deep)" }}>
+      {/* 窄档：HUD 与画布标签放进同一个纵向容器，HUD 换行时标签顺势下移，不互相压住。 */}
+      <div className={cn("pointer-events-none absolute left-0 right-0 top-0 z-20", compact && "flex flex-col")} data-compact={compact || undefined}>
       {/* HUD：视图切换 + 状态计数 + 搜索 + 新建 + 回概览 */}
-      <div className="pointer-events-none absolute left-0 right-0 top-0 z-20 flex items-center gap-2 px-4 py-3">
+      <div className={cn("pointer-events-none flex items-center gap-2", compact ? "flex-wrap px-2 py-2" : "absolute left-0 right-0 top-0 px-4 py-3")}>
         <div className="pointer-events-auto flex items-center gap-2">
-          <h2 className="text-[length:var(--text-title)] font-semibold text-[var(--app-text-primary)]">{t("title")}</h2>
+          {!compact && <h2 className="text-[length:var(--text-title)] font-semibold text-[var(--app-text-primary)]">{t("title")}</h2>}
           <SegmentedTabs
             size="sm"
             value={view}
@@ -194,7 +205,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
             ]}
           />
         </div>
-        <div className="pointer-events-auto flex items-center gap-1" role="group" aria-label={t("hud.counts")}>
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1" role="group" aria-label={t("hud.counts")}>
           {COUNT_CHIPS.map(({ key, state }) => (
             <button
               key={key}
@@ -209,15 +220,15 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
             </button>
           ))}
         </div>
-        <div className="pointer-events-auto ml-auto flex items-center gap-2">
-          <label className="relative flex items-center">
+        <div className={cn("pointer-events-auto ml-auto flex items-center gap-2", compact && "min-w-0")}>
+          <label className="relative flex min-w-0 items-center">
             <Search className="pointer-events-none absolute left-2 size-3.5 text-[var(--app-text-tertiary)]" aria-hidden="true" />
             <input
               type="search"
               value={query}
               placeholder={t("search")}
               aria-label={t("search")}
-              className="h-7 w-48 rounded-md border border-[var(--app-border)] bg-[var(--app-panel-bg)] pl-7 pr-2 text-[length:var(--text-small)] text-[var(--app-text-primary)] outline-none focus:border-[var(--app-accent)]"
+              className={cn("h-7 rounded-md border border-[var(--app-border)] bg-[var(--app-panel-bg)] pl-7 pr-2 text-[length:var(--text-small)] text-[var(--app-text-primary)] outline-none focus:border-[var(--app-accent)]", compact ? "w-32 min-w-0" : "w-48")}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" || !matches) return;
@@ -230,10 +241,12 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
             <Plus className="size-3.5" aria-hidden="true" />
             {t("newTask")}
           </Button>
-          <Button size="sm" variant="outline" className="h-7 gap-1" onClick={onShowOverview} data-testid="workbench-show-overview">
-            <LayoutDashboard className="size-3.5" aria-hidden="true" />
-            {t("enterOverview")}
-          </Button>
+          {onShowOverview && (
+            <Button size="sm" variant="outline" className="h-7 gap-1" onClick={onShowOverview} data-testid="workbench-show-overview">
+              <LayoutDashboard className="size-3.5" aria-hidden="true" />
+              {t("enterOverview")}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -244,8 +257,8 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
       )}
 
       {/* 画布多标签：所有视图共用（docs/118「画布多标签」） */}
-      <div className="pointer-events-none absolute left-0 right-0 top-12 z-20 flex items-center px-4">
-        <div className="pointer-events-auto min-w-0">
+      <div className={cn("pointer-events-none flex items-center", compact ? "px-2" : "absolute left-0 right-0 top-12 px-4")}>
+        <div className="pointer-events-auto min-w-0 max-w-full">
           <CanvasTabs
             book={model.book}
             onSwitch={(id) => {
@@ -258,6 +271,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
             onRestore={model.restoreSheet}
           />
         </div>
+      </div>
       </div>
 
       <div className="relative min-h-0 flex-1">
@@ -272,6 +286,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview }: Workbe
               selectedTaskId={selectedTaskId}
               onSelectTask={setSelectedTaskId}
               flyTo={flyTo}
+              ephemeralViewport={compact}
               onNewTask={openNewTask}
               onTakeMeThere={handleTakeMeThere}
               onSetParent={(thread, parentId) => void ops.setParent(thread, parentId)}

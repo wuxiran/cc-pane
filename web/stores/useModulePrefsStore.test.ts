@@ -17,6 +17,7 @@ describe("useModulePrefsStore", () => {
 
   it("defaults modules to their registered enabled positions", () => {
     expect(useModulePrefsStore.getState().preferences).toEqual({
+      workbench: { enabled: true, position: "activityBar" },
       ssh: { enabled: true, position: "activityBar" },
       orchestration: { enabled: true, position: "rightDock" },
       todo: { enabled: true, position: "activityBar" },
@@ -30,6 +31,7 @@ describe("useModulePrefsStore", () => {
       createDefaultModulePreferences(),
     );
     expect(createModulePreferencesForPreset("minimal")).toEqual({
+      workbench: { enabled: false, position: "activityBar" },
       ssh: { enabled: false, position: "activityBar" },
       orchestration: { enabled: true, position: "rightDock" },
       todo: { enabled: false, position: "activityBar" },
@@ -105,11 +107,39 @@ describe("useModulePrefsStore", () => {
     await useModulePrefsStore.persist.rehydrate();
 
     expect(useModulePrefsStore.getState().preferences).toEqual({
+      // 新加的工作台模块：老数据里没有，按注册的默认位置出现，不动其他模块的位置。
+      workbench: { enabled: true, position: "activityBar" },
       ssh: { enabled: false, position: "rightDock" },
       orchestration: { enabled: true, position: "rightDock" },
       todo: { enabled: true, position: "activityBar" },
       aiPanel: { enabled: true, position: "rightDock", autoOpen: false, allowAiDialog: true },
       sessionHistory: { enabled: true, position: "rightDock" },
+    });
+  });
+
+  it("adds the workbench module with its default position for existing users without resetting others", async () => {
+    localStorage.setItem(MODULE_PREFS_STORAGE_KEY, JSON.stringify({
+      state: {
+        preferences: {
+          ssh: { enabled: true, position: "rightDock" },
+          orchestration: { enabled: true, position: "rightDock" },
+          todo: { enabled: true, position: "hidden" },
+          aiPanel: { enabled: false, position: "rightDock", autoOpen: true, allowAiDialog: false },
+          sessionHistory: { enabled: true, position: "activityBar" },
+        },
+      },
+      version: 1,
+    }));
+
+    await useModulePrefsStore.persist.rehydrate();
+
+    expect(useModulePrefsStore.getState().preferences).toEqual({
+      workbench: { enabled: true, position: "activityBar" },
+      ssh: { enabled: true, position: "rightDock" },
+      orchestration: { enabled: true, position: "rightDock" },
+      todo: { enabled: true, position: "hidden" },
+      aiPanel: { enabled: false, position: "rightDock", autoOpen: true, allowAiDialog: false },
+      sessionHistory: { enabled: true, position: "activityBar" },
     });
   });
 

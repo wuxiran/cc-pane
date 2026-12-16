@@ -67,7 +67,7 @@ export function CanvasToolbar(props: CanvasToolbarProps) {
   return (
     <div
       data-testid="workbench-canvas-toolbar"
-      className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-bg)] p-1 shadow-md"
+      className="absolute inset-x-2 bottom-4 z-10 mx-auto flex w-fit flex-wrap items-center justify-center gap-0.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-bg)] p-1 shadow-md"
     >
       <IconTooltipButton
         label={t("toolbar.select")}

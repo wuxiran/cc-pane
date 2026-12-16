@@ -2,8 +2,9 @@
  * 画布模型：画布本（多张画布，各自的卡片位置 / 区域框 / 绑定 / 相机，本地持久化）、
  * 详情面板位置、每张画布自己的撤销历史、新卡闪烁。
  * 任务本身来自后端；这里只管「摆在哪」这一层视图状态，不改布局（layout）数据。
+ * 画布本和历史放在模块级的 canvasStore 里（只有一份），这个 hook 只订阅、只发命令。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { TaskThread } from "@/types/workbench";
 import { cardSize, placeMissing, prunePositions, type PanelRect, type Viewport, type XY } from "@/lib/workbench/canvasLayout";
 import {
@@ -11,14 +12,11 @@ import {
   addTasksToSheet,
   closeSheet,
   createSheet,
-  loadBook,
   newId,
   rebindAfterMove,
   removeTasksFromSheet,
   renameSheet,
-  replaceSheet,
   restoreSheet,
-  saveBook,
   sheetThreads,
   type CanvasBook,
   type CanvasSheet,
@@ -26,12 +24,24 @@ import {
   type SizeOf,
 } from "@/lib/workbench/canvasBook";
 import { useCanvasHistory, type CanvasHistory } from "./useCanvasHistory";
+import {
+  applySheetDelta,
+  canvasHistory,
+  getCanvasBook,
+  resetCanvasStore,
+  setCanvasBook,
+  subscribeCanvasBook,
+  updateCanvasSheet,
+} from "./canvasStore";
 
 export type { CanvasCommand, CanvasHistory, HistoryEntry } from "./useCanvasHistory";
 export { HISTORY_LIMIT, useCanvasHistory } from "./useCanvasHistory";
 
 export const FLASH_MS = 1800;
-const SAVE_DEBOUNCE_MS = 300;
+/** 测试用：清掉模块级共享的画布本与历史。 */
+export function resetCanvasModelSharedState(): void {
+  resetCanvasStore();
+}
 
 export interface CanvasModel {
   book: CanvasBook;
@@ -73,27 +83,17 @@ export interface CanvasModel {
   history: CanvasHistory;
 }
 
-/** 撤销只回滚画布内容（位置 / 区域 / 绑定 / 成员），相机和视图模式保持当前。 */
-function restoreContent(current: CanvasSheet, snapshot: CanvasSheet): CanvasSheet {
-  return {
-    ...current,
-    positions: snapshot.positions,
-    zones: snapshot.zones,
-    bindings: snapshot.bindings,
-    taskIds: snapshot.taskIds,
-  };
-}
-
 function sameKeys(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
 export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolean): CanvasModel {
-  const [book, setBook] = useState<CanvasBook>(() => loadBook());
+  const book = useSyncExternalStore(subscribeCanvasBook, getCanvasBook);
+  const setBook = setCanvasBook;
   const [flashing, setFlashing] = useState<ReadonlySet<string>>(() => new Set());
   const sheet = activeSheet(book);
-  const history = useCanvasHistory(sheet.id);
+  const history = useCanvasHistory(sheet.id, undefined, canvasHistory());
   const knownIds = useRef<Set<string> | null>(null);
   const flashTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
@@ -108,14 +108,7 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   const sizeRef = useRef(sizeOf);
   sizeRef.current = sizeOf;
 
-  const updateSheet = useCallback((id: string, mutate: (current: CanvasSheet) => CanvasSheet) => {
-    setBook((current) => {
-      const target = current.sheets.find((item) => item.id === id);
-      if (!target) return current;
-      const next = mutate(target);
-      return next === target ? current : replaceSheet(current, next);
-    });
-  }, []);
+  const updateSheet = updateCanvasSheet;
 
   const flash = useCallback((taskId: string) => {
     setFlashing((current) => new Set(current).add(taskId));
@@ -171,21 +164,16 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
     });
   }, [threads, loaded, sheetId, autoBind, updateSheet]);
 
-  // 视图状态防抖落盘。
-  useEffect(() => {
-    const timer = setTimeout(() => saveBook(book), SAVE_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [book]);
-
   const setSheet = useCallback((next: CanvasSheet) => updateSheet(next.id, () => next), [updateSheet]);
 
   const commitSheet = useCallback(
     (before: CanvasSheet, after: CanvasSheet, label: string) => {
-      updateSheet(after.id, (current) => restoreContent(current, after));
+      // 历史条目只记这一步动过的部分（局部补丁），撤销时不会把之后别处的改动（新加的卡等）一起抹掉。
+      updateSheet(after.id, (current) => applySheetDelta(current, before, after));
       history.push({
         label,
-        undo: () => updateSheet(before.id, (current) => restoreContent(current, before)),
-        redo: () => updateSheet(after.id, (current) => restoreContent(current, after)),
+        undo: () => updateSheet(before.id, (current) => applySheetDelta(current, after, before)),
+        redo: () => updateSheet(after.id, (current) => applySheetDelta(current, before, after)),
       });
     },
     [history, updateSheet],
@@ -193,10 +181,12 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
 
   const editSheet = useCallback(
     (label: string, mutate: (current: CanvasSheet) => CanvasSheet) => {
-      const after = mutate(sheet);
-      if (after !== sheet) commitSheet(sheet, after, label);
+      // 读共享画布本里的最新一份，不用渲染时的闭包（异步回调里也不会拿到旧的）。
+      const current = getCanvasBook().sheets.find((item) => item.id === sheetId) ?? sheet;
+      const after = mutate(current);
+      if (after !== current) commitSheet(current, after, label);
     },
-    [sheet, commitSheet],
+    [sheet, sheetId, commitSheet],
   );
 
   const setPositions = useCallback(
