@@ -13,9 +13,12 @@ use std::time::Duration;
 
 use cc_panes_core::models::CreateSessionRequest;
 use cc_panes_core::models::{DeviceAddRequest, DeviceConnection, DeviceEndpoint, DeviceSummary};
+use cc_panes_core::services::device_client::{http, DeviceHttpError};
 use cc_panes_core::services::device_deploy::{self, RemotePlatform};
 use cc_panes_core::services::remote_terminal::RemoteSessionRouter;
-use cc_panes_core::services::{DeviceService, DeviceTokenService, TerminalBackend};
+use cc_panes_core::services::{
+    DeviceDirectory, DeviceService, DeviceTokenService, TerminalBackend,
+};
 use cc_panes_core::utils::AppPaths;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -39,60 +42,17 @@ where
         .map_err(|error| AppError::from(format!("{error:#}")))
 }
 
-/// 设备流量一律不走系统代理：回环转发端口和 tailnet 地址都会被代理拦截。
-fn device_http_client(timeout: Duration) -> AppResult<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .no_proxy()
-        .build()
-        .map_err(|error| AppError::from(error.to_string()))
-}
-
-#[derive(Debug)]
-enum DeviceHttpError {
-    Unreachable(String),
-    Unauthorized,
-    Status(u16, String),
-}
-
-impl std::fmt::Display for DeviceHttpError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unreachable(message) => write!(f, "unreachable: {message}"),
-            Self::Unauthorized => write!(f, "device token rejected"),
-            Self::Status(code, body) => write!(f, "HTTP {code}: {body}"),
-        }
-    }
-}
+/// 设备面板的请求超时（短于组网默认值，面板会轮询）。
+const PANEL_TIMEOUT: Duration = Duration::from_secs(12);
+const DEPLOY_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
 
 async fn get_json(
-    client: &reqwest::Client,
     endpoint: &DeviceEndpoint,
     path: &str,
+    timeout: Duration,
 ) -> Result<serde_json::Value, DeviceHttpError> {
-    let mut request = client.get(format!("{}{path}", endpoint.base_url));
-    if let Some(token) = &endpoint.token {
-        request = request.bearer_auth(token);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| DeviceHttpError::Unreachable(error.to_string()))?;
-    let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(DeviceHttpError::Unauthorized);
-    }
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(DeviceHttpError::Status(
-            status.as_u16(),
-            body.chars().take(300).collect(),
-        ));
-    }
-    response
-        .json()
-        .await
-        .map_err(|error| DeviceHttpError::Status(status.as_u16(), error.to_string()))
+    http::request(endpoint, reqwest::Method::GET, path, None, timeout).await
 }
 
 #[tauri::command]
@@ -172,9 +132,9 @@ pub async fn device_attach_session(
 #[tauri::command]
 pub async fn device_pending_approvals(
     id: String,
-    service: State<'_, Arc<DeviceService>>,
+    directory: State<'_, Arc<DeviceDirectory>>,
 ) -> AppResult<Vec<approvals::Pending>> {
-    approvals::list(service.inner().clone(), id).await
+    approvals::list(directory.inner().clone(), id).await
 }
 
 #[tauri::command]
@@ -182,9 +142,9 @@ pub async fn device_approve_stage(
     id: String,
     request: approvals::Decision,
     confirmed: bool,
-    service: State<'_, Arc<DeviceService>>,
+    directory: State<'_, Arc<DeviceDirectory>>,
 ) -> AppResult<approvals::Receipt> {
-    approvals::approve(service.inner().clone(), id, request, confirmed).await
+    approvals::approve(directory.inner().clone(), id, request, confirmed).await
 }
 
 #[tauri::command]
@@ -230,70 +190,66 @@ impl DeviceSnapshot {
     }
 }
 
-// 失败时直接返回给前端的离线快照；只在本模块内部流转，装箱没有收益。
-#[allow(clippy::result_large_err)]
+fn http_error(error: DeviceHttpError) -> (&'static str, String) {
+    match error {
+        DeviceHttpError::Unauthorized => (
+            "unauthorized",
+            "The device rejected the saved token".to_string(),
+        ),
+        DeviceHttpError::Unreachable(message) => ("unreachable", message),
+        other => ("error", other.to_string()),
+    }
+}
+
+/// 解析端点；失败时给出快照用的 `(errorKind, message)`。直连设备连不上不在这里报：
+/// 会退回手填地址，由随后的请求给出 `unreachable`。
 async fn resolve_endpoint(
-    service: &Arc<DeviceService>,
+    directory: &Arc<DeviceDirectory>,
     id: &str,
-) -> Result<DeviceEndpoint, DeviceSnapshot> {
-    let service = service.clone();
-    let device_id = id.to_string();
-    let is_ssh = service
-        .get(id)
-        .is_some_and(|device| matches!(device.connection, DeviceConnection::Ssh { .. }));
-    blocking(move || service.endpoint(&device_id))
-        .await
-        .map_err(|error| {
-            DeviceSnapshot::failed(
-                id.to_string(),
-                if is_ssh { "ssh" } else { "error" },
-                error.to_string(),
-            )
-        })
+) -> Result<DeviceEndpoint, (&'static str, String)> {
+    directory.endpoint_or_manual(id).await.map_err(|error| {
+        let is_ssh = directory
+            .devices()
+            .get(id)
+            .is_some_and(|device| matches!(device.connection, DeviceConnection::Ssh { .. }));
+        (
+            if is_ssh { "ssh" } else { "error" },
+            error.message().to_string(),
+        )
+    })
+}
+
+async fn device_info(
+    directory: &Arc<DeviceDirectory>,
+    id: &str,
+) -> Result<(DeviceEndpoint, serde_json::Value), (&'static str, String)> {
+    const PATH: &str = "/api/device/info";
+    let mut endpoint = resolve_endpoint(directory, id).await?;
+    let mut info = get_json(&endpoint, PATH, PANEL_TIMEOUT).await;
+    if matches!(info, Err(DeviceHttpError::Unreachable(_))) {
+        // 转发端口可能挂在一条已经断掉的 SSH 会话上：丢掉重建一次。
+        directory.invalidate(id);
+        endpoint = resolve_endpoint(directory, id).await?;
+        info = get_json(&endpoint, PATH, PANEL_TIMEOUT).await;
+    }
+    info.map(|info| (endpoint, info)).map_err(http_error)
 }
 
 #[tauri::command]
 pub async fn device_snapshot(
     id: String,
-    service: State<'_, Arc<DeviceService>>,
+    directory: State<'_, Arc<DeviceDirectory>>,
 ) -> AppResult<DeviceSnapshot> {
-    let service = service.inner().clone();
-    let client = device_http_client(Duration::from_secs(12))?;
-
-    let mut endpoint = match resolve_endpoint(&service, &id).await {
-        Ok(endpoint) => endpoint,
-        Err(snapshot) => return Ok(snapshot),
-    };
-    let mut info = get_json(&client, &endpoint, "/api/device/info").await;
-    if matches!(info, Err(DeviceHttpError::Unreachable(_))) {
-        // 转发端口可能挂在一条已经断掉的 SSH 会话上：丢掉重建一次。
-        service.drop_forward(&id);
-        endpoint = match resolve_endpoint(&service, &id).await {
-            Ok(endpoint) => endpoint,
-            Err(snapshot) => return Ok(snapshot),
-        };
-        info = get_json(&client, &endpoint, "/api/device/info").await;
-    }
-    let info = match info {
-        Ok(info) => info,
-        Err(DeviceHttpError::Unauthorized) => {
-            return Ok(DeviceSnapshot::failed(
-                id,
-                "unauthorized",
-                "The device rejected the saved token".to_string(),
-            ))
-        }
-        Err(DeviceHttpError::Unreachable(message)) => {
-            return Ok(DeviceSnapshot::failed(id, "unreachable", message))
-        }
-        Err(other) => return Ok(DeviceSnapshot::failed(id, "error", other.to_string())),
+    let (endpoint, info) = match device_info(directory.inner(), &id).await {
+        Ok(found) => found,
+        Err((kind, message)) => return Ok(DeviceSnapshot::failed(id, kind, message)),
     };
 
     let (environment, workspaces, sessions, launches) = tokio::join!(
-        get_json(&client, &endpoint, "/api/environment"),
-        get_json(&client, &endpoint, "/api/workspaces"),
-        get_json(&client, &endpoint, "/api/sessions"),
-        get_json(&client, &endpoint, "/api/launch-history?limit=50"),
+        get_json(&endpoint, "/api/environment", PANEL_TIMEOUT),
+        get_json(&endpoint, "/api/workspaces", PANEL_TIMEOUT),
+        get_json(&endpoint, "/api/sessions", PANEL_TIMEOUT),
+        get_json(&endpoint, "/api/launch-history?limit=50", PANEL_TIMEOUT),
     );
     Ok(DeviceSnapshot {
         device_id: id,
@@ -512,6 +468,7 @@ pub async fn device_deploy(
     id: String,
     app: AppHandle,
     service: State<'_, Arc<DeviceService>>,
+    directory: State<'_, Arc<DeviceDirectory>>,
 ) -> AppResult<DeployReport> {
     let service = service.inner().clone();
     let device = service
@@ -575,13 +532,17 @@ pub async fn device_deploy(
 
     // 令牌：已有且可用就沿用，否则在服务器上新建一个。
     emit_progress(&app, &id, "token", None, None);
-    service.drop_forward(&id);
-    let client = device_http_client(Duration::from_secs(10))?;
-    let endpoint = resolve_endpoint(&service, &id)
-        .await
-        .map_err(|snapshot| AppError::from(snapshot.error.unwrap_or_default()))?;
+    directory.invalidate(&id);
+    // 直接走 DeviceService（这里只有 SSH 设备）：刚写入的新令牌必须立即生效，
+    // 不能并入设备面板轮询正在进行的解析。
+    let resolve = || {
+        let service = service.clone();
+        let id = id.clone();
+        blocking(move || service.endpoint(&id))
+    };
+    let endpoint = resolve().await?;
     let token_ok = endpoint.token.is_some()
-        && get_json(&client, &endpoint, "/api/device/info")
+        && get_json(&endpoint, "/api/device/info", DEPLOY_CHECK_TIMEOUT)
             .await
             .is_ok();
     if !token_ok {
@@ -596,10 +557,8 @@ pub async fn device_deploy(
     }
 
     emit_progress(&app, &id, "verify", None, None);
-    let endpoint = resolve_endpoint(&service, &id)
-        .await
-        .map_err(|snapshot| AppError::from(snapshot.error.unwrap_or_default()))?;
-    let info = get_json(&client, &endpoint, "/api/device/info")
+    let endpoint = resolve().await?;
+    let info = get_json(&endpoint, "/api/device/info", DEPLOY_CHECK_TIMEOUT)
         .await
         .map_err(|error| {
             AppError::from(format!(
@@ -732,7 +691,12 @@ pub async fn device_pair(
     service: State<'_, Arc<DeviceService>>,
 ) -> AppResult<DeviceSummary> {
     let base_url = base_url.trim().trim_end_matches('/').to_string();
-    let client = device_http_client(Duration::from_secs(15))?;
+    // 首次连接可能很慢（例如 Tailscale 冷启动）：只受总超时约束，不用共享客户端的 3 秒连接超时。
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(PAIR_TIMEOUT)
+        .build()
+        .map_err(|error| AppError::from(error.to_string()))?;
     let response = client
         .post(format!("{base_url}/api/device/pair"))
         .json(&serde_json::json!({ "code": code.trim(), "name": local_hostname() }))
@@ -785,4 +749,22 @@ pub async fn device_pair(
             .ok_or_else(|| anyhow::anyhow!("device vanished after add"))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_failures_keep_the_panel_error_kinds() {
+        assert_eq!(http_error(DeviceHttpError::Unauthorized).0, "unauthorized");
+        assert_eq!(
+            http_error(DeviceHttpError::Unreachable("refused".into())),
+            ("unreachable", "refused".to_string())
+        );
+        assert_eq!(
+            http_error(DeviceHttpError::Status(500, None, "boom".into())),
+            ("error", "HTTP 500: boom".to_string())
+        );
+    }
 }

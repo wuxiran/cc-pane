@@ -17,8 +17,8 @@ use cc_panes_core::services::device_deploy;
 use cc_panes_core::services::remote_terminal::{RemoteSessionRouter, RoutingTerminalBackend};
 use cc_panes_core::services::TerminalBackend;
 use cc_panes_core::services::{
-    DeviceService, MemoryDeviceTokenStore, SshConnectionService, SshCredentialService,
-    SshMachineService,
+    DeviceDirectory, DeviceService, MemoryDeviceTokenStore, SshConnectionService,
+    SshCredentialService, SshMachineService,
 };
 use cc_panes_core::utils::{AppError, AppResult};
 
@@ -161,7 +161,7 @@ fn main() -> anyhow::Result<()> {
     let devices = Arc::new(devices);
     let router = Arc::new(RemoteSessionRouter::new(
         dir.path().join("remote-sessions.json"),
-        devices.clone(),
+        Arc::new(DeviceDirectory::follower(devices.clone())),
     ));
     let local: Arc<dyn TerminalBackend> = Arc::new(NoLocalBackend);
     let routing = RoutingTerminalBackend::new(local, router.clone());
