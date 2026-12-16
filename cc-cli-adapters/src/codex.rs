@@ -2144,6 +2144,11 @@ impl CliToolAdapter for CodexAdapter {
         {
             push_flag(&mut args, "-c", format!("model_reasoning_effort={effort}"));
         }
+        // 恢复会话时不弹启动更新菜单：它会挡在会话前面等人选，一次恢复多个会话就全卡住。
+        // 新会话照常提示，用户仍能看到更新。
+        if input.resume_id.is_some() {
+            push_flag(&mut args, "-c", "check_for_update_on_startup=false");
+        }
         if input.yolo_mode && !ssh {
             Self::push_yolo_mode_arg(&mut args);
         }

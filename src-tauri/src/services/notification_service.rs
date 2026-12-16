@@ -5,9 +5,10 @@ use super::notify_popup_service::{
 use super::notify_popup_window;
 use crate::services::{SettingsService, TaskBindingService, TurnNotifyRegistry};
 use cc_panes_core::models::settings::{NotificationCompleteAction, NotificationSettings};
+use cc_panes_orchestrator::pending_approval;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tracing::{info, warn};
@@ -18,6 +19,20 @@ pub use cc_panes_orchestrator::notification::{NotificationRequest, NotificationT
 /// 「任务完成」里 AI 回复预览的长度（字符）：系统通知 / 通知历史，与可展开的卡片。
 const TURN_SUMMARY_CHARS: usize = 160;
 const TURN_CARD_CHARS: usize = 600;
+
+/// 收到「等输入」信号后，过多久再读屏幕上的问题。
+const WAITING_PROMPT_SETTLE: Duration = Duration::from_millis(400);
+
+/// 会话此刻停在什么问题上（审批框 / 更新菜单）；认不出来或读不到画面返回 None。
+fn waiting_prompt(app: &AppHandle, session_id: &str) -> Option<String> {
+    let backend = app
+        .try_state::<Arc<crate::services::TerminalBackendState>>()?
+        .backend();
+    let output = backend
+        .get_session_output(session_id, pending_approval::APPROVAL_SCAN_LINES)
+        .ok()?;
+    pending_approval::describe_waiting_prompt(&output.lines)
+}
 
 #[derive(Debug, Clone)]
 struct PreparedNotificationRequest {
@@ -204,13 +219,49 @@ impl NotificationService {
         );
     }
 
-    /// 等待输入通知
+    /// 等待输入通知。正文是屏幕上正在问的那句话，要读一次会话画面（可能经 daemon 的
+    /// 阻塞请求），而调用方是状态机 / 读线程的同步回调，所以放到单独线程里做。
     pub fn notify_waiting_input(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        settings_svc: &Arc<SettingsService>,
+        session_id: &str,
+        group_key: Option<String>,
+    ) {
+        let (service, task_app, task_settings, sid, group) = (
+            self.clone(),
+            app.clone(),
+            settings_svc.clone(),
+            session_id.to_string(),
+            group_key.clone(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("waiting-notice".into())
+            .spawn(move || {
+                // 状态信号常比对话框先到一步，等画面画完再读。
+                std::thread::sleep(WAITING_PROMPT_SETTLE);
+                let detail = waiting_prompt(&task_app, &sid);
+                service.deliver_waiting_input(
+                    &task_app,
+                    &task_settings,
+                    &sid,
+                    group,
+                    detail.as_deref(),
+                );
+            });
+        if let Err(error) = spawned {
+            warn!(%error, "waiting-input prompt thread failed to start; notifying without the prompt");
+            self.deliver_waiting_input(app, settings_svc, session_id, group_key, None);
+        }
+    }
+
+    fn deliver_waiting_input(
         &self,
         app: &AppHandle,
         settings_svc: &Arc<SettingsService>,
         session_id: &str,
         group_key: Option<String>,
+        detail: Option<&str>,
     ) {
         let settings = settings_svc.get_settings().notification;
         if !settings.enabled || !settings.on_waiting_input {
@@ -222,13 +273,13 @@ impl NotificationService {
             SessionNotice {
                 kind: "waiting_input",
                 title: "Action Required",
-                body: "Terminal is waiting for input confirmation",
+                body: detail.unwrap_or("Terminal is waiting for input confirmation"),
                 source: "terminal",
                 dedupe_key: format!("session_waiting_input:{session_id}"),
                 session_id,
                 group_key,
-                // 内置占位文案不是真实内容，卡片不显示正文。
-                card_body: None,
+                // 读不到具体问题时只有内置占位文案，卡片不显示正文。
+                card_body: detail,
                 session_scoped: true,
             },
         );

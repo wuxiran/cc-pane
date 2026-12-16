@@ -13,6 +13,7 @@ import { currentSessions, snoozedUntil, type SnoozeChoice } from "@/lib/workbenc
 import { ALL_CANVAS_ID, type CanvasSheet } from "@/lib/workbench/canvasBook";
 import type { XY } from "@/lib/workbench/canvasLayout";
 import type { TaskThread } from "@/types/workbench";
+import { popOutTaskSession } from "../workbenchActions";
 import type { CanvasActions } from "./useCanvasActions";
 import { MOD_KEY } from "./shortcuts";
 
@@ -144,7 +145,8 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
   const thread = target.thread;
   const candidates = parentCandidates(threads, thread).slice(0, MAX_PARENT_ITEMS);
   const isActive = thread.lifecycle === "active";
-  const hasLive = thread.sessions.some((session) => session.alive);
+  const live = thread.sessions.filter((session) => session.alive);
+  const hasLive = live.length > 0;
   const snoozed = snoozedUntil(thread);
   const movable = currentSessions(thread);
   const moveTargets = sortForDisplay(threads)
@@ -164,6 +166,22 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
       <ContextMenuItem onSelect={() => handlers.onTakeMeThere(thread)}>
         {hasLive ? t("menu.takeMeThere") : t("menu.continue")}
       </ContextMenuItem>
+      {live.length > 1 ? (
+        <ContextMenuSub>
+          <ContextMenuSubTrigger>{t("menu.popOut")}</ContextMenuSubTrigger>
+          <ContextMenuSubContent className="max-w-72">
+            {live.map((session) => (
+              <ContextMenuItem key={session.sessionId} onSelect={() => void popOutTaskSession(session.sessionId)}>
+                {t("menu.sessionLabel", { cli: session.cli, role: t(`roles.${session.role}`) })}
+              </ContextMenuItem>
+            ))}
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+      ) : (
+        <ContextMenuItem disabled={!hasLive} onSelect={() => void popOutTaskSession(live[0].sessionId)}>
+          {t("menu.popOut")}
+        </ContextMenuItem>
+      )}
       <ContextMenuItem onSelect={() => handlers.onOpenDetail(thread)}>{t("menu.openDetail")}</ContextMenuItem>
       <ContextMenuSeparator />
       {isActive && (

@@ -7,10 +7,11 @@ import UpdateNotification from "@/components/update/UpdateNotification";
 import { checkInterruptGateLive } from "@/lib/interruptGate";
 import { autoDismissMs, classifyNotification } from "@/lib/notificationTaxonomy";
 import { useNotificationStore } from "@/stores/useNotificationStore";
+import type { OpenTerminal } from "@/components/workbench/workbenchActions";
 import NotificationHistoryPanel from "./NotificationHistoryPanel";
 import NotificationToastStack from "./NotificationToastStack";
 
-export default function NotificationCenter() {
+export default function NotificationCenter({ onOpenTerminal }: { onOpenTerminal?: OpenTerminal }) {
   const notifications = useNotificationStore((state) => state.notifications);
   const activeToastIds = useNotificationStore((state) => state.activeToastIds);
   const historyOpen = useNotificationStore((state) => state.historyOpen);
@@ -93,7 +94,7 @@ export default function NotificationCenter() {
       className="fixed bottom-11 right-3 z-40 flex w-[min(380px,calc(100vw-24px))] flex-col items-stretch gap-2"
     >
       {historyOpen ? (
-        <NotificationHistoryPanel />
+        <NotificationHistoryPanel onOpenTerminal={onOpenTerminal} />
       ) : (
         <>
           {/* update 卡永远置顶、不受栈容量折叠；显示时机由其自身状态机 + 闸门决定 */}

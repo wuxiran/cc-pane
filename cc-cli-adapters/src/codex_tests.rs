@@ -1490,3 +1490,23 @@ fn hub_covered_names_only_disable_sections_the_user_config_has() {
     );
     assert!(CodexAdapter::hub_covered_names_to_disable(&[], &configured).is_empty());
 }
+
+/// 恢复会话不能被启动更新菜单挡住；新会话照常提示更新。
+#[test]
+fn resume_skips_the_startup_update_menu() {
+    const SKIP: &str = "check_for_update_on_startup=false";
+    let adapter = CodexAdapter::new();
+    let mut ctx = test_context(Some("/opt/codex"));
+    let args = |ctx: &CliAdapterContext| {
+        let input = LaunchArgsInput::local(ctx);
+        adapter.launch_args(&input).unwrap().args
+    };
+
+    let resumed = args(&ctx);
+    let at = resumed.iter().position(|arg| arg == SKIP).unwrap();
+    assert_eq!(resumed[at - 1], "-c");
+    assert!(at < resumed.iter().position(|arg| arg == "resume").unwrap());
+
+    ctx.resume_id = None;
+    assert!(!args(&ctx).iter().any(|arg| arg == SKIP));
+}
