@@ -24,6 +24,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tracing::info;
 
 /// 静态知识（docs/124 descriptor 组）。
@@ -104,6 +105,20 @@ impl Default for FxAdapter {
     }
 }
 
+/// `mcp` 是旧文件的顶层键；`command` 可以是数组（fx.sh/docs/capabilities/mcp/protocol）。
+fn parse_fx_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{parse_user_mcp, UserMcpDialect, UserMcpFormat};
+    parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Json,
+            servers_keys: &["mcpServers", "mcp"],
+            url_keys: &[("url", "http")],
+            header_keys: &["headers"],
+        },
+    )
+}
+
 impl CliToolAdapter for FxAdapter {
     fn descriptor(&self) -> &'static CliDescriptor {
         &DESCRIPTOR
@@ -115,6 +130,19 @@ impl CliToolAdapter for FxAdapter {
 
     fn capabilities(&self) -> &CliToolCapabilities {
         &self.caps
+    }
+
+    /// `~/.fx/skills`（fx.sh/docs/capabilities/skills；本机未装，未实机）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        dirs::home_dir().map(|home| home.join(".fx").join("skills"))
+    }
+
+    /// `~/.fx/mcp.json`（fx.sh/docs/capabilities/mcp；本机未装，未实机）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            dirs::home_dir().map(|home| home.join(".fx").join("mcp.json")),
+            parse_fx_user_mcp,
+        )
     }
 
     /// 不注入 MCP / 技能；本机与 WSL 裸启动，SSH 启动面未实机验证，不放开

@@ -88,7 +88,7 @@ fn run_scan(ctx: CursorChatCaptureContext, emitter: Arc<dyn EventEmitter>, done:
                     serde_json::json!({
                         "sessionId": ctx.session_id,
                         "resumeSessionId": chat_id,
-                        "source": "cursor-chat-scan",
+                        "source": cc_cli_adapters::SessionStore::CursorChats.source(),
                         "cliTool": "cursor",
                         "runtimeKind": ctx.runtime_kind,
                         "launchId": ctx.launch_id,

@@ -105,24 +105,26 @@ fn collect_names(config: &Value, names: &mut BTreeSet<String>) {
 }
 
 fn candidate_files(launch_dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let config_root = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".config")));
-    if let Some(global) = config_root.map(|root| root.join("opencode")) {
-        files.push(global.join("config.json"));
-        push_pair(&mut files, &global);
-    }
+    let mut files = user_config_files();
     for dir in project_dirs(launch_dir) {
         push_pair(&mut files, &dir);
         push_pair(&mut files, &dir.join(".opencode"));
     }
+    files
+}
+
+/// 用户级（与项目无关）的配置文件，按加载顺序：全局 → `~/.opencode/` → `OPENCODE_CONFIG_DIR`。
+pub(crate) fn user_config_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Some(global) = crate::discovery::xdg_config_dir("opencode") {
+        files.push(global.join("config.json"));
+        push_pair(&mut files, &global);
+    }
     if let Some(home) = dirs::home_dir() {
         push_pair(&mut files, &home.join(".opencode"));
     }
-    if let Some(dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
-        push_pair(&mut files, Path::new(&dir));
+    if let Some(dir) = crate::discovery::env_dir("OPENCODE_CONFIG_DIR") {
+        push_pair(&mut files, &dir);
     }
     files
 }

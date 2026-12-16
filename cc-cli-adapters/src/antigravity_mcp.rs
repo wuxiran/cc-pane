@@ -68,6 +68,29 @@ pub fn receipt_path(data_dir: &Path, config_path: &Path) -> PathBuf {
         .join(format!("{hash:016x}.json"))
 }
 
+/// 用户级 MCP 读取（docs/124 discovery）：与注入是同一份全局文件，收据里的条目是我们写的，扣掉。
+pub(crate) fn user_mcp_config(data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+    let path = global_config_path(&gemini_dir(None)?);
+    let managed = read_owned(&receipt_path(data_dir, &path));
+    let mut config = crate::discovery::UserMcpConfig::new(vec![path], parse_user_mcp);
+    config.managed = managed;
+    Some(config)
+}
+
+/// 远程用 `serverUrl`（`url` 也认），只有 Streamable HTTP（antigravity.google/docs/mcp）。
+fn parse_user_mcp(content: &str) -> Result<Vec<crate::discovery::UserMcpServer>, String> {
+    use crate::discovery::{UserMcpDialect, UserMcpFormat};
+    crate::discovery::parse_user_mcp(
+        content,
+        &UserMcpDialect {
+            format: UserMcpFormat::Json,
+            servers_keys: &[SERVERS_KEY],
+            url_keys: &[("serverUrl", "http"), ("url", "http")],
+            header_keys: &["headers"],
+        },
+    )
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GlobalSyncOutcome {
     pub written: bool,

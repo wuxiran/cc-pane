@@ -211,6 +211,26 @@ impl CliToolAdapter for KimiAdapter {
         &self.caps
     }
 
+    /// `$KIMI_CODE_HOME/skills`（默认 `~/.kimi-code/skills`，kimi-code/en/customization/skills）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        crate::discovery::env_or_home("KIMI_CODE_HOME", ".kimi-code")
+            .map(|home| home.join("skills"))
+    }
+
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".agents/skills", ".kimi-code/skills"]
+    }
+
+    /// `$KIMI_CODE_HOME/mcp.json`，Claude 同形，SSE 写 `"transport":"sse"`
+    /// （moonshotai.github.io/kimi-code/en/customization/mcp；本机未装，未实机）。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        crate::discovery::UserMcpConfig::at(
+            crate::discovery::env_or_home("KIMI_CODE_HOME", ".kimi-code")
+                .map(|home| home.join("mcp.json")),
+            crate::discovery::parse_claude_shape,
+        )
+    }
+
     /// docs/110：
     /// - MCP（批 2）：项目级 `.kimi-code/mcp.json`，同项目会话共享；ccpanes 经 ctl stdio 代理，
     ///   launchId 来自各会话自己的环境变量（文件里没有身份也没有 token）；远程 HTTP / SSE 带请求头

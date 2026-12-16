@@ -1118,6 +1118,69 @@ impl CliToolAdapter for ClaudeAdapter {
         &self.caps
     }
 
+    /// `$CLAUDE_CONFIG_DIR/skills`（默认 `~/.claude/skills`，code.claude.com/docs/en/env-vars、skills）。
+    fn user_skills_dir(&self) -> Option<PathBuf> {
+        crate::discovery::env_or_home("CLAUDE_CONFIG_DIR", ".claude")
+            .map(|home| home.join("skills"))
+    }
+
+    /// 不读 `.agents/skills`（docs/110 §3）。
+    fn project_skill_roots(&self) -> &'static [&'static str] {
+        &[".claude/skills"]
+    }
+
+    /// `.claude.json` 顶层 `mcpServers`（用户级）。设了 `CLAUDE_CONFIG_DIR` 时文件在那个目录里
+    /// （2.1.x 实测 `claude mcp list`），否则是 `~/.claude.json`，不在 `~/.claude/` 下。
+    fn user_mcp_config(&self, _data_dir: &Path) -> Option<crate::discovery::UserMcpConfig> {
+        let path = Self::global_claude_config_path_for(
+            crate::discovery::env_dir("CLAUDE_CONFIG_DIR"),
+            dirs::home_dir(),
+        );
+        crate::discovery::UserMcpConfig::at(path, crate::discovery::parse_claude_shape)
+    }
+
+    fn trusts_registered_directories(&self) -> bool {
+        true
+    }
+
+    /// 只信任用户登记过的目录；YOLO 与 WSL 启动都不写信任。
+    fn prepare_trust(&self, request: &crate::TrustRequest<'_>) {
+        match request {
+            crate::TrustRequest::RegisteredLocal {
+                home,
+                launch_dirs,
+                registered_dirs,
+                login_dirs,
+            } => {
+                let config_dirs: Vec<PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
+                    .map(PathBuf::from)
+                    .into_iter()
+                    .chain(login_dirs.iter().cloned())
+                    .collect();
+                crate::claude_trust::trust_registered(
+                    home,
+                    launch_dirs,
+                    registered_dirs,
+                    &config_dirs,
+                );
+            }
+            crate::TrustRequest::Wsl { .. } => {}
+        }
+    }
+
+    /// WSL 启动脚本把命令同步到发行版内的 `~/.claude/commands/ccpanes`。
+    fn uninstall_residues(&self) -> Vec<crate::UninstallResidue> {
+        use crate::{ResidueBase, ResidueKind, UninstallResidue};
+        vec![
+            UninstallResidue::host_backup(".claude.json.ccpanes.bak"),
+            UninstallResidue::wsl(
+                ResidueBase::Home,
+                ".claude/commands",
+                ResidueKind::CommandsRoot,
+            ),
+        ]
+    }
+
     /// docs/110 批 0：当前代码的真实注入面（不是目标形态），守卫见 tests/injection_profile_honesty.rs。
     /// - MCP：每会话 `--mcp-config`；隔离时加 `--strict-mcp-config`，且只合并启动档允许的
     ///   `~/.claude.json` server（docs/110 批 3）。

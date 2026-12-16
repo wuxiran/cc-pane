@@ -68,22 +68,7 @@ pub fn list_external_skills(
     source: Option<String>,
     registry: State<'_, Arc<ExternalSkillRegistry>>,
 ) -> AppResult<Vec<DiscoveredExternalSkill>> {
-    let source = source
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase);
-    match source.as_deref() {
-        None => registry.list(),
-        Some("claude" | "codex" | "plugin") => {
-            registry.list_by_source_filter(source.as_deref().unwrap())
-        }
-        Some(other) => Err(format!(
-            "Unsupported external skill source '{}'; expected claude, codex, or plugin",
-            other
-        )
-        .into()),
-    }
+    registry.list_filtered(source.as_deref())
 }
 
 /// Full browsable catalog (curated index + auto-discovered upstream repos). `refresh` bypasses
