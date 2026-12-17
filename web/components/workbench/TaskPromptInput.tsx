@@ -47,6 +47,7 @@ export function TaskPromptInput({ dropHostRef, pasteAnywhere = false, onSend }: 
   const { dragActive, onPaste } = useAttachmentDropPaste({
     hostRef: dropHostRef ?? boxRef,
     pasteAnywhere,
+    inputRef: textareaRef,
     onPaths: addAttachments,
     insertText: (value) => insertAtCursor(textareaRef.current, setText, value),
   });

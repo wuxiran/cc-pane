@@ -59,6 +59,11 @@ export const workbenchService = {
     return invoke<boolean>("workbench_mark_seen", { sessionId });
   },
 
+  /** 面板发出去的话：立刻记进脉络（hook 稍后回报同一句时后端去重）。 */
+  noteSentPrompt(taskId: string, sessionId: string | null, text: string): Promise<boolean> {
+    return invoke<boolean>("workbench_note_sent_prompt", { taskId, sessionId, text });
+  },
+
   refreshDigest(id: string): Promise<TaskThread> {
     return invoke<TaskThread>("workbench_refresh_digest", { id });
   },

@@ -110,6 +110,7 @@ export async function sendToTask(
   if (session) {
     try {
       await terminalService.submitToSession(session.sessionId, prompt);
+      noteSent(thread, session.sessionId, prompt);
       markSeen(session.sessionId);
       void acknowledgeReview(thread);
       toast.success(i18n.t("workbench:toasts.sentToSession"));
@@ -120,7 +121,13 @@ export async function sendToTask(
     }
   }
   const result = await continueTask(thread, openTerminal, undefined, prompt);
+  if (result === "resumed") noteSent(thread, null, prompt);
   return result === "resumed" ? "resumed" : "unavailable";
+}
+
+/** 发出去的话立刻进脉络（不等 CLI 回报；回报同一句时后端去重）。记失败不影响发送。 */
+function noteSent(thread: TaskThread, sessionId: string | null, prompt: string): void {
+  void workbenchService.noteSentPrompt(thread.id, sessionId, prompt).catch(() => undefined);
 }
 
 /** 带我去：聚焦任务正在用的窗格（跨布局 / 弹出窗口都能跳），并在那里显示回顾横幅。 */

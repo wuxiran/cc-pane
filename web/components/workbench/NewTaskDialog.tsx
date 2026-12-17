@@ -86,6 +86,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   // 拖放 / 粘贴与详情面板输入框同一套：整个弹窗都能接，复制的文件先于位图（避免贴进文件图标）。
   const { dragActive, onPaste } = useAttachmentDropPaste({
     hostRef: dropZoneRef,
+    inputRef: promptRef,
     enabled: open,
     onPaths: (paths) => {
       const fresh = paths.filter((path) => !attachedRef.current.includes(path));

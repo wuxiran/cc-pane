@@ -457,6 +457,7 @@ pub(crate) fn invoke_handler(
         workbench_merge_tasks,
         workbench_attach_session,
         workbench_mark_seen,
+        workbench_note_sent_prompt,
         workbench_refresh_digest,
         workbench_reconcile,
         workbench_expect_launch,

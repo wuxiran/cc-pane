@@ -414,6 +414,21 @@ impl WorkbenchRepository {
         })
     }
 
+    /// 任务里最近一条用户说的话（判断 hook 上报的 prompt 是不是面板刚记过的同一句）。
+    pub fn latest_user_event(&self, task_id: &str) -> AppResult<Option<WorkbenchEvent>> {
+        self.db.read(|conn| {
+            conn.query_row(
+                "SELECT id, task_id, at, kind, text, by_source, code, session_id
+                 FROM workbench_task_events WHERE task_id = ?1 AND by_source = 'user'
+                 ORDER BY id DESC LIMIT 1",
+                params![task_id],
+                map_event,
+            )
+            .optional()
+            .map_err(|e| db_err("Failed to read latest workbench user event", e))
+        })
+    }
+
     /// 全部节点（按任务分组前的原始列表，时间正序）。
     pub fn list_events(&self) -> AppResult<Vec<WorkbenchEvent>> {
         self.db.read(|conn| {
