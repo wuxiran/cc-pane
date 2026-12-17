@@ -30,7 +30,8 @@ const buildDir = targetTriple
   : path.join(targetDir, profile);
 
 // cc-wechat-mcp 只在 Windows 上真正干活，但各平台都打包：tauri 的 resources 通配符匹配不到文件会直接报错。
-const SIDECAR_BASE_NAMES = ["cc-panes-cli-hook", "cc-panes-ctl", "cc-panes-daemon", "cc-panes-web", "cc-wechat-mcp"];
+// cc-memory-mcp：会话启动钩子在自己旁边找它，读重要记忆塞进新会话（客户机器上没有别的来源）。
+const SIDECAR_BASE_NAMES = ["cc-panes-cli-hook", "cc-panes-ctl", "cc-panes-daemon", "cc-panes-web", "cc-wechat-mcp", "cc-memory-mcp"];
 
 // 先校验全部产物都在，再清空目标目录。顺序反了的话，任一产物缺失会让 throw 发生在
 // 清空之后 —— src-tauri/binaries 被掏空且不回填，app 找不到 daemon 就静默回退
@@ -49,7 +50,8 @@ for (const f of fs.readdirSync(d).filter(f =>
   f.startsWith("cc-panes-ctl") ||
   f.startsWith("cc-panes-daemon") ||
   f.startsWith("cc-panes-web") ||
-  f.startsWith("cc-wechat-mcp")
+  f.startsWith("cc-wechat-mcp") ||
+  f.startsWith("cc-memory-mcp")
 )) {
   fs.unlinkSync(path.join(d, f));
 }

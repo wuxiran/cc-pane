@@ -732,17 +732,27 @@ fn find_memory_cli() -> Option<String> {
     } else {
         "cc-memory-mcp"
     };
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let bin_dir = cc_panes_paths::DataDirResolver::from_env().bin_dir();
+    memory_cli_candidates(exe_dir.as_deref(), &bin_dir, bin_name)
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().to_string())
+        .or_else(|| which_in_path(bin_name))
+}
 
-    // 1. Check <config_dir>/bin/ (`.cc-panes` or `.cc-panes-dev`)
-    let cc_panes_bin = cc_panes_paths::DataDirResolver::from_env()
-        .bin_dir()
-        .join(bin_name);
-    if cc_panes_bin.exists() {
-        return Some(cc_panes_bin.to_string_lossy().to_string());
-    }
-
-    // 2. Check PATH
-    which_in_path(bin_name)
+/// 找 cc-memory-mcp 的顺序：
+/// 1. 钩子自己旁边——安装包把它和钩子放在同一个 binaries 目录，客户装完就有；
+/// 2. `<数据目录>/bin/`（`.cc-panes` 或 `.cc-panes-dev`），开发者自己放的；
+/// 3. 都没有再查 PATH。
+fn memory_cli_candidates(exe_dir: Option<&Path>, bin_dir: &Path, bin_name: &str) -> Vec<PathBuf> {
+    exe_dir
+        .map(|dir| dir.join(bin_name))
+        .into_iter()
+        .chain(std::iter::once(bin_dir.join(bin_name)))
+        .collect()
 }
 
 fn which_in_path(bin_name: &str) -> Option<String> {
