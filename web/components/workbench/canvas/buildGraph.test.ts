@@ -77,3 +77,14 @@ describe("buildGraph", () => {
     expect((graph.nodes.find((node) => node.id === "c")!.data as { dimmed: boolean }).dimmed).toBe(false);
   });
 });
+
+describe("buildGraph · 工作空间区域「+」", () => {
+  it("点「+」把区域里的一张卡交出去（带出工作空间）", () => {
+    const a = makeThread({ id: "a", project: { path: "/repo/a", workspace: "ws-a" } });
+    const onNewTaskInZone = vi.fn();
+    const graph = buildGraph([a], { ...base, positions: { a: { x: 0, y: 0 } }, onNewTaskInZone });
+    const zone = graph.nodes.find((node) => node.id === `${ZONE_PREFIX}ws:ws-a`);
+    (zone?.data as { onNewTask?: () => void }).onNewTask?.();
+    expect(onNewTaskInZone).toHaveBeenCalledWith(a);
+  });
+});

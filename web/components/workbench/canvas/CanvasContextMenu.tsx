@@ -21,10 +21,20 @@ export type MenuTarget =
   | { kind: "pane"; at: XY }
   | { kind: "card"; thread: TaskThread }
   | { kind: "selection"; threads: TaskThread[] }
-  | { kind: "zone"; zoneId: string; at: XY };
+  | { kind: "zone"; zoneId: string; at: XY }
+  /** 按工作空间自动分的区域（虚线框「工作空间 xxx」）；thread = 区域里任一张卡，用来带出工作空间 */
+  | { kind: "workspace"; thread: TaskThread };
+
+export interface NewTaskOptions {
+  at?: XY;
+  /** 新建子任务 */
+  parent?: TaskThread;
+  /** 新建平行任务：与这张卡同工作空间（同机器），不挂父任务 */
+  sameWorkspaceAs?: TaskThread;
+}
 
 export interface CanvasMenuHandlers {
-  onNewTask: (options: { at?: XY; parent?: TaskThread }) => void;
+  onNewTask: (options: NewTaskOptions) => void;
   onNewZone: (at: XY) => void;
   onEditZone: (zoneId: string) => void;
   onGrouped: (zoneId: string) => void;
@@ -106,6 +116,17 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
         <ContextMenuItem className="text-[var(--app-status-danger)]" onSelect={() => actions.removeZone(zoneId)}>
           {t("menu.removeZone")}
         </ContextMenuItem>
+      </ContextMenuContent>
+    );
+  }
+
+  if (target.kind === "workspace") {
+    const { thread } = target;
+    return (
+      <ContextMenuContent data-testid="workbench-workspace-zone-menu">
+        <ContextMenuItem onSelect={() => handlers.onNewTask({ sameWorkspaceAs: thread })}>{t("menu.newTaskInWorkspace")}</ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={handlers.onTidy}>{t("menu.tidy")}</ContextMenuItem>
       </ContextMenuContent>
     );
   }
@@ -209,6 +230,9 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
       <ContextMenuSeparator />
       <ContextMenuItem disabled={Boolean(thread.relations.parent)} onSelect={() => handlers.onNewTask({ parent: thread })}>
         {t("menu.newChild")}
+      </ContextMenuItem>
+      <ContextMenuItem data-testid="workbench-menu-new-sibling" onSelect={() => handlers.onNewTask({ sameWorkspaceAs: thread })}>
+        {t("menu.newTaskInWorkspace")}
       </ContextMenuItem>
       {thread.relations.parent ? (
         <ContextMenuItem onSelect={() => handlers.onSetParent(thread, null)}>{t("menu.detach")}</ContextMenuItem>

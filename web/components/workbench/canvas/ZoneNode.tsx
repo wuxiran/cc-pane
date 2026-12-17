@@ -1,11 +1,14 @@
 import { memo } from "react";
 import type { Node, NodeProps } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
+import { Plus } from "lucide-react";
 
 export interface ZoneData extends Record<string, unknown> {
   label: string;
   count: number;
   far: boolean;
+  /** 在这个工作空间新建平行任务（同工作空间、无父任务）；缺省不显示「+」 */
+  onNewTask?: () => void;
 }
 
 export type ZoneNodeType = Node<ZoneData, "zone">;
@@ -30,6 +33,22 @@ function ZoneNodeImpl({ data, width, height }: NodeProps<ZoneNodeType>) {
           {data.label}
         </span>
         <span className="text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">{data.count}</span>
+        {data.onNewTask && (
+          <button
+            type="button"
+            data-testid="workbench-zone-new-task"
+            className="nodrag ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--app-text-tertiary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text-primary)]"
+            title={t("zoneNewTask")}
+            aria-label={t("zoneNewTask")}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              data.onNewTask?.();
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
     </div>
   );

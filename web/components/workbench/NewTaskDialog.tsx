@@ -19,8 +19,10 @@ import type { CreateWorkbenchTaskRequest, TaskThread } from "@/types/workbench";
 export interface NewTaskDraft {
   /** 父任务（新建子任务时） */
   parent?: TaskThread;
-  /** 右键某张卡新建时那张卡的路径：默认选它所在的工作空间 */
+  /** 右键某张卡新建时那张卡的路径：默认选它所在的工作空间（SSH 路径还决定默认机器） */
   projectPath?: string;
+  /** 「在此工作空间新建任务」：那张卡的工作空间名（优先于按路径反查） */
+  workspaceName?: string | null;
 }
 
 export interface NewTaskSubmit {
@@ -107,7 +109,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   useEffect(() => {
     if (!open || machineOptions.some((option) => option.id === workspaceId)) return;
     const preferred = preferredSelection(options, workspaces, {
-      workspaceName: draft?.parent?.project.workspace,
+      workspaceName: draft?.parent?.project.workspace ?? draft?.workspaceName,
       path: draft?.parent?.project.path ?? draft?.projectPath,
       activeWorkspaceId: useWorkspacesStore.getState().expandedWorkspaceId ?? undefined,
     });

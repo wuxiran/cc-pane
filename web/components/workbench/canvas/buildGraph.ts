@@ -41,6 +41,8 @@ export interface GraphOptions {
   flashing: ReadonlySet<string>;
   followsLabel: string;
   onMarkDone: (thread: TaskThread) => void;
+  /** 工作空间区域标题栏的「+」：传区域里任一张卡（带出工作空间 / 机器） */
+  onNewTaskInZone?: (sample: TaskThread) => void;
   /** 手动区域框与绑定（缺省 = 没有） */
   frames?: {
     zones: readonly ManualZone[];
@@ -99,7 +101,14 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
     const rect = zoneRect(members, positions);
     zoneMembers.set(zone.key, zone.taskIds);
     if (!rect) continue;
-    const data: ZoneData = { label: zone.label, count: members.length, far: options.far };
+    const sample = members[0];
+    const onNewTaskInZone = options.onNewTaskInZone;
+    const data: ZoneData = {
+      label: zone.label,
+      count: members.length,
+      far: options.far,
+      onNewTask: onNewTaskInZone && sample ? () => onNewTaskInZone(sample) : undefined,
+    };
     nodes.push({
       id: `${ZONE_PREFIX}${zone.key}`,
       type: "zone",
