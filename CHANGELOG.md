@@ -4,6 +4,55 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.13.10 - 2026-12-17
+
+Main threads: a new **Workbench** that organizes sessions into tasks on one canvas, so you can see what each piece of work is doing and where you're needed; **keep working after the desktop app closes** — paired Web, task queues and the services you opt into can keep running in the background service, with optional windowless start at login; the notification panel now collects "Needs you" and "Finished"; manual layout-bar groups; remote workspaces per device in the sidebar; much fuller Antigravity CLI support.
+
+### Added
+
+- **Workbench (task canvas)**: sessions are grouped into tasks automatically (workers under their leader, resumes, a card per first prompt) and laid out by workspace on a canvas; cards show state (needs you / running / parked / done), what you last said and the AI's latest progress. Timeline and switch-graph views, multiple canvases, manual zones and binding, parent/child and continuation links (docs/118).
+  - The Workbench is its own module and can live in the activity bar or the right dock.
+  - **Auto-tidy** (on by default): the canvas re-packs itself skyline-style as tasks come and go, fitting far more cards on one screen; dragging a card turns it off. **Tidy** is still one click away.
+  - **Filter** by host, workspace and project — only checked tasks are shown; WSL / SSH tasks get a host chip.
+  - **Task detail panel**: type at the bottom to message the task's session (resuming it first if it has ended); drop or paste text, images and files (including files copied in Finder); "Take me there" pops out the terminal; the timeline is newest-first with a toggle; snooze a task for later; the panel can be dragged and follows the canvas selection.
+  - **New task**: the first message accepts dropped, pasted or picked files and images; choose to launch on this machine, WSL or an SSH machine.
+  - Right-click a card to pop out its terminal; ended sessions are resumed first.
+  - Workers dispatched by a leader hang under its card as small strips — only live ones, labelled with what they're doing; click to jump to that session.
+  - New MCP tools `canvas_get` / `canvas_edit`: the right-side AI panel or any session can read and arrange the canvas (switch / create canvases, add or remove tasks, move cards, tidy, group into and bind to zones, focus a card).
+- **Keep working after the desktop closes** (each capability is opt-in in Settings, all off by default): with the desktop app closed, paired Web and phone clients can still list spaces, open terminals and take over existing sessions; task queues, automations, shared MCP, Bot / Mesh and IM can each keep running in the background service; alerts raised while disconnected are stored and delivered on reconnect.
+  - Optional windowless start at login (user-level login items on Windows / macOS / Linux).
+  - With explicit permission, a paired device can review and approve a pending workflow stage.
+- **Notification panel**: "Needs you" (stating what the screen is asking), "Finished" and "Recent"; finished cards include the AI's reply for that turn; each entry can pop out the terminal or go to its layout; the panel can be pinned and dragged. The bell shows the pending count.
+- **Manual layout-bar groups** (like Chrome tab groups): create / move into / remove from groups via right-click; rename, recolor and collapse groups; drag order follows what you see, fixing drags getting stuck inside groups.
+- **Remote workspaces and sessions per device in the sidebar**: expand a device to launch a CLI in a remote project or attach to an existing session.
+- **Antigravity CLI (agy) capabilities 3/14 → 9/14**: multi-directory workspaces, reasoning effort, project hooks, resume, system prompt, verbose output and status detection.
+- **Codex status detection**: start / finish / waiting for input / interrupted, with the reply on the finished card.
+- **Extra account directories** (Settings → CLI): when you switch Claude accounts with several config directories, their sessions count toward daily usage and "Restart and resume" can copy the session across.
+- **cc-memory-mcp ships in the installer**: the memory service works out of the box.
+- The activity bar can be reordered by dragging; the order is kept across restarts.
+
+### Changed
+
+- **Canvas undo / redo and the history panel are removed**: layout is handled by auto-tidy and task states can simply be changed back.
+- A conversation resumed many times (restarts, restored tabs) now shows as one session in its task instead of one row per resume.
+- "What you last said", task titles and similar fields only use text you typed, never system-injected wrappers.
+- Unified device access: terminals, the device panel and approvals can fall back to another address you've confirmed when the manual address is unreachable; discovered addresses must pass a token check first.
+- Local / WSL / SSH launches share each CLI's arguments; sessions, skills and MCP discovery per CLI are declared by its adapter (docs/124).
+
+### Fixed
+
+- Stopping a shared MCP server now ends the proxy and MCP processes below it; before starting, a leftover from a previous run with exactly the same command is reclaimed, so servers no longer fail with "port in use, exceeded max restarts" (your own processes on the same port are left alone).
+- Project shared-MCP config read-modify-write is now locked across processes, so sessions starting at the same time don't overwrite each other.
+- Blurry canvas text at high zoom such as 200%.
+- Right-clicking a single canvas card showed the multi-select menu.
+- Launching an unknown CLI now reports an error instead of silently falling back to Claude.
+- A terminal session referenced from several places has a single owner; the rest show as views pointing to it.
+- SSH terminals can enter remote directories starting with `~/`; SSH no longer records invalid session IDs.
+- Uninstalling and rewriting config no longer touch your backup files; directory trust is only written for the CLI actually launched.
+- Spec saves are atomic, and delete / archive ordering is fixed.
+- Resuming a Codex session no longer gets stuck on the startup update menu.
+- Hardening: storage-degradation notice, per-bucket rate limiting, exact CORS matching, Web password changes take effect immediately, and more.
+
 ## 0.13.9 - 2026-12-11
 
 Main threads: smoother multi-agent teamwork — a stuck or crashed worker wakes its leader, failures can be retried, and questions and permission requests are settled inside the team first; attention cues — finished / failed / waiting-for-you sessions pop up as always-on-top cards and layout tabs show a status bubble; QR pairing for phones and file transfer between computer and phone; DeepSeek Harness in Agent Chat; UI plugin API v2, with Drama Studio, Library Space and canvas moved out of the core.

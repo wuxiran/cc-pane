@@ -20,7 +20,10 @@ fn md5_table_name_matches_known_vector() {
 fn conversation_map_links_table_to_wxid() {
     let wxid = "wxid_test123".to_string();
     let table = format!("Msg_{}", md5_hex(wxid.as_bytes()));
-    let map = build_table_conversation_map(&[wxid.clone()], &[table.clone(), "Msg_other".into()]);
+    let map = build_table_conversation_map(
+        std::slice::from_ref(&wxid),
+        &[table.clone(), "Msg_other".into()],
+    );
     assert_eq!(map.get(&table), Some(&wxid));
     assert_eq!(map.len(), 1);
 }
