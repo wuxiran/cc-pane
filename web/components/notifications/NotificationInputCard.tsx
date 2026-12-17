@@ -1,7 +1,7 @@
 // askInput 卡：标准卡骨架 + 输入回传区。
 // 三个终态：已发送（✓ 已回传，随后 8s 自动消失，由 NotificationCenter 调度）、
 // 会话失效降级（输入框不渲染）、提交失败（卡内错误行，可重试）。
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, CornerDownLeft, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,9 @@ export default function NotificationInputCard({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 输入法组字中（拼音按空格 / 回车选字）不是发送。WebKit 选字那一下的 keydown 常常已经
+  // isComposing=false、keyCode=229，甚至 key 报成 Enter；compositionend 之后同一帧里的回车也要放过。
+  const composingRef = useRef(false);
   // 订阅 statusMap 变化会导致每条状态事件都重渲染；askInput 卡生命周期短，
   // 渲染时读一次 + 提交时 respond 内二次校验已够
   const sessionAlive = sessionAliveOverride ?? isNotificationSessionAlive(record.sessionId);
@@ -85,11 +88,19 @@ export default function NotificationInputCard({
           placeholder={record.inputPlaceholder || t("center.inputPlaceholder")}
           className="h-7 min-w-0 flex-1 bg-transparent text-[length:var(--text-row)] text-[var(--app-text-primary)] placeholder:text-[var(--app-text-tertiary)] focus-visible:outline-none"
           onChange={(event) => setText(event.target.value)}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            setTimeout(() => {
+              composingRef.current = false;
+            }, 0);
+          }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void submit();
-            }
+            if (event.key !== "Enter" || event.shiftKey) return;
+            if (event.nativeEvent.isComposing || event.keyCode === 229 || composingRef.current) return;
+            event.preventDefault();
+            void submit();
           }}
         />
         <Button
