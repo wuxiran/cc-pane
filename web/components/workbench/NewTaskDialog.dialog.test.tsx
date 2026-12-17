@@ -126,6 +126,27 @@ describe("NewTaskDialog 机器与附件", () => {
     expect(screen.getByRole("combobox", { name: "工作空间" })).toHaveTextContent("box-ws");
   });
 
+  it("在此工作空间新建任务：选那张卡的工作空间和机器，不挂父任务", async () => {
+    const user = userEvent.setup();
+    useWorkspacesStore.setState({ workspaces, expandedWorkspaceId: "w1" });
+    const { onSubmit } = renderDialog({ projectPath: "ssh://dev@10.0.0.5/srv/app", workspaceName: "box-ws" });
+    expect(screen.getByRole("heading", { name: "新建任务" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "机器" })).toHaveTextContent("dev@10.0.0.5");
+    expect(screen.getByRole("combobox", { name: "工作空间" })).toHaveTextContent("box-ws");
+    fireEvent.change(screen.getByLabelText("标题"), { target: { value: "平行任务" } });
+    await user.click(screen.getByRole("button", { name: "创建" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const { request } = onSubmit.mock.calls[0][0];
+    expect(request).toEqual(expect.objectContaining({ workspaceName: "box-ws", projectPath: "ssh://dev@10.0.0.5/srv/app" }));
+    expect(request.parent).toBeUndefined();
+  });
+
+  it("工作空间名优先于路径反查", () => {
+    useWorkspacesStore.setState({ workspaces, expandedWorkspaceId: null });
+    renderDialog({ projectPath: "/elsewhere", workspaceName: "box-ws" });
+    expect(screen.getByRole("combobox", { name: "工作空间" })).toHaveTextContent("box-ws");
+  });
+
   it("没有提示时默认侧栏当前展开的工作空间；只有一台机器时不显示机器选择", () => {
     useWorkspacesStore.setState({
       workspaces: [workspaces[0], { ...workspaces[0], id: "w3", name: "other-ws", path: "/ws/other" }],

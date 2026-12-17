@@ -24,7 +24,7 @@ import { WorkerNode } from "./WorkerNode";
 import { FrameNode } from "./FrameNode";
 import { buildGraph, FRAME_PREFIX, ZONE_PREFIX, type FrameHandlers } from "./buildGraph";
 import { CanvasToolbar, type CanvasTool } from "./CanvasToolbar";
-import { CanvasContextMenu, type CanvasMenuHandlers, type MenuTarget } from "./CanvasContextMenu";
+import { CanvasContextMenu, type CanvasMenuHandlers, type MenuTarget, type NewTaskOptions } from "./CanvasContextMenu";
 import { SelectionToolbar } from "./SelectionToolbar";
 import type { CanvasActions } from "./useCanvasActions";
 import type { CanvasModel } from "./useCanvasModel";
@@ -48,7 +48,7 @@ export interface WorkbenchCanvasProps extends ForwardedHandlers {
   onSelectTask: (taskId: string | null) => void;
   /** 飞到某张卡（nonce 变化即触发） */
   flyTo: { taskId: string; nonce: number } | null;
-  onNewTask: (options: { at?: XY; parent?: TaskThread }) => void;
+  onNewTask: (options: NewTaskOptions) => void;
   /**
    * 相机不读也不写画布存档：每次挂载都 fitView。右侧面板用——首页存下的相机是按宽画布算的平移，
    * 搬到窄面板里卡片会整体落在可见区外；面板里挪相机也不该改掉首页的相机。
@@ -90,6 +90,9 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   });
 
   const markDoneOne = useCallback((thread: TaskThread) => props.onMarkDone([thread]), [props]);
+  // 平行任务不给 at：建好后按工作空间归进同一个区域（placeMissing / 自动整理）
+  const onNewTaskProp = props.onNewTask;
+  const newTaskInWorkspace = useCallback((sample: TaskThread) => onNewTaskProp({ sameWorkspaceAs: sample }), [onNewTaskProp]);
 
   const frameHandlers = useMemo<FrameHandlers>(
     () => ({
@@ -118,9 +121,10 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         flashing: model.flashing,
         followsLabel: t("followsLabel"),
         onMarkDone: markDoneOne,
+        onNewTaskInZone: newTaskInWorkspace,
         frames: { zones: sheet.zones, bindings: sheet.bindings, editingZoneId, dropZoneId, handlers: frameHandlers },
       }),
-    [threads, sheet, model.flashing, selected, far, props.now, props.matches, t, markDoneOne, editingZoneId, dropZoneId, frameHandlers],
+    [threads, sheet, model.flashing, selected, far, props.now, props.matches, t, markDoneOne, editingZoneId, dropZoneId, frameHandlers, newTaskInWorkspace],
   );
 
   // 选中的卡跟随外部（详情面板 / 飞到）同步；只在外部选中变化时同步，不随框选回写。
@@ -285,7 +289,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   };
 
   const newTaskBelow = useCallback(
-    (options: { at?: XY; parent?: TaskThread }) => {
+    (options: NewTaskOptions) => {
       if (options.parent) {
         const siblings = options.parent.relations.children.map((id) => byId.get(id)).filter((x): x is TaskThread => Boolean(x));
         props.onNewTask({ parent: options.parent, at: childSlot(options.parent, siblings, sheet.positions) ?? undefined });
@@ -363,6 +367,10 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
               if (frameId) {
                 setMenuTarget({ kind: "zone", zoneId: frameId, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
                 return;
+              }
+              if (node.id.startsWith(ZONE_PREFIX)) {
+                const sample = byId.get(graph.zoneMembers.get(node.id.slice(ZONE_PREFIX.length))?.[0] ?? "");
+                return setMenuTarget(sample ? { kind: "workspace", thread: sample } : null);
               }
               const thread = byId.get(node.id);
               if (!thread) return setMenuTarget(null);

@@ -21,6 +21,7 @@ import type { XY } from "@/lib/workbench/canvasLayout";
 import type { OpenTerminalOptions } from "@/types";
 import type { TaskThread, WorkbenchState } from "@/types/workbench";
 import { WorkbenchCanvas } from "./canvas/WorkbenchCanvas";
+import type { NewTaskOptions } from "./canvas/CanvasContextMenu";
 import { useCanvasModel } from "./canvas/useCanvasModel";
 import { useCanvasActions } from "./canvas/useCanvasActions";
 import { CanvasTabs } from "./canvas/CanvasTabs";
@@ -139,8 +140,13 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
     if (first) fly(first.id);
   };
 
-  const openNewTask = useCallback((options: { at?: XY; parent?: TaskThread }) => {
-    setDialog({ draft: { parent: options.parent }, at: options.at });
+  const openNewTask = useCallback((options: NewTaskOptions) => {
+    const peer = options.sameWorkspaceAs;
+    // 平行任务：沿用那张卡的工作空间与路径（路径决定机器），不挂父任务
+    const draft: NewTaskDraft = peer
+      ? { projectPath: peer.project.path, workspaceName: peer.project.workspace }
+      : { parent: options.parent };
+    setDialog({ draft, at: options.at });
   }, []);
 
   const submitNewTask = async ({ request, initialPrompt, launch }: NewTaskSubmit) => {
