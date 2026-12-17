@@ -77,6 +77,15 @@ describe("WorkbenchView", () => {
     expect(props.onShowOverview).toHaveBeenCalled();
   });
 
+  it("画布缩放层里不用 opacity / transform 动画（WebKit 会把整层画糊）", async () => {
+    renderView();
+    await screen.findByText("Write release notes");
+    const viewport = document.querySelector(".react-flow__viewport")!;
+    expect(viewport.querySelectorAll('[class*="animate-"]')).toHaveLength(0);
+    const running = screen.getAllByTestId("workbench-card-dot").filter((dot) => dot.classList.contains("workbench-dot-pulse"));
+    expect(running).toHaveLength(1);
+  });
+
   it("画布上滚轮 = 缩放（不是平移）", async () => {
     renderView();
     await screen.findByText("Fix login flow");

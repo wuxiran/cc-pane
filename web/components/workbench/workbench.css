@@ -51,6 +51,27 @@
   }
 }
 
+/*
+ * 「在跑」的圆点：闪烁用背景色，不用 opacity / transform。
+ * 画布缩放层（React Flow viewport 的 scale）里只要有一个 opacity / transform 动画，
+ * WebKit 就把整层按 1 倍画成位图再放大，200% 时整张画布的字都会糊（Tailwind 的 animate-pulse 就是 opacity）。
+ */
+@keyframes workbench-dot-pulse {
+  50% {
+    background: color-mix(in srgb, var(--workbench-dot) 40%, transparent);
+  }
+}
+
+.workbench-dot-pulse {
+  animation: workbench-dot-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-dot-pulse {
+    animation: none;
+  }
+}
+
 /* 时间线：等你的那段画斜纹 */
 .workbench-waiting-stripes {
   background-image: repeating-linear-gradient(

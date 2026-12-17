@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type CSSProperties } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { AlarmClock, Link2 } from "lucide-react";
@@ -71,7 +71,8 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
       data-state={thread.state}
       className={cn(
         "relative flex h-full flex-col overflow-hidden rounded-lg border text-left shadow-sm",
-        "bg-[var(--app-panel-bg)] transition-[opacity,box-shadow] duration-[var(--dur-fast)]",
+        // 不过渡 opacity：画布缩放层里有透明度 / 位移动画时，WebKit 会把整层按 1 倍画好再放大，字会糊
+        "bg-[var(--app-panel-bg)] transition-[box-shadow] duration-[var(--dur-fast)]",
         selected && "ring-2 ring-[var(--app-accent)]",
         dimmed && "opacity-35",
         flash && "workbench-card-flash",
@@ -121,8 +122,9 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
               style={{ color, background: stateBackground(thread.state, kind) }}
             >
               <span
-                className={cn("size-1.5 rounded-full", thread.state === "running" && "animate-pulse motion-reduce:animate-none")}
-                style={{ background: color }}
+                data-testid="workbench-card-dot"
+                className={cn("size-1.5 rounded-full", thread.state === "running" && "workbench-dot-pulse")}
+                style={{ "--workbench-dot": color, background: color } as CSSProperties}
                 aria-hidden="true"
               />
               {stateLabel(t, thread)}
