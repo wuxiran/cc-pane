@@ -26,6 +26,8 @@ vi.mock("@/components/panes/terminalClipboard", () => ({ resolveTerminalPastePay
 vi.mock("@/components/panes/terminalDrop", () => ({ isDropInsideTerminalHost: hoisted.inside }));
 
 import { composePrompt, TaskPromptInput } from "./TaskPromptInput";
+import { IS_MAC } from "@/components/panes/terminalViewHelpers";
+import { CLIPBOARD_INPUT_ATTR, INPUT_APP_MENU_PASTE_EVENT } from "@/utils/appMenuPaste";
 
 function setup(onSend = vi.fn(() => true)) {
   const hostRef = createRef<HTMLDivElement>();
@@ -137,6 +139,26 @@ describe("TaskPromptInput", () => {
     const { box } = setup();
     fireEvent.paste(box, { clipboardData: { types: ["text/plain"], items: [{ kind: "string", type: "text/plain" }], getData: () => "hello" } });
     expect(hoisted.resolvePaste).not.toHaveBeenCalled();
+  });
+
+  it("桌面端按 ⌘V / Ctrl+V：不等网页 paste 事件，直接读系统剪贴板的文字插进去", async () => {
+    hoisted.resolvePaste.mockResolvedValue({ kind: "text", text: "剪贴板里的话" });
+    const { box } = setup();
+    await waitFor(() => expect(box.getAttribute(CLIPBOARD_INPUT_ATTR)).toBe("true"));
+    const notCancelled = fireEvent.keyDown(box, { key: "v", metaKey: IS_MAC, ctrlKey: !IS_MAC });
+    expect(notCancelled).toBe(false);
+    expect(hoisted.resolvePaste).toHaveBeenCalledWith(null);
+    await waitFor(() => expect(box.value).toBe("剪贴板里的话"));
+  });
+
+  it("原生层转发的菜单粘贴：同样读系统剪贴板（复制的文件变成附件）", async () => {
+    hoisted.resolvePaste.mockResolvedValue({ kind: "file", text: "/c.md", filePaths: ["/c.md"] });
+    const { box } = setup();
+    await waitFor(() => expect(box.getAttribute(CLIPBOARD_INPUT_ATTR)).toBe("true"));
+    act(() => {
+      box.dispatchEvent(new CustomEvent(INPUT_APP_MENU_PASTE_EVENT));
+    });
+    expect(await screen.findByText("c.md")).toBeInTheDocument();
   });
 
   it("composePrompt：正文在前，路径另起一行（shell 引号）", () => {

@@ -89,6 +89,20 @@ pub async fn workbench_attach_session(
     .await
 }
 
+/// 面板把话发给了任务的会话：立刻记进脉络（不等 CLI 的 hook 回报）。
+#[tauri::command]
+pub async fn workbench_note_sent_prompt(
+    service: State<'_, Arc<WorkbenchService>>,
+    task_id: String,
+    session_id: Option<String>,
+    text: String,
+) -> AppResult<bool> {
+    blocking(&service, move |svc| {
+        svc.note_sent_prompt(&task_id, session_id.as_deref(), &text)
+    })
+    .await
+}
+
 /// 用户看到了这个会话（聚焦 / 带我去）：清「待验收」。
 #[tauri::command]
 pub async fn workbench_mark_seen(

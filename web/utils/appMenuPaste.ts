@@ -4,6 +4,9 @@ import { devDebugLog } from "@/utils/devLogger";
 
 export const APP_MENU_PASTE_EVENT = "cc-panes://menu-paste";
 export const TERMINAL_APP_MENU_PASTE_EVENT = "cc-panes-terminal-menu-paste";
+/** 自己读剪贴板（文件 / 截图 / 文字）的输入框：菜单粘贴转给它，不在这里只插纯文字。 */
+export const INPUT_APP_MENU_PASTE_EVENT = "cc-panes-input-menu-paste";
+export const CLIPBOARD_INPUT_ATTR = "data-cc-panes-clipboard-input";
 
 let installed = false;
 
@@ -64,6 +67,10 @@ export function installAppMenuPasteHandler(): void {
 
     const editable = editableTarget(active);
     if (!editable) return;
+    if (editable.getAttribute(CLIPBOARD_INPUT_ATTR) === "true") {
+      editable.dispatchEvent(new CustomEvent(INPUT_APP_MENU_PASTE_EVENT));
+      return;
+    }
 
     const text = await readClipboardText();
     insertTextIntoEditable(editable, text);

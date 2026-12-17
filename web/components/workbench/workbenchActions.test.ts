@@ -56,6 +56,8 @@ describe("workbenchActions", () => {
     const thread = makeThread({ id: "live", sessions: [makeSession({ sessionId: "s-live", alive: true })] });
     await expect(sendToTask(thread, "  再试一次  ", openTerminal)).resolves.toBe("sent");
     expect(mockInvoke).toHaveBeenCalledWith("submit_to_session", { sessionId: "s-live", text: "再试一次" });
+    // 发出去的话立刻进脉络，不等 CLI 回报。
+    expect(mockInvoke).toHaveBeenCalledWith("workbench_note_sent_prompt", { taskId: "live", sessionId: "s-live", text: "再试一次" });
     expect(openTerminal).not.toHaveBeenCalled();
   });
 
@@ -67,6 +69,7 @@ describe("workbenchActions", () => {
     });
     await expect(sendToTask(thread, "接着做", openTerminal)).resolves.toBe("resumed");
     expect(openTerminal).toHaveBeenCalledWith(expect.objectContaining({ resumeId: "resume-1", initialPrompt: "接着做" }));
+    expect(mockInvoke).toHaveBeenCalledWith("workbench_note_sent_prompt", { taskId: "dead", sessionId: null, text: "接着做" });
     expect(mockInvoke).not.toHaveBeenCalledWith("submit_to_session", expect.anything());
   });
 
@@ -75,6 +78,7 @@ describe("workbenchActions", () => {
     mockInvoke.mockImplementation((command: string) =>
       command === "submit_to_session" ? Promise.reject(new Error("gone")) : Promise.resolve(undefined));
     await expect(sendToTask(thread, "hi", vi.fn())).resolves.toBe("unavailable");
+    expect(mockInvoke).not.toHaveBeenCalledWith("workbench_note_sent_prompt", expect.anything());
   });
 
   it("从卡上开的终端把 launch id 登记到这张卡", async () => {

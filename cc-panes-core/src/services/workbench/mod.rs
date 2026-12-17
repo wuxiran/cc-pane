@@ -11,6 +11,7 @@ mod env;
 mod launches;
 mod ops;
 mod reconcile;
+mod sent;
 mod signals;
 mod split;
 pub mod state;
@@ -21,6 +22,8 @@ mod title;
 mod launches_tests;
 #[cfg(test)]
 mod reconcile_tests;
+#[cfg(test)]
+mod sent_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

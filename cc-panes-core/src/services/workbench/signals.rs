@@ -315,7 +315,10 @@ impl WorkbenchService {
             if let Some(text) = prompt {
                 let kind = if first_turn_of_task { "goal" } else { "step" };
                 let short = digest::truncate_chars(text, digest::FIELD_MAX_CHARS);
-                self.add_event(&task.id, now, kind, "user", &short, None, Some(session_id))?;
+                // 面板发出去时已经记过同一句（note_sent_prompt），hook 回报的就不再重复记。
+                if !self.is_sent_prompt_echo(&task.id, &short, now)? {
+                    self.add_event(&task.id, now, kind, "user", &short, None, Some(session_id))?;
+                }
             }
             task.id
         };
