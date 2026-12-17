@@ -31,6 +31,8 @@ export interface CanvasMenuHandlers {
   onTidy: () => void;
   onFit: () => void;
   onTakeMeThere: (thread: TaskThread) => void;
+  /** 弹出终端；会话已关就先续上再弹 */
+  onPopOut: (thread: TaskThread) => void;
   onOpenDetail: (thread: TaskThread) => void;
   onSetParent: (thread: TaskThread, parentId: string | null) => void;
   onMarkDone: (threads: TaskThread[]) => void;
@@ -178,7 +180,7 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
           </ContextMenuSubContent>
         </ContextMenuSub>
       ) : (
-        <ContextMenuItem disabled={!hasLive} onSelect={() => void popOutTaskSession(live[0].sessionId)}>
+        <ContextMenuItem disabled={thread.sessions.length === 0} onSelect={() => handlers.onPopOut(thread)}>
           {t("menu.popOut")}
         </ContextMenuItem>
       )}

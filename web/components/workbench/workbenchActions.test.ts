@@ -1,15 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { makeSession, makeThread } from "@/test/utils/workbenchFixtures";
+import { createPanel } from "@/lib/paneTree";
+import { createTab } from "@/stores/panes/createTab";
+import { usePanesStore } from "@/stores/usePanesStore";
+import type { OpenTerminalOptions } from "@/types";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { createDefaultModulePreferences, useModulePrefsStore } from "@/stores/useModulePrefsStore";
 import { useRightDockStore } from "@/stores/useRightDockStore";
 import { resetWorkbenchStoreForTests, useWorkbenchStore } from "@/stores/useWorkbenchStore";
-import { bindLaunchToTask, continueTask, openWorkbench, takeMeThere } from "./workbenchActions";
+import { bindLaunchToTask, continueTask, openWorkbench, popOutTask, takeMeThere } from "./workbenchActions";
 
+const popOut = vi.fn<(sessionId: string) => Promise<boolean>>();
 const focusNotificationSession = vi.fn<(sessionId: string) => Promise<boolean>>();
 vi.mock("@/components/notifications/notificationActions", () => ({
   focusNotificationSession: (sessionId: string) => focusNotificationSession(sessionId),
+  popOutOrFocusNotificationSession: (sessionId: string) => popOut(sessionId),
 }));
 
 const mockInvoke = invoke as ReturnType<typeof vi.fn>;
@@ -72,6 +78,27 @@ describe("workbenchActions", () => {
     focusNotificationSession.mockResolvedValueOnce(false);
     await expect(takeMeThere(live, openTerminal)).resolves.toBe("resumed");
     expect(openTerminal).toHaveBeenCalled();
+  });
+
+  it("弹出终端：会话还在就直接弹，不续接", async () => {
+    popOut.mockReset().mockResolvedValue(true);
+    const openTerminal = vi.fn();
+    await popOutTask(makeThread({ sessions: [makeSession({ sessionId: "live" })] }), openTerminal);
+    expect(popOut).toHaveBeenCalledWith("live");
+    expect(openTerminal).not.toHaveBeenCalled();
+  });
+
+  it("弹出终端：会话关了就续上，弹新会话再回到画布", async () => {
+    popOut.mockReset().mockResolvedValue(true);
+    useActivityBarStore.setState({ appViewMode: "home" });
+    const openTerminal = vi.fn((opts: OpenTerminalOptions) => {
+      opts.onLaunchId?.("launch-new");
+      const tab = createTab({ projectId: "p", projectPath: "/repo/alpha", sessionId: "new", launchId: "launch-new" });
+      usePanesStore.setState({ rootPane: createPanel(tab) });
+    });
+    await popOutTask(makeThread({ sessions: [makeSession({ sessionId: "old", alive: false, resumeId: "r-9" })] }), openTerminal);
+    expect(popOut).toHaveBeenCalledWith("new");
+    expect(useActivityBarStore.getState().appViewMode).toBe("home");
   });
 
   it("openWorkbench 切回首页工作台并飞到卡片", () => {
