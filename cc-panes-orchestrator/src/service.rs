@@ -2,7 +2,7 @@
 //! `McpToolHandler` 与宿主无关的全部 MCP 工具、REST handler、`build_router`、
 //! `mcp_auth_middleware`、`AppState` 与端口定义。桌面专属部分（组合根 `start()`、端口的
 //! Tauri 实现、Bot / Mesh / 浏览器工具的函数体）留在 src-tauri，经 `AppState` 的端口接进来；
-//! daemon 宿主（S8b）链接同一份代码。全部 131 个工具的声明都在本 crate（S8b-0），
+//! daemon 宿主（S8b）链接同一份代码。全部 133 个工具的声明都在本 crate（S8b-0），
 //! `tools/list` 只由本 crate 决定。
 //!
 //! 子模块沿用原来的 `use super::*` 组织：本文件的导入就是各子模块共用的作用域。
@@ -19,6 +19,8 @@ pub mod browser_control;
 pub mod browser_instruction;
 #[path = "service/desktop_owned/browser_tools.rs"]
 pub mod browser_tools;
+#[path = "service/ui/canvas.rs"]
+pub mod canvas;
 #[path = "service/context.rs"]
 pub mod context;
 #[path = "service/create_worktree.rs"]
@@ -437,6 +439,7 @@ impl McpToolHandler {
             + Self::ssh_machine_tool_router()
             + Self::github_tool_router()
             + Self::ui_files_tool_router()
+            + Self::canvas_tool_router()
             + Self::history_tool_router()
             + Self::session_io_tool_router()
             + Self::binding_tool_router()

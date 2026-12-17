@@ -112,7 +112,16 @@
     "openWorkbench": "Open workbench",
     "dismissPending": "Got it, dismiss",
     "moreFromSession": "{{count}} more from this session",
-    "bellLabelPending": "Notification center, {{count}} need you"
+    "bellLabelPending": "Notification center, {{count}} need you",
+    "doneTitle": "Finished",
+    "doneClearAll": "Mark all seen",
+    "doneLabel": "Done",
+    "failedLabel": "Failed",
+    "donePrompt": "You: {{prompt}}",
+    "doneDismiss": "Mark seen",
+    "pin": "Pin: stay open after jumping to an item",
+    "unpin": "Unpin",
+    "dragHint": "Drag to move, double-click to reset"
   },
   "preferences": {
     "layoutSound": "Sound for layout “{{name}}”",

@@ -32,6 +32,9 @@ pub const CORE_MCP_TOOLS: &[&str] = &[
     "workbench_list_tasks",
     "workbench_get_task",
     "workbench_create_task",
+    // 工作台画布（右侧 AI 面板等）：读 / 改画布
+    "canvas_get",
+    "canvas_edit",
     "create_todo",
     "update_todo",
     "query_todos",

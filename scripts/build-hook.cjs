@@ -22,6 +22,7 @@ const args = [
   "-p", "cc-panes-daemon",
   "-p", "cc-panes-web",
   "-p", "cc-wechat-mcp",
+  "-p", "cc-memory-mcp",
 ];
 if (profile === "release") {
   args.push("--release");

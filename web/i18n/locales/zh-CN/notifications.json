@@ -112,7 +112,16 @@
     "openWorkbench": "打开工作台",
     "dismissPending": "知道了，不用再提醒",
     "moreFromSession": "同会话还有 {{count}} 条",
-    "bellLabelPending": "通知中心，{{count}} 件事需要你"
+    "bellLabelPending": "通知中心，{{count}} 件事需要你",
+    "doneTitle": "任务完成",
+    "doneClearAll": "全部已看",
+    "doneLabel": "完成",
+    "failedLabel": "出错",
+    "donePrompt": "你：{{prompt}}",
+    "doneDismiss": "已看过",
+    "pin": "固定：点了去处理也不收起",
+    "unpin": "取消固定",
+    "dragHint": "拖动可移动，双击回到右下角"
   },
   "preferences": {
     "layoutSound": "布局「{{name}}」提示音",

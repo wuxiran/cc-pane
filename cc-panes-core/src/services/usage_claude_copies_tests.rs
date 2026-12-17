@@ -92,7 +92,9 @@ impl Fixture {
 }
 
 fn turn(id: &str, tokens: u64) -> String {
-    let now = chrono::Utc::now().to_rfc3339();
+    // 固定到秒：`to_rfc3339()` 的小数位随纳秒值在 3/6/9 位之间变，Windows 时钟粒度 100ns，
+    // 两次生成的长度常常不同，「换内容但保持文件大小」的测试就对不上。
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     format!(
         "{}\n{}\n",
         json!({"type":"user","uuid":format!("u-{id}"),"timestamp":now,"message":{"content":"hi"}}),

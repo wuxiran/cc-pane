@@ -42,6 +42,9 @@
   "fromChild": "子任务「{{title}}」在等你",
   "sessionCount": "{{count}} 个会话",
   "workerLabel": "worker · {{cli}}",
+  "workerFallback": "worker",
+  "workerOpen": "跳到 worker 会话：{{title}}（{{cli}}）",
+  "workerPhase": { "running": "在跑", "waiting": "等你", "idle": "空闲" },
   "noSession": "还没有会话",
   "pendingClaim": "等 {{cli}} 会话认领",
   "zoneTag": "工作空间",
@@ -60,17 +63,16 @@
     "hand": "抓手（拖动画布）",
     "newTask": "新建任务",
     "tidy": "整理",
-    "undo": "撤销",
-    "redo": "重做",
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "fit": "适应窗口",
     "zoomLevel": "当前缩放",
     "newZone": "区域框",
     "autoBindOn": "默认绑定：开（新建或拖进区域的卡自动绑定）",
+    "autoTidyOn": "自动整理：开（任务增减时自动重排；手动拖卡会关掉）",
+    "autoTidyOff": "自动整理：关（点一下打开并立即整理）",
     "autoBindOff": "默认绑定：关",
     "minimap": "小地图",
-    "history": "画布历史",
     "shortcuts": "快捷键说明"
   },
   "menu": {
@@ -138,7 +140,18 @@
     "rangeClosed": "第 {{from}}–{{to}} 轮",
     "rename": "点击改名",
     "noDigest": "还没有摘要，一轮结束后自动生成",
-    "dragHint": "拖动标题栏移动，拖右下角调整大小"
+    "dragHint": "拖动标题栏移动，拖右下角调整大小",
+    "input": {
+      "label": "给这个任务发消息",
+      "placeholder": "直接输入，回车发送，Shift+回车换行；可拖入文字、文件、图片，或粘贴截图 / 复制的文件",
+      "send": "发送",
+      "attachments": "附件",
+      "removeAttachment": "移除 {{name}}"
+    },
+    "repeatCount": "×{{count}}",
+    "newestFirst": "最新在前",
+    "oldestFirst": "最早在前",
+    "popOutHint": "弹出这个任务的终端；按住 Alt 点则跳到它所在的窗格"
   },
   "timelineCodes": {
     "waiting_input": "开始等你输入",
@@ -181,7 +194,9 @@
     "cancel": "取消",
     "noProjects": "还没有项目，先在侧栏添加一个",
     "attachRemote": "SSH 项目读不到本机文件，附件不会发过去",
-    "attach": "添加文件"
+    "attach": "添加文件",
+    "machine": "机器",
+    "machineLocal": "本机"
   },
   "recap": {
     "title": "回到「{{title}}」",
@@ -230,7 +245,8 @@
     "merged": "已合并回「{{title}}」",
     "nothingToUndo": "没有可撤销的操作",
     "split": "已拆出新任务「{{title}}」",
-    "sessionMoved": "会话已移到「{{title}}」"
+    "sessionMoved": "会话已移到「{{title}}」",
+    "sentToSession": "已发给会话"
   },
   "placeholders": {
     "schedule": "定时复查（后续版本）",
@@ -285,50 +301,11 @@
     "main": "主会话",
     "worker": "worker"
   },
-  "history": {
-    "move": "移动「{{title}}」",
-    "moveMany": "移动 {{count}} 张卡",
-    "moveWorkspaceZone": "移动工作空间区域",
-    "moveZone": "移动区域「{{name}}」（带 {{count}} 张绑定的卡）",
-    "resizeZone": "调整区域框大小",
-    "tidy": "整理画布",
-    "group": "绑定成组（{{count}} 张卡）",
-    "ungroup": "解散组「{{name}}」",
-    "bind": "{{count}} 张卡绑定到「{{name}}」",
-    "unbind": "解绑 {{count}} 张卡",
-    "arrange_row": "{{count}} 张卡排成行",
-    "arrange_column": "{{count}} 张卡排成列",
-    "arrange_grid": "{{count}} 张卡排成网格",
-    "newZone": "新建区域框",
-    "renameZone": "区域改名为「{{name}}」",
-    "removeZone": "删除区域框「{{name}}」",
-    "bindInside": "把「{{name}}」里的卡绑定成一组",
-    "unbindAll": "解绑「{{name}}」里所有卡片",
-    "arrangeZone": "整理区域「{{name}}」",
-    "removeFromCanvas": "从这张画布移出 {{count}} 张卡",
-    "markDone": "标记完成「{{title}}」",
-    "markDoneMany": "标记完成 {{count}} 张卡",
-    "reopen": "重新打开「{{title}}」",
-    "archive": "归档「{{title}}」",
-    "setParent": "把「{{title}}」设为子任务",
-    "clearParent": "「{{title}}」脱离父任务",
-    "rename": "改名为「{{title}}」",
-    "snooze": "稍后提醒「{{title}}」",
-    "unsnooze": "取消提醒「{{title}}」"
-  },
-  "historyPanel": {
-    "title": "这张画布的历史",
-    "empty": "这张画布还没有改动",
-    "undoTo": "撤回到这步之前",
-    "redoTo": "重做到这"
-  },
   "shortcuts": {
     "newTask": "新建任务",
     "fit": "适应视图",
     "select": "选择工具",
     "hand": "抓手工具",
-    "undo": "撤销",
-    "redo": "重做",
     "selectAll": "全选当前画布",
     "group": "选中的卡绑定成组",
     "ungroup": "解散选中的组",
@@ -345,5 +322,23 @@
     "locate": "定位",
     "showSwitch": "看切换图",
     "undo": "撤销"
+  },
+  "filter": {
+    "button": "筛选",
+    "active": "已筛掉 {{count}} 个",
+    "title": "只看勾选的主机、工作空间、项目",
+    "reset": "全部显示",
+    "empty": "还没有任务",
+    "selectAll": "全选",
+    "selectNone": "全不选",
+    "localHost": "本机",
+    "noWorkspace": "无工作空间",
+    "allHiddenTitle": "筛选后没有任务",
+    "allHiddenHint": "在左上角「筛选」里勾上要看的主机、工作空间或项目，或点「全部显示」。",
+    "groups": {
+      "host": "主机",
+      "workspace": "工作空间",
+      "project": "项目"
+    }
   }
 }

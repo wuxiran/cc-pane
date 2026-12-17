@@ -2,20 +2,69 @@ import { isSessionSnoozed, listenNotificationPreferences, useNotificationPrefere
 // 右下角统一通知中心：update 卡（置顶、保留独立状态机）+ 通知卡片栈 + 历史面板。
 // 职责：持有 fixed 定位容器；新通知过闸门后准入栈；调度自动消失。
 // 被闸门挡下的通知不丢——已在历史里（未读），StatusBar 铃铛 badge 可见。
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import UpdateNotification from "@/components/update/UpdateNotification";
 import { checkInterruptGateLive } from "@/lib/interruptGate";
 import { autoDismissMs, classifyNotification } from "@/lib/notificationTaxonomy";
 import { useNotificationStore } from "@/stores/useNotificationStore";
 import type { OpenTerminal } from "@/components/workbench/workbenchActions";
+import { clampOffset, useNotificationPanelStore } from "@/stores/useNotificationPanelStore";
 import NotificationHistoryPanel from "./NotificationHistoryPanel";
 import NotificationToastStack from "./NotificationToastStack";
+
+/** 默认贴右下角的边距（原 bottom-11 right-3）。 */
+const BASE = { right: 12, bottom: 44 };
 
 export default function NotificationCenter({ onOpenTerminal }: { onOpenTerminal?: OpenTerminal }) {
   const notifications = useNotificationStore((state) => state.notifications);
   const activeToastIds = useNotificationStore((state) => state.activeToastIds);
   const historyOpen = useNotificationStore((state) => state.historyOpen);
   const preferences = useNotificationPreferencesStore(s => s.preferences);
+  const offset = useNotificationPanelStore((state) => state.offset);
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  // 拖面板标题栏挪动整个通知区（面板与通知卡一起）；双击标题栏回到右下角
+  const onPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (event.button !== 0 || !target.closest("[data-notification-drag-handle]") || target.closest("button,input,textarea,a")) return;
+    const box = boxRef.current;
+    if (!box) return;
+    event.preventDefault();
+    const start = { x: event.clientX, y: event.clientY };
+    const from = useNotificationPanelStore.getState().offset;
+    const move = (e: PointerEvent) => {
+      const rect = box.getBoundingClientRect();
+      useNotificationPanelStore.getState().setOffset(
+        clampOffset(
+          { x: from.x + e.clientX - start.x, y: from.y + e.clientY - start.y },
+          { width: rect.width, height: rect.height },
+          { width: window.innerWidth, height: window.innerHeight },
+          BASE,
+        ),
+      );
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }, []);
+
+  // 窗口缩小后把拖远的位置收回来
+  useEffect(() => {
+    const refit = () => {
+      const box = boxRef.current;
+      if (!box) return;
+      const rect = box.getBoundingClientRect();
+      const store = useNotificationPanelStore.getState();
+      const next = clampOffset(store.offset, rect, { width: window.innerWidth, height: window.innerHeight }, BASE);
+      if (next.x !== store.offset.x || next.y !== store.offset.y) store.setOffset(next);
+    };
+    refit();
+    window.addEventListener("resize", refit);
+    return () => window.removeEventListener("resize", refit);
+  }, [historyOpen]);
   const preferencesReady = useNotificationPreferencesStore(s => s.ready);
   useEffect(() => {
     let stopped = false; let unlisten: (() => void) | null = null;
@@ -90,8 +139,17 @@ export default function NotificationCenter({ onOpenTerminal }: { onOpenTerminal?
 
   return (
     <div
+      ref={boxRef}
       data-testid="notification-center"
-      className="fixed bottom-11 right-3 z-40 flex w-[min(380px,calc(100vw-24px))] flex-col items-stretch gap-2"
+      className="fixed z-40 flex w-[min(380px,calc(100vw-24px))] flex-col items-stretch gap-2"
+      style={{ right: BASE.right, bottom: BASE.bottom, transform: offset.x || offset.y ? `translate(${offset.x}px, ${offset.y}px)` : undefined }}
+      onPointerDown={onPointerDown}
+      onDoubleClick={(event) => {
+        const target = event.target as HTMLElement;
+        if (target.closest("[data-notification-drag-handle]") && !target.closest("button")) {
+          useNotificationPanelStore.getState().setOffset({ x: 0, y: 0 });
+        }
+      }}
     >
       {historyOpen ? (
         <NotificationHistoryPanel onOpenTerminal={onOpenTerminal} />

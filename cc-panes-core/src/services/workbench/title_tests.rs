@@ -71,3 +71,67 @@ fn stored_noise_titles_are_rederived_from_prompts() {
         "正常标题"
     );
 }
+
+#[test]
+fn system_injected_prompts_have_no_user_text() {
+    use super::user_text;
+    assert_eq!(
+        user_text("<artifact-content-authored-by-others/>\nThe summarized conversation included …"),
+        None
+    );
+    assert_eq!(
+        user_text(
+            "This session is being continued from a previous conversation that ran out of context."
+        ),
+        None
+    );
+    assert_eq!(
+        user_text("<task-notification>\n<task-id>1</task-id>\n</task-notification>"),
+        None
+    );
+    assert_eq!(
+        user_text("<system-reminder>\nnote\n</system-reminder>"),
+        None
+    );
+    assert_eq!(user_text("   "), None);
+}
+
+#[test]
+fn wrappers_are_stripped_down_to_what_the_user_typed() {
+    use super::user_text;
+    assert_eq!(
+        user_text("<system-reminder>ctx</system-reminder>\n帮我看看这个报错").as_deref(),
+        Some("帮我看看这个报错")
+    );
+    assert_eq!(
+        user_text("<pasted_content id=\"5196\">\n一大段日志\n</pasted_content>\n好的 按这个改")
+            .as_deref(),
+        Some("好的 按这个改")
+    );
+    // 只有粘贴内容时留内容、去标签
+    assert_eq!(
+        user_text("<pasted_content id=\"af00\">任务：整理现场数据</pasted_content>").as_deref(),
+        Some("任务：整理现场数据")
+    );
+    assert_eq!(user_text("普通的一句话").as_deref(), Some("普通的一句话"));
+}
+
+#[test]
+fn stored_titles_starting_with_system_wrappers_are_rederived() {
+    use super::display_title;
+    let stored = "<task-notification> <task-id>9</task-id>…";
+    assert_eq!(
+        display_title(stored, ["真正的第一句"].into_iter()),
+        "真正的第一句"
+    );
+    let artifact =
+        "<artifact-content-authored-by-others/> The summarized conversation included Arti…";
+    assert_eq!(
+        display_title(artifact, ["正经标题"].into_iter()),
+        "正经标题"
+    );
+    assert_eq!(
+        super::title_from_prompt("<task-notification>x</task-notification>"),
+        None
+    );
+}

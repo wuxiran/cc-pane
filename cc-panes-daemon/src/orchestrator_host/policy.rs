@@ -1,7 +1,7 @@
 //! daemon 宿主的工具面策略与进门（docs/123 §8.4.1–8.4.2，S8b-1）。
 //!
 //! - [`DaemonSurfacePolicy`]：每个 MCP 工具、每条 REST 路由 / 挂载点在 daemon 上怎么处理。
-//!   只读与启动工具使用本任期的服务；桌面执行的 39 个（集合 D）由 `UiToolHost` 经 control 通道
+//!   只读与启动工具使用本任期的服务；桌面执行的 41 个（集合 D）由 `UiToolHost` 经 control 通道
 //!   转发给主桌面。**没列出的名字一律拒绝**（`liftedBy:
 //!   "unclassified"`）：新工具 / 新路由在 daemon 上默认不开放，`policy_tests` 逼作者分类。
 //! - [`GateAdmission`]：把本进程的 [`InflightGate`] 包成 crate 的 `Admission` 端口，

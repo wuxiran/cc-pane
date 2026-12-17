@@ -1,18 +1,22 @@
 // 布局条气泡层：没在看的布局下方浮一个气泡，写着你在那边最后说的话，
-// 颜色表示状态（蓝=在干活、琥珀=等你、绿=做完没看、红=出错）。
+// 颜色表示状态（蓝=在干活、琥珀=等你）。做完 / 出错没看的放在通知面板的「任务完成」里，不在这里浮着。
+// 只在分屏终端界面显示：首页 / 工作台下布局条下方就是画布，浮层会盖住内容。
 // 点 × 收起（标签里本来就有状态图标，不再另留圆点），悬停布局标签再展开；状态或输入一变就重新弹出。
 // 走 portal + fixed 定位：布局条本身 overflow-hidden，气泡放里面会被裁掉。
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useTerminalStatusStore } from "@/stores";
+import { useActivityBarStore, useTerminalStatusStore } from "@/stores";
 import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
 import { useNotificationStore } from "@/stores/useNotificationStore";
 import { waitingDetail } from "@/lib/notificationText";
 import type { PaneNode } from "@/types";
 import { pickLayoutBubble, type BubbleTone, type LayoutBubble } from "./layoutPromptBubble";
 import { fetchSessionPrompt, useSessionPromptBridge } from "./useSessionPromptBridge";
+
+/** 布局条只提醒还在进行的事。 */
+const BUBBLE_TONES: ReadonlySet<BubbleTone> = new Set(["waiting", "running"]);
 
 /** 每个会话只补读一次转录（之后靠新一轮开始时的刷新）。 */
 const requested = new Set<string>();
@@ -212,11 +216,12 @@ export default function LayoutPromptBubbles({
   const dismiss = useSessionPromptStore((s) => s.dismiss);
   const notifications = useNotificationStore((s) => s.notifications);
   const hoveredLayoutId = useHoveredLayoutTab();
+  const inPanes = useActivityBarStore((s) => s.appViewMode === "panes");
 
   const bubbles = useMemo(
     () =>
       layouts.flatMap((layout) => {
-        const bubble = pickLayoutBubble(layout.tree, statusMap, prompts, unseen);
+        const bubble = pickLayoutBubble(layout.tree, statusMap, prompts, unseen, BUBBLE_TONES);
         return bubble ? [{ layoutId: layout.id, bubble }] : [];
       }),
     [layouts, statusMap, prompts, unseen],
@@ -235,7 +240,7 @@ export default function LayoutPromptBubbles({
     }
   }, [missing]);
 
-  if (typeof document === "undefined" || bubbles.length === 0) return null;
+  if (typeof document === "undefined" || !inPanes || bubbles.length === 0) return null;
   return createPortal(
     <div data-testid="layout-prompt-bubbles" className="pointer-events-none fixed inset-0 z-40">
       {bubbles.map(({ layoutId, bubble }) => {

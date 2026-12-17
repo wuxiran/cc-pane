@@ -142,7 +142,13 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
     workerSessions(thread).forEach((session, index) => {
       const offset = workerOffset(index, thread);
       const id = `${WORKER_PREFIX}${thread.id}:${session.sessionId}`;
-      const workerData: WorkerData = { cli: session.cli, status: session.status, alive: session.alive };
+      const workerData: WorkerData = {
+        sessionId: session.sessionId,
+        cli: session.cli,
+        status: session.status,
+        alive: session.alive,
+        label: session.lastPrompt?.trim() || null,
+      };
       nodes.push({
         id,
         type: "worker",

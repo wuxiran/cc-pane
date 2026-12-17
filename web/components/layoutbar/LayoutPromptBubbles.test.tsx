@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPanel } from "@/lib/paneTree";
-import { useTerminalStatusStore } from "@/stores";
+import { useActivityBarStore, useTerminalStatusStore } from "@/stores";
 import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
 import { useNotificationStore } from "@/stores/useNotificationStore";
 import type { Tab } from "@/types";
@@ -17,6 +17,7 @@ function layoutTree(sessionId: string) {
 describe("LayoutPromptBubbles", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    useActivityBarStore.setState({ appViewMode: "panes" });
     const tabEl = document.createElement("button");
     tabEl.setAttribute("role", "tab");
     tabEl.dataset.layoutId = "L2";
@@ -57,13 +58,21 @@ describe("LayoutPromptBubbles", () => {
     expect(screen.getByTestId("layout-prompt-bubble")).toBeTruthy();
   });
 
-  it("状态变了（做完）气泡重新弹出并变色", () => {
+  it("不在分屏终端界面（首页 / 工作台）时不浮气泡", () => {
+    useActivityBarStore.setState({ appViewMode: "home" });
     render(<LayoutPromptBubbles layouts={[{ id: "L2", tree: layoutTree("s1") }]} onOpen={vi.fn()} />);
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    fireEvent.click(screen.getByTestId("layout-prompt-dismiss"));
     expect(screen.queryByTestId("layout-prompt-bubble")).toBeNull();
+  });
+
+  it("做完了不在布局条上留绿框（改到通知面板）", () => {
+    render(<LayoutPromptBubbles layouts={[{ id: "L2", tree: layoutTree("s1") }]} onOpen={vi.fn()} />);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(screen.getByTestId("layout-prompt-bubble").dataset.tone).toBe("running");
 
     act(() => {
       useTerminalStatusStore.setState({
@@ -71,7 +80,8 @@ describe("LayoutPromptBubbles", () => {
       });
       vi.advanceTimersByTime(500);
     });
-    expect(screen.getByTestId("layout-prompt-bubble").dataset.tone).toBe("done");
+    expect(useSessionPromptStore.getState().unseen.s1).toBe("done");
+    expect(screen.queryByTestId("layout-prompt-bubble")).toBeNull();
   });
 
   it("等你输入时写出在等什么；没有原话时状态只写一遍", () => {

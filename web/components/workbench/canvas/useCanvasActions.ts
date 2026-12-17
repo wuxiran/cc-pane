@@ -4,7 +4,7 @@
  */
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { tidyLayout, ZONE_GAP, type XY } from "@/lib/workbench/canvasLayout";
+import { type XY } from "@/lib/workbench/canvasLayout";
 import {
   addZone,
   arrange,
@@ -18,9 +18,9 @@ import {
   type ArrangeMode,
   type ManualZone,
 } from "@/lib/workbench/canvasBook";
+import { tidySheet } from "@/lib/workbench/canvasTidy";
 import type { TaskThread } from "@/types/workbench";
 import type { CanvasModel } from "./useCanvasModel";
-import type { HistoryLabelKey } from "./shortcuts";
 
 export const NEW_ZONE_SIZE = { width: 360, height: 240 };
 
@@ -46,6 +46,8 @@ export interface CanvasActions {
   removeFromCanvas: (taskIds: readonly string[]) => void;
   /** 整理；`aspect` 是画布容器的宽 / 高，整理结果按它分行，fitView 后正好铺满一屏。 */
   tidy: (threads: readonly TaskThread[], aspect?: number) => void;
+  /** 自动整理：同 tidy，跟着任务变化调用 */
+  autoTidyNow: (threads: readonly TaskThread[], aspect?: number) => void;
 }
 
 export function useCanvasActions(model: CanvasModel): CanvasActions {
@@ -53,23 +55,22 @@ export function useCanvasActions(model: CanvasModel): CanvasActions {
   return useMemo(() => {
     const zoneName = (zoneId: string) => model.sheet.zones.find((zone: ManualZone) => zone.id === zoneId)?.name ?? "";
     const titleOf = (taskId: string) => model.threads.find((thread) => thread.id === taskId)?.title ?? "";
-    const label = (key: HistoryLabelKey, options: Record<string, unknown> = {}) => t(`history.${key}`, options);
 
     return {
       group: (taskIds) => {
         if (taskIds.length === 0) return null;
         const result = groupTasks(model.sheet, taskIds, t("zones.newGroupName"), model.sizeOf);
         if (!result) return null;
-        model.commitSheet(model.sheet, result.sheet, label("group", { count: taskIds.length }));
+        model.commitSheet(model.sheet, result.sheet);
         return result.zoneId;
       },
       ungroup: (zoneId) =>
-        model.editSheet(label("ungroup", { name: zoneName(zoneId) }), (sheet) => removeZone(sheet, zoneId)),
+        model.editSheet((sheet) => removeZone(sheet, zoneId)),
       bind: (taskIds, zoneId) =>
-        model.editSheet(label("bind", { count: taskIds.length, name: zoneName(zoneId) }), (sheet) => bindTasks(sheet, taskIds, zoneId)),
-      unbind: (taskIds) => model.editSheet(label("unbind", { count: taskIds.length }), (sheet) => unbindTasks(sheet, taskIds)),
+        model.editSheet((sheet) => bindTasks(sheet, taskIds, zoneId)),
+      unbind: (taskIds) => model.editSheet((sheet) => unbindTasks(sheet, taskIds)),
       arrange: (taskIds, mode) =>
-        model.editSheet(label(`arrange_${mode}` as const, { count: taskIds.length }), (sheet) => ({
+        model.editSheet((sheet) => ({
           ...sheet,
           positions: arrange(sheet.positions, taskIds, mode, model.sizeOf),
         })),
@@ -80,23 +81,23 @@ export function useCanvasActions(model: CanvasModel): CanvasActions {
           ...NEW_ZONE_SIZE,
         };
         const result = addZone(model.sheet, rect, t("zones.newZoneName"));
-        model.commitSheet(model.sheet, result.sheet, label("newZone"));
+        model.commitSheet(model.sheet, result.sheet);
         return result.zoneId;
       },
       renameZone: (zoneId, name) => {
         if (!name.trim() || name.trim() === zoneName(zoneId)) return;
-        model.editSheet(label("renameZone", { name: name.trim() }), (sheet) => renameZone(sheet, zoneId, name));
+        model.editSheet((sheet) => renameZone(sheet, zoneId, name));
       },
       removeZone: (zoneId) =>
-        model.editSheet(label("removeZone", { name: zoneName(zoneId) }), (sheet) => removeZone(sheet, zoneId)),
+        model.editSheet((sheet) => removeZone(sheet, zoneId)),
       bindInside: (zoneId) =>
-        model.editSheet(label("bindInside", { name: zoneName(zoneId) }), (sheet) =>
+        model.editSheet((sheet) =>
           bindTasks(sheet, tasksInsideZone(sheet, zoneId, model.sizeOf), zoneId),
         ),
       unbindAll: (zoneId) =>
-        model.editSheet(label("unbindAll", { name: zoneName(zoneId) }), (sheet) => unbindTasks(sheet, boundTasks(sheet, zoneId))),
+        model.editSheet((sheet) => unbindTasks(sheet, boundTasks(sheet, zoneId))),
       arrangeZone: (zoneId) =>
-        model.editSheet(label("arrangeZone", { name: zoneName(zoneId) }), (sheet) => ({
+        model.editSheet((sheet) => ({
           ...sheet,
           positions: arrange(sheet.positions, boundTasks(sheet, zoneId), "grid", model.sizeOf),
         })),
@@ -108,17 +109,10 @@ export function useCanvasActions(model: CanvasModel): CanvasActions {
         const name = taskIds.length === 1 ? titleOf(taskIds[0]) : t("canvases.defaultName", { index: model.book.sheets.length });
         model.createSheet(name, taskIds);
       },
-      removeFromCanvas: (taskIds) => model.removeFromSheet(taskIds, label("removeFromCanvas", { count: taskIds.length })),
+      removeFromCanvas: (taskIds) => model.removeFromSheet(taskIds),
       // 整理只动没绑定的卡（绑定的跟着自己的框），整理好的放在所有区域框右边，不压到框上。
-      tidy: (threads, aspect) =>
-        model.editSheet(label("tidy"), (sheet) => {
-          const free = threads.filter((thread) => !sheet.bindings[thread.id]);
-          const laid = tidyLayout(free, { aspect });
-          const right = sheet.zones.length > 0 ? Math.max(...sheet.zones.map((zone) => zone.x + zone.width)) + ZONE_GAP : 0;
-          const positions = { ...sheet.positions };
-          for (const [id, at] of Object.entries(laid)) positions[id] = { x: at.x + right, y: at.y };
-          return { ...sheet, positions };
-        }),
+      tidy: (threads, aspect) => model.editSheet((sheet) => tidySheet(sheet, threads, aspect)),
+      autoTidyNow: (threads, aspect) => model.adjustSheet((sheet) => tidySheet(sheet, threads, aspect)),
     };
   }, [model, t]);
 }
