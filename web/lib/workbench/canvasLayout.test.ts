@@ -18,6 +18,7 @@ import {
   translate,
   WORKER_H,
   zoneRect,
+  ZONE_GAP,
   ZONE_HEADER,
   ZONE_PAD,
 } from "./canvasLayout";
@@ -131,6 +132,50 @@ describe("workbench canvas layout", () => {
 
     it("没有任务时返回空", () => {
       expect(tidyLayout([], { aspect: 2 })).toEqual({});
+    });
+
+    // 卡数参差的真实分布：每个区域不同高度。
+    const mixedZones = () =>
+      [1, 1, 3, 4, 3, 1, 2, 4, 1, 2, 5, 1, 3].map((count, zone) =>
+        Array.from({ length: count }, (_, card) =>
+          makeThread({
+            id: `m${zone}-${card}`,
+            project: { workspace: `mx-${String(zone).padStart(2, "0")}`, path: `/repo/m${zone}` },
+          }),
+        ),
+      );
+
+    it("卡数参差时区域互不相交，彼此至少隔 ZONE_GAP", () => {
+      const zones = mixedZones();
+      const rects = zoneRects(zones, tidyLayout(zones.flat(), { aspect: 16 / 9 }));
+      const grow = (r: { x: number; y: number; width: number; height: number }) => ({
+        x: r.x,
+        y: r.y,
+        w: r.width + ZONE_GAP - 1,
+        h: r.height + ZONE_GAP - 1,
+      });
+      for (let i = 0; i < rects.length; i += 1) {
+        for (let j = i + 1; j < rects.length; j += 1) {
+          expect(overlaps(grow(rects[i]), grow(rects[j]))).toBe(false);
+        }
+      }
+    });
+
+    it("矮区域下面不留空当：每个区域要么顶格，要么正上方隔 ZONE_GAP 就有别的区域", () => {
+      const zones = mixedZones();
+      const rects = zoneRects(zones, tidyLayout(zones.flat(), { aspect: 16 / 9 }));
+      const top = Math.min(...rects.map((rect) => rect.y));
+      for (const rect of rects) {
+        if (rect.y === top) continue;
+        const above = rects.some(
+          (other) =>
+            other !== rect
+            && other.x < rect.x + rect.width
+            && rect.x < other.x + other.width
+            && rect.y - (other.y + other.height) === ZONE_GAP,
+        );
+        expect(above).toBe(true);
+      }
     });
   });
 
