@@ -22,7 +22,7 @@ describe("useCanvasActions", () => {
     resetCanvasModelSharedState();
   });
 
-  it("绑定成组 → 解散，每步一条带说明的历史，可撤回", async () => {
+  it("绑定成组 → 解散", () => {
     const { result } = setup();
     let zoneId: string | null = null;
     act(() => {
@@ -30,15 +30,10 @@ describe("useCanvasActions", () => {
     });
     expect(zoneId).not.toBeNull();
     expect(result.current.model.sheet.bindings).toEqual({ a: zoneId, b: zoneId });
-    const entries = result.current.model.history.entries;
-    expect(entries[entries.length - 1].label).toBe("绑定成组（2 张卡）");
 
     act(() => result.current.actions.ungroup(zoneId!));
     expect(result.current.model.sheet.zones).toEqual([]);
     expect(result.current.model.sheet.bindings).toEqual({});
-
-    await act(() => result.current.model.history.undo());
-    expect(result.current.model.sheet.zones).toHaveLength(1);
   });
 
   it("排成行；整理只动没绑定的卡，放到所有区域框右边", () => {

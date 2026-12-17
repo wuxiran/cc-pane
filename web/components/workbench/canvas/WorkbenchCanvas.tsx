@@ -16,7 +16,7 @@ import "../workbench.css";
 import { useTranslation } from "react-i18next";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { cardSize, childSlot, nextFarMode, translate, type XY } from "@/lib/workbench/canvasLayout";
-import { boundTasks, commonZone, moveZone, rebindAfterMove, resizeZone, zoneAt, type CanvasSheet } from "@/lib/workbench/canvasBook";
+import { commonZone, moveZone, rebindAfterMove, resizeZone, zoneAt, type CanvasSheet } from "@/lib/workbench/canvasBook";
 import type { TaskThread } from "@/types/workbench";
 import { TaskCardNode } from "./TaskCardNode";
 import { ZoneNode } from "./ZoneNode";
@@ -83,7 +83,6 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   const latest = useRef(sheet);
   latest.current = sheet;
   const movedCards = useRef(new Set<string>());
-  const draggedFrame = useRef<string | null>(null);
   const byId = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
 
   useOnViewportChange({
@@ -102,7 +101,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
       onResizeEnd: () => {
         const before = resizeBase.current;
         resizeBase.current = null;
-        if (before && before !== latest.current) model.commitSheet(before, latest.current, t("history.resizeZone"));
+        if (before && before !== latest.current) model.commitSheet(before, latest.current);
       },
     }),
     [actions, model, t],
@@ -180,7 +179,6 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
               const origin = base.zones.find((zone) => zone.id === frameId);
               if (origin) {
                 next = moveZone(base, frameId, { x: change.position.x - origin.x, y: change.position.y - origin.y });
-                draggedFrame.current = frameId;
               }
             }
           } else if (change.id.startsWith(ZONE_PREFIX)) {
@@ -241,7 +239,6 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   const onDragStart = useCallback(() => {
     dragBase.current = latest.current;
     movedCards.current = new Set();
-    draggedFrame.current = null;
   }, []);
 
   const onDragStop = useCallback(() => {
@@ -250,24 +247,14 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     setDropZoneId(null);
     if (!before) return;
     const moved = [...movedCards.current];
-    const frameId = draggedFrame.current;
     movedCards.current = new Set();
-    draggedFrame.current = null;
     let after = latest.current;
     if (after === before) return;
     if (moved.length > 0) after = rebindAfterMove(after, moved, model.autoBind, model.sizeOf);
     // 手动拖了卡 = 想自己摆：关掉自动整理，否则下一次任务变化会把它拽回去。
     if (moved.length > 0 && model.autoTidy) model.setAutoTidy(false);
-    const zoneName = frameId ? before.zones.find((zone) => zone.id === frameId)?.name ?? "" : "";
-    const label = frameId
-      ? t("history.moveZone", { name: zoneName, count: boundTasks(before, frameId).length })
-      : moved.length === 1
-        ? t("history.move", { title: byId.get(moved[0])?.title ?? "" })
-        : moved.length > 1
-          ? t("history.moveMany", { count: moved.length })
-          : t("history.moveWorkspaceZone");
-    model.commitSheet(before, after, label);
-  }, [byId, model, t]);
+    model.commitSheet(before, after);
+  }, [model]);
 
   const fit = useCallback(() => void flow.fitView({ padding: 0.15, duration: 250 }), [flow]);
 
@@ -314,10 +301,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     if (target.closest("input,textarea,[contenteditable=true]")) return;
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
-    if (mod && key === "z") {
-      event.preventDefault();
-      void (event.shiftKey ? model.history.redo() : model.history.undo());
-    } else if (mod && key === "a") {
+    if (mod && key === "a") {
       event.preventDefault();
       setSelected(new Set(threads.map((thread) => thread.id)));
     } else if (mod && key === "g") {
@@ -442,7 +426,6 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             onNewTask={() => props.onNewTask({})}
             onNewZone={() => newZone(viewCenter())}
             onTidy={tidy}
-            history={model.history}
             autoBind={model.autoBind}
             onAutoBindChange={model.setAutoBind}
             autoTidy={model.autoTidy}
