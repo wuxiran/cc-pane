@@ -32,7 +32,7 @@ import { WorkbenchTimeline } from "./WorkbenchTimeline";
 import { WorkbenchSwitchGraph } from "./WorkbenchSwitchGraph";
 import { useTaskOperations } from "./useTaskOperations";
 import { stateColor } from "./stateStyle";
-import { bindLaunchToTask, popOutTask, takeMeThere } from "./workbenchActions";
+import { bindLaunchToTask, popOutTask, sendToTask, takeMeThere } from "./workbenchActions";
 import { useNow } from "./useNow";
 
 export type WorkbenchViewMode = SheetView;
@@ -124,7 +124,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
     setDialog({ draft: { parent: options.parent }, at: options.at });
   }, []);
 
-  const submitNewTask = async ({ request, initialPrompt }: NewTaskSubmit) => {
+  const submitNewTask = async ({ request, initialPrompt, launch }: NewTaskSubmit) => {
     const at = dialog?.at;
     const created = await ops.create(request);
     if (!created) return;
@@ -138,6 +138,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
         path: request.projectPath,
         workspaceName: request.workspaceName,
         cliTool: request.pendingCli,
+        ...launch,
         initialPrompt,
         onLaunchId: bindLaunchToTask(created.id),
       });
@@ -147,6 +148,11 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
   const handleTakeMeThere = useCallback((thread: TaskThread) => void takeMeThere(thread, onOpenTerminal), [onOpenTerminal]);
 
   const handlePopOut = useCallback((thread: TaskThread) => void popOutTask(thread, onOpenTerminal), [onOpenTerminal]);
+
+  const handleSend = useCallback(
+    async (thread: TaskThread, text: string) => (await sendToTask(thread, text, onOpenTerminal)) !== "unavailable",
+    [onOpenTerminal],
+  );
 
   const handleMakeParent = useCallback(
     (children: TaskThread[]) => {
@@ -361,6 +367,9 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
             onReopen={(thread) => void ops.reopen(thread)}
             onRefreshDigest={(thread) => void ops.refreshDigest(thread)}
             onRename={(thread, title) => void ops.rename(thread, title)}
+            onSend={handleSend}
+            onPopOut={handlePopOut}
+            onSnooze={handleSnooze}
           />
         )}
       </div>

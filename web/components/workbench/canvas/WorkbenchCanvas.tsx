@@ -221,6 +221,10 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
           }
           return next;
         });
+        // 详情面板跟着选中走：框选 / Shift 多选时显示最后选中的那张。
+        const added = selectChanges.filter((change) => change.selected).map((change) => change.id);
+        const last = added[added.length - 1];
+        if (last && last !== props.selectedTaskId) props.onSelectTask(last);
       }
       // 拖卡时高亮放下会绑定的区域框
       const first = movedCards.current.values().next().value as string | undefined;
@@ -231,7 +235,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         setDropZoneId(hit?.id ?? null);
       }
     },
-    [byId, graph, model],
+    [byId, graph, model, props.selectedTaskId, props.onSelectTask],
   );
 
   const onDragStart = useCallback(() => {

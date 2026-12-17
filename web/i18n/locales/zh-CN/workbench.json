@@ -143,7 +143,18 @@
     "rangeClosed": "第 {{from}}–{{to}} 轮",
     "rename": "点击改名",
     "noDigest": "还没有摘要，一轮结束后自动生成",
-    "dragHint": "拖动标题栏移动，拖右下角调整大小"
+    "dragHint": "拖动标题栏移动，拖右下角调整大小",
+    "input": {
+      "label": "给这个任务发消息",
+      "placeholder": "直接输入，回车发送，Shift+回车换行；可拖入文字、文件、图片，或粘贴截图 / 复制的文件",
+      "send": "发送",
+      "attachments": "附件",
+      "removeAttachment": "移除 {{name}}"
+    },
+    "repeatCount": "×{{count}}",
+    "newestFirst": "最新在前",
+    "oldestFirst": "最早在前",
+    "popOutHint": "弹出这个任务的终端；按住 Alt 点则跳到它所在的窗格"
   },
   "timelineCodes": {
     "waiting_input": "开始等你输入",
@@ -186,7 +197,9 @@
     "cancel": "取消",
     "noProjects": "还没有项目，先在侧栏添加一个",
     "attachRemote": "SSH 项目读不到本机文件，附件不会发过去",
-    "attach": "添加文件"
+    "attach": "添加文件",
+    "machine": "机器",
+    "machineLocal": "本机"
   },
   "recap": {
     "title": "回到「{{title}}」",
@@ -235,7 +248,8 @@
     "merged": "已合并回「{{title}}」",
     "nothingToUndo": "没有可撤销的操作",
     "split": "已拆出新任务「{{title}}」",
-    "sessionMoved": "会话已移到「{{title}}」"
+    "sessionMoved": "会话已移到「{{title}}」",
+    "sentToSession": "已发给会话"
   },
   "placeholders": {
     "schedule": "定时复查（后续版本）",
