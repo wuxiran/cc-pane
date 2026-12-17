@@ -69,6 +69,10 @@ export interface CanvasModel {
   setPanel: (panel: PanelRect) => void;
   autoBind: boolean;
   setAutoBind: (value: boolean) => void;
+  autoTidy: boolean;
+  setAutoTidy: (value: boolean) => void;
+  /** 改当前画布但不进历史（自动整理用：它是跟着任务变化走的，不该占撤销步） */
+  adjustSheet: (mutate: (sheet: CanvasSheet) => CanvasSheet) => void;
   switchSheet: (id: string) => void;
   createSheet: (name: string, taskIds?: readonly string[]) => string;
   renameSheet: (id: string, name: string) => void;
@@ -219,6 +223,11 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
 
   const setPanel = useCallback((panel: PanelRect) => setBook((current) => ({ ...current, panel })), []);
   const setAutoBind = useCallback((value: boolean) => setBook((current) => ({ ...current, autoBind: value })), []);
+  const setAutoTidy = useCallback((value: boolean) => setBook((current) => ({ ...current, autoTidy: value })), []);
+  const adjustSheet = useCallback(
+    (mutate: (current: CanvasSheet) => CanvasSheet) => updateSheet(sheetId, mutate),
+    [sheetId, updateSheet],
+  );
   const switchSheet = useCallback(
     (id: string) => setBook((current) => (current.sheets.some((item) => item.id === id) ? { ...current, activeId: id } : current)),
     [],
@@ -262,6 +271,9 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
       setPanel,
       autoBind: book.autoBind,
       setAutoBind,
+      autoTidy: book.autoTidy,
+      setAutoTidy,
+      adjustSheet,
       switchSheet,
       createSheet: createSheetFn,
       renameSheet: renameSheetFn,
@@ -275,7 +287,7 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
     }),
     [
       book, sheet, threads, sizeOf, setSheet, commitSheet, editSheet, setPositions, commitPositions, reserveSlot,
-      setViewport, setView, setPanel, setAutoBind, switchSheet, createSheetFn, renameSheetFn, closeSheetFn,
+      setViewport, setView, setPanel, setAutoBind, setAutoTidy, adjustSheet, switchSheet, createSheetFn, renameSheetFn, closeSheetFn,
       restoreSheetFn, addToSheet, removeFromSheet, flashing, flash, history,
     ],
   );

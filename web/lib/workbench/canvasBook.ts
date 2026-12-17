@@ -58,6 +58,8 @@ export interface CanvasBook {
   closed: CanvasSheet[];
   /** 默认绑定：卡片新建在区域里、或拖进区域，自动绑定 */
   autoBind: boolean;
+  /** 自动整理：任务增删、卡片尺寸变了就重新整理（手动拖卡会关掉它） */
+  autoTidy: boolean;
   panel: PanelRect | null;
 }
 
@@ -77,6 +79,7 @@ export function emptyBook(): CanvasBook {
     sheets: [emptySheet(ALL_CANVAS_ID, "", null)],
     closed: [],
     autoBind: true,
+    autoTidy: true,
     panel: null,
   };
 }
@@ -162,6 +165,7 @@ export function parseBook(raw: string | null, legacy: string | null = null): Can
       sheets: ordered,
       closed,
       autoBind: value.autoBind !== false,
+      autoTidy: value.autoTidy !== false,
       panel,
     };
   } catch {
@@ -491,3 +495,4 @@ export function arrange(
   });
   return out;
 }
+

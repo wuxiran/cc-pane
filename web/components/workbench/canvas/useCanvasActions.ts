@@ -4,7 +4,7 @@
  */
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { tidyLayout, ZONE_GAP, type XY } from "@/lib/workbench/canvasLayout";
+import { type XY } from "@/lib/workbench/canvasLayout";
 import {
   addZone,
   arrange,
@@ -18,6 +18,7 @@ import {
   type ArrangeMode,
   type ManualZone,
 } from "@/lib/workbench/canvasBook";
+import { tidySheet } from "@/lib/workbench/canvasTidy";
 import type { TaskThread } from "@/types/workbench";
 import type { CanvasModel } from "./useCanvasModel";
 import type { HistoryLabelKey } from "./shortcuts";
@@ -46,6 +47,8 @@ export interface CanvasActions {
   removeFromCanvas: (taskIds: readonly string[]) => void;
   /** 整理；`aspect` 是画布容器的宽 / 高，整理结果按它分行，fitView 后正好铺满一屏。 */
   tidy: (threads: readonly TaskThread[], aspect?: number) => void;
+  /** 自动整理：同 tidy，但不进撤销历史 */
+  autoTidyNow: (threads: readonly TaskThread[], aspect?: number) => void;
 }
 
 export function useCanvasActions(model: CanvasModel): CanvasActions {
@@ -110,15 +113,8 @@ export function useCanvasActions(model: CanvasModel): CanvasActions {
       },
       removeFromCanvas: (taskIds) => model.removeFromSheet(taskIds, label("removeFromCanvas", { count: taskIds.length })),
       // 整理只动没绑定的卡（绑定的跟着自己的框），整理好的放在所有区域框右边，不压到框上。
-      tidy: (threads, aspect) =>
-        model.editSheet(label("tidy"), (sheet) => {
-          const free = threads.filter((thread) => !sheet.bindings[thread.id]);
-          const laid = tidyLayout(free, { aspect });
-          const right = sheet.zones.length > 0 ? Math.max(...sheet.zones.map((zone) => zone.x + zone.width)) + ZONE_GAP : 0;
-          const positions = { ...sheet.positions };
-          for (const [id, at] of Object.entries(laid)) positions[id] = { x: at.x + right, y: at.y };
-          return { ...sheet, positions };
-        }),
+      tidy: (threads, aspect) => model.editSheet(label("tidy"), (sheet) => tidySheet(sheet, threads, aspect)),
+      autoTidyNow: (threads, aspect) => model.adjustSheet((sheet) => tidySheet(sheet, threads, aspect)),
     };
   }, [model, t]);
 }

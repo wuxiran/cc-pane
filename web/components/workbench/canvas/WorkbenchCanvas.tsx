@@ -28,6 +28,7 @@ import { CanvasContextMenu, type CanvasMenuHandlers, type MenuTarget } from "./C
 import { SelectionToolbar } from "./SelectionToolbar";
 import type { CanvasActions } from "./useCanvasActions";
 import type { CanvasModel } from "./useCanvasModel";
+import { useAutoTidy } from "./useAutoTidy";
 import { stateColor } from "../stateStyle";
 
 const NODE_TYPES: NodeTypes = { task: TaskCardNode, zone: ZoneNode, worker: WorkerNode, frame: FrameNode };
@@ -251,6 +252,8 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     let after = latest.current;
     if (after === before) return;
     if (moved.length > 0) after = rebindAfterMove(after, moved, model.autoBind, model.sizeOf);
+    // 手动拖了卡 = 想自己摆：关掉自动整理，否则下一次任务变化会把它拽回去。
+    if (moved.length > 0 && model.autoTidy) model.setAutoTidy(false);
     const zoneName = frameId ? before.zones.find((zone) => zone.id === frameId)?.name ?? "" : "";
     const label = frameId
       ? t("history.moveZone", { name: zoneName, count: boundTasks(before, frameId).length })
@@ -264,14 +267,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const fit = useCallback(() => void flow.fitView({ padding: 0.15, duration: 250 }), [flow]);
 
-  // 整理按画布容器的宽高比分行，再 fitView 让结果铺满一屏（工具栏「整理」与右键「整理画布」都走这里）。
-  const tidy = useCallback(() => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    const width = rect && rect.width > 0 ? rect.width : window.innerWidth;
-    const height = rect && rect.height > 0 ? rect.height : window.innerHeight;
-    actions.tidy(threads, width > 0 && height > 0 ? width / height : undefined);
-    window.setTimeout(() => void flow.fitView({ padding: 0.1, duration: 200 }), 50);
-  }, [actions, flow, threads]);
+  const { tidy, setAutoTidy } = useAutoTidy({ model, actions, flow, threads, containerRef, dragBase });
 
   const viewCenter = useCallback((): XY => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -445,6 +441,8 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             history={model.history}
             autoBind={model.autoBind}
             onAutoBindChange={model.setAutoBind}
+            autoTidy={model.autoTidy}
+            onAutoTidyChange={setAutoTidy}
             minimap={minimap}
             onMinimapChange={setMinimap}
             helpOpen={helpOpen}
