@@ -5,6 +5,7 @@ import {
   History,
   Keyboard,
   LayoutGrid,
+  WandSparkles,
   Magnet,
   Map as MapIcon,
   Maximize,
@@ -34,6 +35,8 @@ interface CanvasToolbarProps {
   history: CanvasHistory;
   autoBind: boolean;
   onAutoBindChange: (value: boolean) => void;
+  autoTidy: boolean;
+  onAutoTidyChange: (value: boolean) => void;
   minimap: boolean;
   onMinimapChange: (value: boolean) => void;
   helpOpen: boolean;
@@ -106,6 +109,15 @@ export function CanvasToolbar(props: CanvasToolbarProps) {
       <span className="mx-1 h-5 w-px bg-[var(--app-border)]" aria-hidden="true" />
       <IconTooltipButton label={t("toolbar.tidy")} onClick={props.onTidy}>
         <LayoutGrid className={ICON} />
+      </IconTooltipButton>
+      <IconTooltipButton
+        label={props.autoTidy ? t("toolbar.autoTidyOn") : t("toolbar.autoTidyOff")}
+        aria-pressed={props.autoTidy}
+        data-testid="workbench-autotidy-toggle"
+        className={toolClass(props.autoTidy)}
+        onClick={() => props.onAutoTidyChange(!props.autoTidy)}
+      >
+        <WandSparkles className={ICON} />
       </IconTooltipButton>
       <IconTooltipButton label={t("toolbar.undo")} kbd={`${MOD}Z`} disabled={!props.history.canUndo} onClick={() => void props.history.undo()}>
         <Undo2 className={ICON} />

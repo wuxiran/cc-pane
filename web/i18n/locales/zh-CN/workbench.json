@@ -68,6 +68,8 @@
     "zoomLevel": "当前缩放",
     "newZone": "区域框",
     "autoBindOn": "默认绑定：开（新建或拖进区域的卡自动绑定）",
+    "autoTidyOn": "自动整理：开（任务增减时自动重排；手动拖卡会关掉）",
+    "autoTidyOff": "自动整理：关（点一下打开并立即整理）",
     "autoBindOff": "默认绑定：关",
     "minimap": "小地图",
     "history": "画布历史",

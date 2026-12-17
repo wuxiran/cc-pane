@@ -68,6 +68,8 @@
     "zoomLevel": "Current zoom",
     "newZone": "Zone frame",
     "autoBindOn": "Auto-bind: on (cards created in or dragged into a zone are bound)",
+    "autoTidyOn": "Auto-tidy: on (re-arranges as tasks come and go; dragging a card turns it off)",
+    "autoTidyOff": "Auto-tidy: off (click to turn on and tidy now)",
     "autoBindOff": "Auto-bind: off",
     "minimap": "Minimap",
     "history": "Canvas history",
