@@ -137,6 +137,23 @@ describe("WorkbenchView", () => {
     await waitFor(() => expect(screen.queryByTestId("workbench-frame")).not.toBeInTheDocument());
   });
 
+  it("选中的卡不在画布上了就不再算选中：右键仍是单卡菜单", async () => {
+    renderView();
+    await screen.findByText("Fix login flow");
+    act(() => {
+      fireEvent.keyDown(screen.getByTestId("workbench-canvas"), { key: "a", metaKey: true });
+    });
+    await screen.findByTestId("workbench-selection-toolbar");
+    act(() => {
+      useWorkbenchStore.setState((state) => ({ threads: state.threads.filter((item) => item.id !== "a") }));
+    });
+    await waitFor(() => expect(screen.queryByText("Fix login flow")).not.toBeInTheDocument());
+    await act(async () => {
+      fireEvent.contextMenu(screen.getByText("Write release notes"));
+    });
+    expect(await screen.findByTestId("workbench-card-menu")).toBeInTheDocument();
+  });
+
   it("画布多标签：新建的画布是空的，加到画布后出现；关闭进回收站", async () => {
     renderView();
     await screen.findByText("Fix login flow");

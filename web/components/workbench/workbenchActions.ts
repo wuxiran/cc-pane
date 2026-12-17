@@ -8,9 +8,11 @@ import { focusNotificationSession, popOutOrFocusNotificationSession } from "@/co
 import { workbenchService } from "@/services/workbenchService";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { useModulePrefsStore } from "@/stores/useModulePrefsStore";
+import { usePanesStore } from "@/stores/usePanesStore";
 import { useRightDockStore } from "@/stores/useRightDockStore";
 import { useWorkbenchStore, type WorkbenchFocusView } from "@/stores/useWorkbenchStore";
 import { isUnseen } from "@/lib/workbench/seen";
+import { collectPanels, collectTerminalLeaves, eachLayoutTreeWithStarred } from "@/lib/paneTree";
 import { resumableSession, targetSession } from "@/lib/workbench/threads";
 import type { OpenTerminalOptions } from "@/types";
 import { isWorkbenchShownInDock } from "./workbenchDock";
@@ -58,7 +60,11 @@ export function bindLaunchToTask(taskId: string): (launchId: string) => void {
  * 会话都关了：用最近一个可续接的会话 resume；没有就在原项目里用同一个 CLI 开新会话。
  * 还没开始过的手建卡：先重开认领窗口，新会话提交第一句话时认领这张卡（而不是另建一张）。
  */
-export async function continueTask(thread: TaskThread, openTerminal: OpenTerminal | undefined): Promise<TakeMeThereResult> {
+export async function continueTask(
+  thread: TaskThread,
+  openTerminal: OpenTerminal | undefined,
+  onLaunch?: (launchId: string) => void,
+): Promise<TakeMeThereResult> {
   if (!openTerminal) {
     toast.error(i18n.t("workbench:errors.noLiveSession"));
     return "unavailable";
@@ -75,7 +81,10 @@ export async function continueTask(thread: TaskThread, openTerminal: OpenTermina
     workspaceName: thread.project.workspace ?? undefined,
     cliTool,
     resumeId: resumable?.resumeId ?? undefined,
-    onLaunchId: bindLaunchToTask(thread.id),
+    onLaunchId: (launchId) => {
+      bindLaunchToTask(thread.id)(launchId);
+      onLaunch?.(launchId);
+    },
   });
   useActivityBarStore.getState().setAppViewMode("panes");
   return "resumed";
@@ -110,6 +119,47 @@ export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTermina
 export async function popOutTaskSession(sessionId: string): Promise<void> {
   if (await popOutOrFocusNotificationSession(sessionId, i18n.getFixedT(null, "notifications"))) markSeen(sessionId);
   else toast.error(i18n.t("workbench:errors.noLiveSession"));
+}
+
+const RESUME_WAIT_MS = 20_000;
+const RESUME_POLL_MS = 200;
+
+/** 续接出来的会话：同一次启动，或同一个对话被放回桌面；旧会话 id 不算。 */
+function findResumedSession(launchId: string | null, resumeId: string | null, old: ReadonlySet<string>): string | null {
+  let found: string | null = null;
+  eachLayoutTreeWithStarred(usePanesStore.getState(), (tree) => {
+    for (const panel of collectPanels(tree)) {
+      for (const tab of panel.tabs) {
+        for (const leaf of collectTerminalLeaves(tab.terminalRootPane)) {
+          if (!leaf.sessionId || old.has(leaf.sessionId)) continue;
+          if ((launchId && leaf.launchId === launchId) || (resumeId && leaf.resumeId === resumeId)) found ??= leaf.sessionId;
+        }
+      }
+    }
+  });
+  return found;
+}
+
+/** 弹出任务的终端：会话还在就直接弹；已经关了就先续上，等终端起来再弹，然后回到画布。 */
+export async function popOutTask(thread: TaskThread, openTerminal: OpenTerminal | undefined): Promise<void> {
+  const live = thread.sessions.find((session) => session.alive);
+  if (live) return popOutTaskSession(live.sessionId);
+  const view = useActivityBarStore.getState().appViewMode;
+  const old = new Set(thread.sessions.map((session) => session.sessionId));
+  const resumeId = resumableSession(thread)?.resumeId ?? null;
+  let launchId: string | null = null;
+  if ((await continueTask(thread, openTerminal, (id) => (launchId = id))) !== "resumed") return;
+  const deadline = Date.now() + RESUME_WAIT_MS;
+  while (Date.now() < deadline) {
+    const sessionId = findResumedSession(launchId, resumeId, old);
+    if (sessionId) {
+      await popOutTaskSession(sessionId);
+      // 续接时必须切到分屏终端才会启动；等待期间用户自己切走了就不动
+      if (useActivityBarStore.getState().appViewMode === "panes") useActivityBarStore.getState().setAppViewMode(view);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, RESUME_POLL_MS));
+  }
 }
 
 /**

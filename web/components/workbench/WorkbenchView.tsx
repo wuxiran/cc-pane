@@ -32,7 +32,7 @@ import { WorkbenchTimeline } from "./WorkbenchTimeline";
 import { WorkbenchSwitchGraph } from "./WorkbenchSwitchGraph";
 import { useTaskOperations } from "./useTaskOperations";
 import { stateColor } from "./stateStyle";
-import { bindLaunchToTask, takeMeThere } from "./workbenchActions";
+import { bindLaunchToTask, popOutTask, takeMeThere } from "./workbenchActions";
 import { useNow } from "./useNow";
 
 export type WorkbenchViewMode = SheetView;
@@ -145,6 +145,8 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
   };
 
   const handleTakeMeThere = useCallback((thread: TaskThread) => void takeMeThere(thread, onOpenTerminal), [onOpenTerminal]);
+
+  const handlePopOut = useCallback((thread: TaskThread) => void popOutTask(thread, onOpenTerminal), [onOpenTerminal]);
 
   const handleMakeParent = useCallback(
     (children: TaskThread[]) => {
@@ -289,6 +291,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
               ephemeralViewport={compact}
               onNewTask={openNewTask}
               onTakeMeThere={handleTakeMeThere}
+              onPopOut={handlePopOut}
               onSetParent={(thread, parentId) => void ops.setParent(thread, parentId)}
               onMarkDone={(list) => void ops.markDone(list)}
               onReopen={(thread) => void ops.reopen(thread)}
