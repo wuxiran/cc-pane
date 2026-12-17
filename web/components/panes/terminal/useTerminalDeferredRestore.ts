@@ -22,6 +22,7 @@ import {
 } from "../terminalRestoreQueue";
 import { syncTerminalGeometry } from "../terminalSessionGeometry";
 import { findLiveSavedSessionId } from "../terminalViewHelpers";
+import { consumeFirstPrompt, pendingFirstPrompt } from "./terminalFirstPrompt";
 import {
   claimViewSession,
   mayKillCreatedSession,
@@ -233,6 +234,8 @@ export function useTerminalDeferredRestore({
             console.info(`[TerminalView] Deferred restore: creating PTY for ${props.projectPath}`);
             const backfillStartTime = new Date().toISOString();
             let createdLaunchId: string | undefined;
+            // 新标签落在隐藏布局、在此首次创建时仍要带首句；真正的恢复拿到 undefined（防重放）。
+            const firstPrompt = pendingFirstPrompt(props);
             const launchSession = async () => {
               logRestoreEvent("activation.restore-barrier.begin");
               await waitForTerminalRestoreBarrierWithDeadline();
@@ -285,7 +288,7 @@ export function useTerminalDeferredRestore({
                 resumeId: effectiveResumeId,
                 skipMcp: props.skipMcp,
                 appendSystemPrompt: props.appendSystemPrompt,
-                // deferred restore 是恢复路径：不携带 initialPrompt（防重放）
+                initialPrompt: firstPrompt,
                 yoloMode: props.yoloMode,
                 adapterOptions: props.adapterOptions,
                 ssh: props.ssh,
@@ -343,6 +346,7 @@ export function useTerminalDeferredRestore({
             });
             logRestoreEvent("activation.create.end", { createdSessionId: sessionId });
             onSessionCreatedRef.current(sessionId);
+            consumeFirstPrompt(props.tabId, firstPrompt);
             if (createdLaunchId && props.tabId && props.paneId) {
               usePanesStore.getState().syncTerminalProviderAccount(props.tabId, props.paneId, createdLaunchId);
             }
