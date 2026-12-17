@@ -9,7 +9,7 @@ import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { createDefaultModulePreferences, useModulePrefsStore } from "@/stores/useModulePrefsStore";
 import { useRightDockStore } from "@/stores/useRightDockStore";
 import { resetWorkbenchStoreForTests, useWorkbenchStore } from "@/stores/useWorkbenchStore";
-import { bindLaunchToTask, continueTask, openWorkbench, popOutTask, takeMeThere } from "./workbenchActions";
+import { bindLaunchToTask, continueTask, focusTaskSession, openWorkbench, popOutTask, takeMeThere } from "./workbenchActions";
 
 const popOut = vi.fn<(sessionId: string) => Promise<boolean>>();
 const focusNotificationSession = vi.fn<(sessionId: string) => Promise<boolean>>();
@@ -28,6 +28,18 @@ describe("workbenchActions", () => {
     focusNotificationSession.mockReset();
     useRightDockStore.setState({ visible: false, activeView: "chat" });
     useModulePrefsStore.setState({ preferences: createDefaultModulePreferences() });
+  });
+
+  it("worker 小条：能跳到窗格就跳，找不到窗格再弹出独立终端", async () => {
+    focusNotificationSession.mockResolvedValueOnce(true);
+    await focusTaskSession("w1");
+    expect(focusNotificationSession).toHaveBeenCalledWith("w1");
+    expect(popOut).not.toHaveBeenCalled();
+
+    focusNotificationSession.mockResolvedValueOnce(false);
+    popOut.mockResolvedValueOnce(true);
+    await focusTaskSession("w2");
+    expect(popOut).toHaveBeenCalledWith("w2");
   });
 
   it("还没开始的手建卡：先重开认领窗口，再用记下的 CLI 开会话", async () => {

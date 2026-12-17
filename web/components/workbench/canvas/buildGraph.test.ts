@@ -12,6 +12,29 @@ const base = {
   onMarkDone: vi.fn(),
 };
 
+describe("buildGraph · worker 小条", () => {
+  it("带上会话 id 和 worker 自己的最后一次输入；进程已退出的不画", () => {
+    const thread = makeThread({
+      id: "t",
+      sessions: [
+        makeSession({ sessionId: "live", role: "worker", lastPrompt: "  实现登录页  ", status: "thinking" }),
+        makeSession({ sessionId: "dead", role: "worker", alive: false }),
+      ],
+    });
+    const graph = buildGraph([thread], { ...base, positions: { t: { x: 0, y: 0 } } });
+    const workers = graph.nodes.filter((node) => node.type === "worker");
+    expect(workers.map((node) => node.id)).toEqual([`${WORKER_PREFIX}t:live`]);
+    expect(workers[0].data).toMatchObject({ sessionId: "live", label: "实现登录页", status: "thinking", cli: "claude" });
+    expect(graph.edges.some((edge) => edge.id.includes("dead"))).toBe(false);
+  });
+
+  it("已完成的任务下面不挂 worker", () => {
+    const thread = makeThread({ id: "t", state: "done", sessions: [makeSession({ role: "worker" })] });
+    const graph = buildGraph([thread], { ...base, positions: { t: { x: 0, y: 0 } } });
+    expect(graph.nodes.some((node) => node.type === "worker")).toBe(false);
+  });
+});
+
 describe("buildGraph", () => {
   const parent = makeThread({ id: "p", relations: { children: ["c"] } });
   const child = makeThread({ id: "c", relations: { parent: "p" }, sessions: [makeSession({ sessionId: "w1", role: "worker" })] });

@@ -17,6 +17,7 @@ import {
   tidyLayout,
   translate,
   WORKER_H,
+  workerSessions,
   zoneRect,
   ZONE_GAP,
   ZONE_HEADER,
@@ -244,6 +245,21 @@ describe("workbench canvas layout", () => {
     expect(placed.p).toEqual({ x: 500, y: 300 });
     expect(placed.c1.y).toBeGreaterThan(300);
     expect(placed.o.x).toBeGreaterThan(500 + CARD_W);
+  });
+
+  it("只给还活着的 worker 留位置：进程已退、已结束、任务已完成 / 归档的都不占地", () => {
+    const worker = (overrides = {}) => makeSession({ role: "worker", ...overrides });
+    expect(workerSessions(makeThread({ sessions: [worker()] }))).toHaveLength(1);
+    for (const thread of [
+      makeThread({ sessions: [worker({ alive: false })] }),
+      makeThread({ sessions: [worker({ endedAt: "2026-01-01T00:00:00Z" })] }),
+      makeThread({ sessions: [worker({ range: { from: "turn:1", to: "turn:3" } })] }),
+      makeThread({ state: "done", sessions: [worker()] }),
+      makeThread({ state: "archived", sessions: [worker()] }),
+    ]) {
+      expect(workerSessions(thread)).toEqual([]);
+      expect(footprint(thread).height).toBe(CARD_H);
+    }
   });
 
   it("worker 小条算进卡片占地", () => {
