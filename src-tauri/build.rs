@@ -78,6 +78,11 @@ fn ensure_hook_binary_placeholder() {
     if !wechat_placeholder.exists() {
         std::fs::write(wechat_placeholder, "placeholder for dev build").ok();
     }
+
+    let memory_placeholder = binaries_dir.join("cc-memory-mcp.placeholder");
+    if !memory_placeholder.exists() {
+        std::fs::write(memory_placeholder, "placeholder for dev build").ok();
+    }
 }
 
 /// 确保 bundle.resources 中引用的 resources/web-dist/ 在 dev/check 模式也能匹配到
