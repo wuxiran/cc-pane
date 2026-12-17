@@ -23,19 +23,14 @@ import {
   type SheetView,
   type SizeOf,
 } from "@/lib/workbench/canvasBook";
-import { useCanvasHistory, type CanvasHistory } from "./useCanvasHistory";
 import {
   applySheetDelta,
-  canvasHistory,
   getCanvasBook,
   resetCanvasStore,
   setCanvasBook,
   subscribeCanvasBook,
   updateCanvasSheet,
 } from "./canvasStore";
-
-export type { CanvasCommand, CanvasHistory, HistoryEntry } from "./useCanvasHistory";
-export { HISTORY_LIMIT, useCanvasHistory } from "./useCanvasHistory";
 
 export const FLASH_MS = 1800;
 /** 测试用：清掉模块级共享的画布本与历史。 */
@@ -53,13 +48,13 @@ export interface CanvasModel {
   /** 直接替换当前画布（拖动中的连续更新，不进历史） */
   setSheet: (next: CanvasSheet) => void;
   /** 当前画布从 before 变成 after，记一步可撤销的历史 */
-  commitSheet: (before: CanvasSheet, after: CanvasSheet, label: string) => void;
+  commitSheet: (before: CanvasSheet, after: CanvasSheet) => void;
   /** 在当前画布上做一步可撤销的改动 */
-  editSheet: (label: string, mutate: (sheet: CanvasSheet) => CanvasSheet) => void;
+  editSheet: (mutate: (sheet: CanvasSheet) => CanvasSheet) => void;
   /** 直接替换位置（拖动中的连续更新，不进历史） */
   setPositions: (next: Record<string, XY>) => void;
   /** 替换位置并记一条可撤销的历史（整理） */
-  commitPositions: (before: Record<string, XY>, after: Record<string, XY>, label: string) => void;
+  commitPositions: (before: Record<string, XY>, after: Record<string, XY>) => void;
   /** 下一张出现的卡放在这里（右键「在这里新建」） */
   reserveSlot: (taskId: string, at: XY) => void;
   viewport: Viewport | null;
@@ -81,10 +76,9 @@ export interface CanvasModel {
   /** 加到另一张画布（不切过去） */
   addToSheet: (sheetId: string, taskIds: readonly string[]) => void;
   /** 从当前画布移出（任务本身还在），可撤销 */
-  removeFromSheet: (taskIds: readonly string[], label: string) => void;
+  removeFromSheet: (taskIds: readonly string[]) => void;
   flashing: ReadonlySet<string>;
   flash: (taskId: string) => void;
-  history: CanvasHistory;
 }
 
 function sameKeys(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
@@ -97,7 +91,6 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   const setBook = setCanvasBook;
   const [flashing, setFlashing] = useState<ReadonlySet<string>>(() => new Set());
   const sheet = activeSheet(book);
-  const history = useCanvasHistory(sheet.id, undefined, canvasHistory());
   const knownIds = useRef<Set<string> | null>(null);
   const flashTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
@@ -171,24 +164,19 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   const setSheet = useCallback((next: CanvasSheet) => updateSheet(next.id, () => next), [updateSheet]);
 
   const commitSheet = useCallback(
-    (before: CanvasSheet, after: CanvasSheet, label: string) => {
-      // 历史条目只记这一步动过的部分（局部补丁），撤销时不会把之后别处的改动（新加的卡等）一起抹掉。
+    (before: CanvasSheet, after: CanvasSheet) => {
+      // 只把这一步动过的部分（局部补丁）套到最新一份上，不会把期间别处的改动（新加的卡等）抹掉。
       updateSheet(after.id, (current) => applySheetDelta(current, before, after));
-      history.push({
-        label,
-        undo: () => updateSheet(before.id, (current) => applySheetDelta(current, after, before)),
-        redo: () => updateSheet(after.id, (current) => applySheetDelta(current, before, after)),
-      });
     },
-    [history, updateSheet],
+    [updateSheet],
   );
 
   const editSheet = useCallback(
-    (label: string, mutate: (current: CanvasSheet) => CanvasSheet) => {
+    (mutate: (current: CanvasSheet) => CanvasSheet) => {
       // 读共享画布本里的最新一份，不用渲染时的闭包（异步回调里也不会拿到旧的）。
       const current = getCanvasBook().sheets.find((item) => item.id === sheetId) ?? sheet;
       const after = mutate(current);
-      if (after !== current) commitSheet(current, after, label);
+      if (after !== current) commitSheet(current, after);
     },
     [sheet, sheetId, commitSheet],
   );
@@ -199,8 +187,8 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   );
 
   const commitPositions = useCallback(
-    (before: Record<string, XY>, after: Record<string, XY>, label: string) => {
-      commitSheet({ ...sheet, positions: before }, { ...sheet, positions: after }, label);
+    (before: Record<string, XY>, after: Record<string, XY>) => {
+      commitSheet({ ...sheet, positions: before }, { ...sheet, positions: after });
     },
     [sheet, commitSheet],
   );
@@ -247,7 +235,7 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
     [],
   );
   const removeFromSheet = useCallback(
-    (taskIds: readonly string[], label: string) => editSheet(label, (current) => removeTasksFromSheet(current, taskIds)),
+    (taskIds: readonly string[]) => editSheet((current) => removeTasksFromSheet(current, taskIds)),
     [editSheet],
   );
 
@@ -283,12 +271,11 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
       removeFromSheet,
       flashing,
       flash,
-      history,
     }),
     [
       book, sheet, threads, sizeOf, setSheet, commitSheet, editSheet, setPositions, commitPositions, reserveSlot,
       setViewport, setView, setPanel, setAutoBind, setAutoTidy, adjustSheet, switchSheet, createSheetFn, renameSheetFn, closeSheetFn,
-      restoreSheetFn, addToSheet, removeFromSheet, flashing, flash, history,
+      restoreSheetFn, addToSheet, removeFromSheet, flashing, flash,
     ],
   );
 }

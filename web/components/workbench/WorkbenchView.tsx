@@ -79,7 +79,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
   const visible = useMemo(() => threads.filter((thread) => thread.state !== "archived"), [threads]);
   const model = useCanvasModel(visible, loaded);
   const actions = useCanvasActions(model);
-  const ops = useTaskOperations(model.history.push);
+  const ops = useTaskOperations();
   // 主机 / 工作空间 / 项目筛选只影响「显示」：画布模型仍拿到全部任务，被筛掉的卡位置和绑定都保留，
   // 重新勾上时回到原处。三个视图、计数、搜索都按筛选后的这批。
   const hidden = useWorkbenchFilterStore((s) => s.hidden);

@@ -125,7 +125,7 @@ describe("WorkbenchView", () => {
     expect(await screen.findByTestId("workbench-new-task-dialog")).toBeInTheDocument();
   });
 
-  it("多选：全选后浮出工具条，绑定成组出现区域框，⌘Z 撤回", async () => {
+  it("多选：全选后浮出工具条，绑定成组出现区域框；⌘Z 不再撤销画布", async () => {
     renderView();
     await screen.findByText("Fix login flow");
     const canvas = screen.getByTestId("workbench-canvas");
@@ -143,7 +143,7 @@ describe("WorkbenchView", () => {
     await act(async () => {
       fireEvent.keyDown(canvas, { key: "z", metaKey: true });
     });
-    await waitFor(() => expect(screen.queryByTestId("workbench-frame")).not.toBeInTheDocument());
+    expect(screen.getByTestId("workbench-frame")).toBeInTheDocument();
   });
 
   it("选中的卡不在画布上了就不再算选中：右键仍是单卡菜单", async () => {
@@ -184,12 +184,10 @@ describe("WorkbenchView", () => {
     expect(screen.queryByText("Fix login flow")).not.toBeInTheDocument();
   });
 
-  it("底部栏：画布历史、小地图开关、快捷键说明", async () => {
+  it("底部栏：没有撤销 / 历史按钮；小地图开关、快捷键说明", async () => {
     renderView();
     await screen.findByText("Fix login flow");
-    fireEvent.click(screen.getByTestId("workbench-history-button"));
-    expect(await screen.findByTestId("workbench-history-empty")).toHaveTextContent("这张画布还没有改动");
-    fireEvent.click(screen.getByTestId("workbench-history-button"));
+    expect(screen.queryByTestId("workbench-history-button")).not.toBeInTheDocument();
 
     const canvas = screen.getByTestId("workbench-canvas");
     act(() => {
