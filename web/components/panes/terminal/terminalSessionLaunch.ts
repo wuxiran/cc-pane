@@ -36,6 +36,7 @@ import {
   type OwnershipView,
 } from "./sessionOwnershipGuard";
 import { takeRecoveryFloor } from "../terminalViewOwnership";
+import { consumeFirstPrompt, pendingFirstPrompt } from "./terminalFirstPrompt";
 import type { RestoreLaunchState } from "../terminalRestoreQueue";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
 import type { TerminalViewProps } from "./terminalViewTypes";
@@ -160,6 +161,8 @@ export async function launchOrAttachTerminalSession({
 
       let sessionId: string;
       let effectiveResumeId = pickCreateSessionResumeId(props);
+      // 仅新建分支赋值：attach/唤醒复用已有会话，不消费也不清首句。
+      let firstPrompt: string | undefined;
       // 休眠唤醒：优先回放休眠容器（全量历史，超出后端 8MB 窗口也不丢）。
       const wake = wakeStateRef.current;
       wakeStateRef.current = null;
@@ -208,7 +211,9 @@ export async function launchOrAttachTerminalSession({
           logRestoreEvent("init.attach.end", { sessionId: attachSessionId });
         }
       } else {
-        if (props.layoutActive === false) {
+        // 带着未消费首句的新标签不推迟：工作台等入口在面板区隐藏时新建，推迟到
+        // 用户切过来才启动，任务就一直空等（激活补建路径同样会带首句，这里是让它立刻跑）。
+        if (props.layoutActive === false && !pendingFirstPrompt(props)) {
           deferredRestoreRef.current = true;
           reportRestoreLaunchState(props.restoring ? "queued" : "idle");
           debugLog("session.create.deferred-layout-hidden", {
@@ -232,6 +237,7 @@ export async function launchOrAttachTerminalSession({
         );
         const backfillStartTime = new Date().toISOString();
         let createdLaunchId: string | undefined;
+        firstPrompt = pendingFirstPrompt(props);
         debugLog("session.create.begin", {
           resumeId: effectiveResumeId ?? null,
         });
@@ -297,7 +303,7 @@ export async function launchOrAttachTerminalSession({
             skipMcp: props.skipMcp,
             appendSystemPrompt: props.appendSystemPrompt,
             // restore 路径不重放 initialPrompt（原会话已消费过）
-            initialPrompt: props.restoring ? undefined : props.initialPrompt,
+            initialPrompt: firstPrompt,
             yoloMode: props.yoloMode,
             adapterOptions: props.adapterOptions,
             ssh: props.ssh,
@@ -395,9 +401,7 @@ export async function launchOrAttachTerminalSession({
           usePanesStore.getState().updateTabAgentResumeId(sessionId, effectiveResumeId);
         }
         // initialPrompt 已随本次 createSession 消费，清除防 restore/reattach 重放
-        if (props.initialPrompt && props.tabId) {
-          usePanesStore.getState().clearTabInitialPrompt(props.tabId);
-        }
+        consumeFirstPrompt(props.tabId, firstPrompt);
       }
 
       // Clear restore metadata once the live session is ready.
