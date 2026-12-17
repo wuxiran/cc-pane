@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "cc-panes"
-version = "0.13.9"
+version = "0.13.10"
 dependencies = [
  "aes",
  "anyhow",
