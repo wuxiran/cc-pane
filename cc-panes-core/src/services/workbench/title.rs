@@ -20,10 +20,44 @@ static ATTACHMENT: LazyLock<Regex> = LazyLock::new(|| {
 
 const CONTINUATION: &str = "This session is being continued from a previous conversation";
 
+/// CLI / 宿主往 prompt 里塞的系统块（不是用户打的字）：整块去掉。
+static SYSTEM_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)<(system-reminder|task-notification)\b[^>]*>.*?(?:</(?:system-reminder|task-notification)>|\z)")
+        .expect("valid regex")
+});
+/// 整条 prompt 以这些开头 = 系统注入的消息（后台任务完成通知、提醒），不是用户说的话。
+const SYSTEM_PREFIXES: &[&str] = &["<task-notification", "<system-reminder"];
+
 /// 会话压缩后 CLI 自己写的前言，不是用户说的话。
 fn is_continuation_preamble(prompt: &str) -> bool {
     let start = prompt.trim_start();
     start.starts_with("<artifact-content-authored-by-others") || start.starts_with(CONTINUATION)
+}
+
+/// 用户真正打的字：系统注入的整条消息（压缩前言、后台任务通知、提醒）返回 `None`；
+/// 夹在里面的系统块去掉；有自己的话就不要粘贴块，整条只有粘贴块时去掉标签留内容。
+/// 只用于展示（标题、目标、「你：」最后一句、脉络），不改库里存的原文。
+pub fn user_text(prompt: &str) -> Option<String> {
+    let start = prompt.trim_start();
+    if is_continuation_preamble(start) || is_truncated_preamble(start) {
+        return None;
+    }
+    if SYSTEM_PREFIXES
+        .iter()
+        .any(|prefix| start.starts_with(prefix))
+        && SYSTEM_BLOCK.replace_all(start, "").trim().is_empty()
+    {
+        return None;
+    }
+    let cleaned = SYSTEM_BLOCK.replace_all(prompt, "\n");
+    let own = PASTE_BLOCK.replace_all(&cleaned, "\n");
+    let text = if own.trim().is_empty() {
+        PASTE_TAG.replace_all(&cleaned, "\n").into_owned()
+    } else {
+        own.into_owned()
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 fn first_line(text: &str) -> Option<String> {
@@ -37,6 +71,10 @@ fn first_line(text: &str) -> Option<String> {
 /// 整条都是粘贴内容时才取粘贴内容的第一行；只有附件时返回 `None`（等下一句话再定）。
 pub fn title_from_prompt(prompt: &str) -> Option<String> {
     if is_continuation_preamble(prompt) {
+        return None;
+    }
+    let prompt = &SYSTEM_BLOCK.replace_all(prompt, "\n");
+    if prompt.trim().is_empty() {
         return None;
     }
     let line = first_line(&PASTE_BLOCK.replace_all(prompt, "\n"))
@@ -55,6 +93,9 @@ fn is_truncated_preamble(title: &str) -> bool {
 /// 旧版本存下的自动标题是不是上面那些噪音。
 fn is_noise(title: &str) -> bool {
     is_continuation_preamble(title)
+        || SYSTEM_PREFIXES
+            .iter()
+            .any(|prefix| title.trim_start().starts_with(prefix))
         || is_truncated_preamble(title)
         || PASTE_TAG.is_match(title)
         || ATTACHMENT.is_match(title)

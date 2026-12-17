@@ -26,7 +26,9 @@ import {
   MIN_ZONE_W,
   type CanvasSheet,
 } from "./canvasBook";
-import { CARD_H, CARD_W } from "./canvasLayout";
+import { CARD_H, CARD_W, tidyLayout } from "./canvasLayout";
+import { tidySheet } from "./canvasTidy";
+import { makeThread } from "@/test/utils/workbenchFixtures";
 
 function sheetWith(positions: CanvasSheet["positions"]): CanvasSheet {
   return { ...emptySheet("s", "s", null), positions };
@@ -184,3 +186,38 @@ describe("canvasBook · 排列", () => {
     expect(new Set(Object.values(out).map((at) => at.y)).size).toBe(2);
   });
 });
+
+describe("canvasBook · 自动整理", () => {
+  const threads = [
+    makeThread({ id: "a", project: { workspace: "ws-a", path: "/r/a" } }),
+    makeThread({ id: "b", project: { workspace: "ws-a", path: "/r/a" } }),
+    makeThread({ id: "c", project: { workspace: "ws-b", path: "/r/b" } }),
+  ];
+
+  it("默认开；存档里明确关掉才算关", () => {
+    expect(emptyBook().autoTidy).toBe(true);
+    expect(parseBook(JSON.stringify({ version: 2, sheets: [] })).autoTidy).toBe(true);
+    expect(parseBook(JSON.stringify({ version: 2, sheets: [], autoTidy: false })).autoTidy).toBe(false);
+  });
+
+  it("整理结果与 tidyLayout 一致；已经整理过时原样返回同一个对象（不触发保存）", () => {
+    const messy = sheetWith({ a: { x: 900, y: 900 }, b: { x: -40, y: 7 }, c: { x: 3, y: 3 } });
+    const tidied = tidySheet(messy, threads, 16 / 9);
+    expect(tidied).not.toBe(messy);
+    expect(tidied.positions).toEqual(tidyLayout(threads, { aspect: 16 / 9 }));
+    expect(tidySheet(tidied, threads, 16 / 9)).toBe(tidied);
+  });
+
+  it("绑定在手动区域框里的卡不动，其余排在所有区域框右边", () => {
+    const zone = { id: "z1", name: "z", x: 0, y: 0, width: 500, height: 300 };
+    const sheet: CanvasSheet = {
+      ...sheetWith({ a: { x: 20, y: 40 }, b: { x: 900, y: 900 }, c: { x: 5, y: 5 } }),
+      zones: [zone],
+      bindings: { a: "z1" },
+    };
+    const tidied = tidySheet(sheet, threads, 16 / 9);
+    expect(tidied.positions.a).toEqual({ x: 20, y: 40 });
+    for (const id of ["b", "c"]) expect(tidied.positions[id].x).toBeGreaterThanOrEqual(zone.x + zone.width);
+  });
+});
+

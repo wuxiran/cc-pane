@@ -25,6 +25,8 @@ mod reconcile_tests;
 mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod thread_tests;
 
 use crate::events::{EventEmitter, NoopEmitter};
 use crate::models::workbench::{

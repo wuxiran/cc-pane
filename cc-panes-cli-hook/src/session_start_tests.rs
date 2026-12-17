@@ -1,6 +1,6 @@
 use super::{
-    find_workspace_claude_md_in, normalize_path, push_budgeted_line, sanitize_field,
-    windows_mount_tool_guidance_for, WINDOWS_MOUNT_TOOL_GUIDANCE,
+    find_workspace_claude_md_in, memory_cli_candidates, normalize_path, push_budgeted_line,
+    sanitize_field, windows_mount_tool_guidance_for, WINDOWS_MOUNT_TOOL_GUIDANCE,
 };
 use std::path::Path;
 
@@ -171,4 +171,18 @@ fn canonicalized_project_dir_has_no_verbatim_prefix() {
             "sanity: std canonicalize is expected to produce the verbatim form"
         );
     }
+}
+
+#[test]
+fn memory_cli_prefers_the_copy_shipped_next_to_the_hook() {
+    let exe_dir = Path::new("/app/Resources/binaries");
+    let bin_dir = Path::new("/home/me/.cc-panes/bin");
+    assert_eq!(
+        memory_cli_candidates(Some(exe_dir), bin_dir, "cc-memory-mcp"),
+        vec![exe_dir.join("cc-memory-mcp"), bin_dir.join("cc-memory-mcp")]
+    );
+    assert_eq!(
+        memory_cli_candidates(None, bin_dir, "cc-memory-mcp"),
+        vec![bin_dir.join("cc-memory-mcp")]
+    );
 }

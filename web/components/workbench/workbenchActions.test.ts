@@ -9,7 +9,7 @@ import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { createDefaultModulePreferences, useModulePrefsStore } from "@/stores/useModulePrefsStore";
 import { useRightDockStore } from "@/stores/useRightDockStore";
 import { resetWorkbenchStoreForTests, useWorkbenchStore } from "@/stores/useWorkbenchStore";
-import { bindLaunchToTask, continueTask, openWorkbench, popOutTask, takeMeThere } from "./workbenchActions";
+import { bindLaunchToTask, continueTask, focusTaskSession, openWorkbench, popOutTask, sendToTask, takeMeThere } from "./workbenchActions";
 
 const popOut = vi.fn<(sessionId: string) => Promise<boolean>>();
 const focusNotificationSession = vi.fn<(sessionId: string) => Promise<boolean>>();
@@ -30,6 +30,18 @@ describe("workbenchActions", () => {
     useModulePrefsStore.setState({ preferences: createDefaultModulePreferences() });
   });
 
+  it("worker 小条：能跳到窗格就跳，找不到窗格再弹出独立终端", async () => {
+    focusNotificationSession.mockResolvedValueOnce(true);
+    await focusTaskSession("w1");
+    expect(focusNotificationSession).toHaveBeenCalledWith("w1");
+    expect(popOut).not.toHaveBeenCalled();
+
+    focusNotificationSession.mockResolvedValueOnce(false);
+    popOut.mockResolvedValueOnce(true);
+    await focusTaskSession("w2");
+    expect(popOut).toHaveBeenCalledWith("w2");
+  });
+
   it("还没开始的手建卡：先重开认领窗口，再用记下的 CLI 开会话", async () => {
     const openTerminal = vi.fn();
     const thread = makeThread({ id: "m", pendingCli: "codex", sessions: [] });
@@ -37,6 +49,32 @@ describe("workbenchActions", () => {
     expect(mockInvoke).toHaveBeenCalledWith("workbench_update_task", { id: "m", request: { pendingCli: "codex" } });
     expect(openTerminal).toHaveBeenCalledWith(expect.objectContaining({ path: "/repo/alpha", cliTool: "codex", resumeId: undefined }));
     expect(useActivityBarStore.getState().appViewMode).toBe("panes");
+  });
+
+  it("面板输入：会话活着就直接提交给它，不跳走也不开新终端", async () => {
+    const openTerminal = vi.fn();
+    const thread = makeThread({ id: "live", sessions: [makeSession({ sessionId: "s-live", alive: true })] });
+    await expect(sendToTask(thread, "  再试一次  ", openTerminal)).resolves.toBe("sent");
+    expect(mockInvoke).toHaveBeenCalledWith("submit_to_session", { sessionId: "s-live", text: "再试一次" });
+    expect(openTerminal).not.toHaveBeenCalled();
+  });
+
+  it("面板输入：会话都关了就续上原会话，并把文字当第一句话", async () => {
+    const openTerminal = vi.fn();
+    const thread = makeThread({
+      id: "dead",
+      sessions: [makeSession({ sessionId: "s-old", alive: false, resumeId: "resume-1", cli: "claude" })],
+    });
+    await expect(sendToTask(thread, "接着做", openTerminal)).resolves.toBe("resumed");
+    expect(openTerminal).toHaveBeenCalledWith(expect.objectContaining({ resumeId: "resume-1", initialPrompt: "接着做" }));
+    expect(mockInvoke).not.toHaveBeenCalledWith("submit_to_session", expect.anything());
+  });
+
+  it("面板输入：提交失败返回 unavailable（输入框保留文字）", async () => {
+    const thread = makeThread({ id: "live", sessions: [makeSession({ sessionId: "s-live", alive: true })] });
+    mockInvoke.mockImplementation((command: string) =>
+      command === "submit_to_session" ? Promise.reject(new Error("gone")) : Promise.resolve(undefined));
+    await expect(sendToTask(thread, "hi", vi.fn())).resolves.toBe("unavailable");
   });
 
   it("从卡上开的终端把 launch id 登记到这张卡", async () => {

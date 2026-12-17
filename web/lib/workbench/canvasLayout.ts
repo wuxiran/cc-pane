@@ -20,15 +20,16 @@ export const CARD_W = 220;
 export const CARD_H = 122;
 export const PARENT_W = 260;
 export const PARENT_H = 142;
-export const WORKER_W = 132;
+export const WORKER_W = 220;
 export const WORKER_H = 24;
 export const WORKER_GAP = 8;
 export const WORKER_OFFSET_Y = 14;
-export const GAP_X = 28;
-export const GAP_Y = 36;
-export const ZONE_PAD = 24;
+// 间距尽量紧：一屏要看到尽可能多的卡（区域之间靠外框和标题区分，不靠留白）。
+export const GAP_X = 14;
+export const GAP_Y = 16;
+export const ZONE_PAD = 12;
 export const ZONE_HEADER = 30;
-export const ZONE_GAP = 96;
+export const ZONE_GAP = 24;
 /** 区域内一行最多放几张普通卡宽 */
 export const ZONE_COLUMNS = 3;
 
@@ -46,8 +47,16 @@ export function isParentCard(thread: TaskThread): boolean {
   return thread.relations.children.length > 0;
 }
 
+/**
+ * 卡片下方要画的 worker：只画真还活着的（`range.to === null` 只说明这段对话还算在本任务里，
+ * 进程早退出了也还是 null，得看 `alive` / `endedAt`）；任务已完成 / 归档就一个都不画。
+ * 布局（footprint）和画图共用这一个函数，两边永远一致。
+ */
 export function workerSessions(thread: TaskThread) {
-  return thread.sessions.filter((session) => session.role === "worker" && session.range.to === null);
+  if (thread.state === "done" || thread.state === "archived") return [];
+  return thread.sessions.filter(
+    (session) => session.role === "worker" && session.range.to === null && session.alive && session.endedAt === null,
+  );
 }
 
 export function cardSize(thread: TaskThread): { width: number; height: number } {
@@ -178,39 +187,50 @@ interface MeasuredZone {
   height: number;
 }
 
-interface Shelf {
+interface Packing {
   /** 每个区域外框的左上角，与输入同序 */
   origins: XY[];
   width: number;
   height: number;
 }
 
-/** 按顺序把区域装进行：一行放不下 `rowWidth` 就换行（每行至少一个）。 */
-function shelfPack(zones: readonly MeasuredZone[], rowWidth: number): Shelf {
+/**
+ * 按顺序把区域往「最高的空位」里填（skyline / bottom-left）：每个区域试所有候选 x
+ * （0 和已放区域的右边缘），取能放下的最小 y，同 y 取最左。总宽不超过 `maxWidth`（单个区域比它宽时
+ * 独占一行）。比逐行摆放紧：矮区域下面的空当会被后面的区域填上，不会被同一行最高的区域撑出一大块空白。
+ */
+function skylinePack(zones: readonly MeasuredZone[], maxWidth: number): Packing {
+  const placed: Rect[] = [];
   const origins: XY[] = [];
-  let x = 0;
-  let y = 0;
-  let rowHeight = 0;
   let width = 0;
+  let height = 0;
   for (const zone of zones) {
-    if (x > 0 && x + zone.width > rowWidth) {
-      x = 0;
-      y += rowHeight + ZONE_GAP;
-      rowHeight = 0;
+    const xs = new Set<number>([0]);
+    for (const rect of placed) xs.add(rect.x + rect.width + ZONE_GAP);
+    let best: XY | null = null;
+    for (const x of [...xs].sort((a, b) => a - b)) {
+      if (x > 0 && x + zone.width > maxWidth) continue;
+      let y = 0;
+      for (const rect of placed) {
+        const overlapsX = x < rect.x + rect.width + ZONE_GAP && rect.x < x + zone.width + ZONE_GAP;
+        if (overlapsX) y = Math.max(y, rect.y + rect.height + ZONE_GAP);
+      }
+      if (!best || y < best.y) best = { x, y };
     }
-    origins.push({ x, y });
-    width = Math.max(width, x + zone.width);
-    rowHeight = Math.max(rowHeight, zone.height);
-    x += zone.width + ZONE_GAP;
+    const at = best ?? { x: 0, y: height + (placed.length > 0 ? ZONE_GAP : 0) };
+    placed.push({ ...at, width: zone.width, height: zone.height });
+    origins.push(at);
+    width = Math.max(width, at.x + zone.width);
+    height = Math.max(height, at.y + zone.height);
   }
-  return { origins, width, height: y + rowHeight };
+  return { origins, width, height };
 }
 
 /**
- * 在候选行宽里挑整体包围盒宽高比最接近 `aspect` 的装法。候选行宽取「任意一段连续区域排成一行」
- * 的宽度——换行点只会落在这些值上，再多的候选结果也一样。比例按对数距离比，宽了窄了一视同仁。
+ * 在候选总宽里挑整体包围盒宽高比最接近 `aspect` 的装法；比例一样近时取面积小的（更紧）。
+ * 候选总宽取「任意一段连续区域排成一行」的宽度。比例按对数距离比，宽了窄了一视同仁。
  */
-function bestShelf(zones: readonly MeasuredZone[], aspect: number): Shelf {
+function bestPacking(zones: readonly MeasuredZone[], aspect: number): Packing {
   const candidates = new Set<number>();
   for (let start = 0; start < zones.length; start += 1) {
     let width = -ZONE_GAP;
@@ -219,21 +239,22 @@ function bestShelf(zones: readonly MeasuredZone[], aspect: number): Shelf {
       candidates.add(width);
     }
   }
-  let best: Shelf | null = null;
+  let best: Packing | null = null;
   let bestScore = Infinity;
-  for (const rowWidth of [...candidates].sort((a, b) => a - b)) {
-    const shelf = shelfPack(zones, rowWidth);
-    const score = Math.abs(Math.log(shelf.width / Math.max(1, shelf.height) / aspect));
-    if (score < bestScore - 1e-9) {
-      best = shelf;
-      bestScore = score;
+  for (const maxWidth of [...candidates].sort((a, b) => a - b)) {
+    const packing = skylinePack(zones, maxWidth);
+    const score = Math.abs(Math.log(packing.width / Math.max(1, packing.height) / aspect));
+    const tie = best && Math.abs(score - bestScore) < 1e-9 && packing.width * packing.height < best.width * best.height;
+    if (score < bestScore - 1e-9 || tie) {
+      best = packing;
+      bestScore = Math.min(score, bestScore);
     }
   }
-  return best ?? shelfPack(zones, Infinity);
+  return best ?? skylinePack(zones, Infinity);
 }
 
 /**
- * 整理：全部重排。每个工作空间一个区域（区域内父任务在上、子任务在下），区域按名字顺序分行摆放，
+ * 整理：全部重排。每个工作空间一个区域（区域内父任务在上、子任务在下），区域按名字顺序往空位里填，
  * 整体包围盒接近 `opts.aspect`（画布容器的宽高比），整理完 fitView 正好铺满一屏，
  * 而不是区域多了拉成一条长横带。
  */
@@ -250,10 +271,10 @@ export function tidyLayout(threads: readonly TaskThread[], opts: TidyOptions = {
       height: inner.height + ZONE_HEADER + ZONE_PAD * 2,
     };
   });
-  const shelf = bestShelf(zones, aspect);
+  const packing = bestPacking(zones, aspect);
   const out: Record<string, XY> = {};
   zones.forEach((zone, index) => {
-    const origin = shelf.origins[index];
+    const origin = packing.origins[index];
     for (const [id, at] of Object.entries(zone.local)) {
       out[id] = { x: origin.x + at.x, y: origin.y + at.y };
     }

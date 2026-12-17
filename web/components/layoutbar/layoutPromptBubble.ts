@@ -52,6 +52,8 @@ export function pickLayoutBubble(
   statusMap: Map<string, TerminalStatusInfo>,
   prompts: Record<string, string>,
   unseen: Record<string, UnseenKind>,
+  /** 只考虑这些状态（缺省全部）。 */
+  tones?: ReadonlySet<BubbleTone>,
 ): LayoutBubble | null {
   const candidates: { sessionId: string; tone: BubbleTone; updatedAt: number }[] = [];
   for (const sessionId of layoutSessionIds(rootPane)) {
@@ -60,7 +62,7 @@ export function pickLayoutBubble(
     // 普通 shell 刷输出（active）不算「在干活」：没有输入记录又不是 agent 忙碌态就不提醒
     const quietShell =
       tone === "running" && !prompts[sessionId] && !(info && AGENT_BUSY_STATUSES.has(info.status));
-    if (tone && !quietShell) candidates.push({ sessionId, tone, updatedAt: info?.updatedAt ?? 0 });
+    if (tone && !quietShell && (!tones || tones.has(tone))) candidates.push({ sessionId, tone, updatedAt: info?.updatedAt ?? 0 });
   }
   if (candidates.length === 0) return null;
   // 同级里取最近有变化的那个

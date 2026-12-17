@@ -514,6 +514,7 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "ui_files_tool_router",
             McpToolHandler::ui_files_tool_router(),
         ),
+        ("canvas_tool_router", McpToolHandler::canvas_tool_router()),
         ("history_tool_router", McpToolHandler::history_tool_router()),
         (
             "session_io_tool_router",

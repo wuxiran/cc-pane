@@ -4,7 +4,7 @@ import { SnoozedNotifications } from "./NotificationPreferenceControls";
 // 一眼看出是谁，而不是一排同样的「需要你输入」。
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CheckCheck, Trash2, X } from "lucide-react";
+import { CheckCheck, Pin, PinOff, Trash2, X } from "lucide-react";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import {
   classifyNotification,
@@ -29,6 +29,8 @@ import {
   popOutOrFocusNotificationSession,
 } from "./notificationActions";
 import SessionLocationActions from "./SessionLocationActions";
+import { closeHistoryAfterAction, useNotificationPanelStore } from "@/stores/useNotificationPanelStore";
+import NotificationDoneSection from "./NotificationDoneSection";
 import NotificationPendingSection from "./NotificationPendingSection";
 import { usePendingItems } from "./usePendingItems";
 import NotificationPromptLine from "./NotificationPromptLine";
@@ -88,9 +90,15 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
   const markAllRead = useNotificationStore((state) => state.markAllRead);
   const clear = useNotificationStore((state) => state.clear);
   const setHistoryOpen = useNotificationStore((state) => state.setHistoryOpen);
+  const pinned = useNotificationPanelStore((state) => state.pinned);
+  const setPinned = useNotificationPanelStore((state) => state.setPinned);
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const pending = usePendingItems();
+  const pendingSessions = useMemo(
+    () => new Set(pending.flatMap((item) => (item.sessionId ? [item.sessionId] : []))),
+    [pending],
+  );
   // 行尾按钮的布局提示要跟着布局改名 / tab 挪动刷新：订阅定位依赖，变化即重渲染逐行重算。
   useNotificationLocationVersion();
 
@@ -121,14 +129,14 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
     markGroupRead(group);
     if (record.taskBindingId) {
       jumpToNotificationTask(record.taskBindingId);
-      setHistoryOpen(false);
+      closeHistoryAfterAction();
       return;
     }
     if (record.sessionId) {
       // focusNotificationSession 现在要等弹出窗口聚焦结果（F7.3），故异步：
       // 定位成功才关面板，会话已不在任何布局则留着面板让用户看到。
       void focusNotificationSession(record.sessionId).then((focused) => {
-        if (focused) setHistoryOpen(false);
+        if (focused) closeHistoryAfterAction();
       });
     }
   };
@@ -137,7 +145,7 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
   const runSessionAction = (group: HistoryGroup, action: () => Promise<boolean>) => {
     markGroupRead(group);
     void action().then((done) => {
-      if (done) setHistoryOpen(false);
+      if (done) closeHistoryAfterAction();
     });
   };
 
@@ -148,7 +156,11 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
       className="flex w-full flex-col overflow-hidden rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-bg)] shadow-lg motion-safe:animate-in motion-safe:slide-in-from-bottom-2 motion-safe:fade-in motion-safe:duration-[var(--dur-slow)] motion-safe:ease-[var(--ease-out)]"
     >
       <SnoozedNotifications />
-      <div className="flex items-center gap-2 border-b border-[var(--app-border)] px-3 py-2">
+      <div
+        data-notification-drag-handle
+        title={t("center.dragHint")}
+        className="flex cursor-grab items-center gap-2 border-b border-[var(--app-border)] px-3 py-2 active:cursor-grabbing"
+      >
         <span className="text-[length:var(--text-row)] font-semibold text-[var(--app-text-primary)]">
           {t("center.title")}
         </span>
@@ -158,6 +170,16 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
           </span>
         )}
         <span className="flex-1" />
+        <IconTooltipButton
+          label={pinned ? t("center.unpin") : t("center.pin")}
+          side="top"
+          aria-pressed={pinned}
+          data-testid="notification-pin"
+          className={pinned ? "text-[var(--app-accent)]" : undefined}
+          onClick={() => setPinned(!pinned)}
+        >
+          {pinned ? <PinOff aria-hidden="true" size={13} /> : <Pin aria-hidden="true" size={13} />}
+        </IconTooltipButton>
         <IconTooltipButton label={t("center.markAllRead")} side="top" disabled={unreadCount === 0} onClick={markAllRead}>
           <CheckCheck aria-hidden="true" size={14} />
         </IconTooltipButton>
@@ -170,6 +192,7 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
       </div>
 
       <NotificationPendingSection items={pending} onOpenTerminal={onOpenTerminal} />
+      <NotificationDoneSection exclude={pendingSessions} />
 
       <div className="flex items-center gap-1 px-3 pb-1 pt-2" role="group" aria-label={t("center.recentTitle")}>
         <span className="mr-auto text-[length:var(--text-small)] font-semibold text-[var(--app-text-secondary)]">

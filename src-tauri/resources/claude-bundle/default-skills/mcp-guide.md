@@ -140,6 +140,20 @@ AI 面板（`open_ai_panel` / `update_ai_panel` / `close_ai_panel` / `claim_ai_p
 - **返回值 `delivery`（dialog / dock / unread / disabled / unknown）才是真实投递结果**。调用成功不等于用户看见了，先读 `delivery` 和 `hint` 再向用户描述，不要一看到 panelId 就说"已弹出"。
 - `close_ai_panel` 只是离开活跃集并释放持有者，内容仍在历史里；`claim_ai_panel` 认领无人持有的历史面板，事件序号从 1 重来，仍被活会话持有会被拒绝。
 
+## 工作台画布
+
+画布（画布标签、卡片位置、区域框、绑定、自动整理开关）只在桌面前端，两个工具经前端执行；桌面没开时报错。
+
+- `canvas_get(sheetId?)`：画布标签列表 + 当前（或指定）画布的卡片 `{taskId,title,state,workspace,project,x,y,zoneId}`、区域框 `{id,name,x,y,width,height,taskIds}`、`autoTidy`。改之前先读它拿 id。
+- `canvas_edit(op, …)`，返回执行后的摘要（同 `canvas_get`），失败回 `{ok:false,error}`：
+  - `switch_sheet(sheetId)` / `create_sheet(name, taskIds?)`（新画布成为当前画布）
+  - `add_tasks` / `remove_tasks(taskIds, sheetId?)`：「全部任务」画布（id `all`）不能增删
+  - `move_cards(moves=[{taskId,x,y}])`：同手动拖卡，会关掉自动整理
+  - `tidy`、`set_auto_tidy(value)`（打开时立即整理一次）
+  - `create_zone(name, taskIds)`：建刚好包住这些卡的区域框并绑定；`bind(zoneId, taskIds)` / `unbind(taskIds)`
+  - `focus(taskId)`：打开工作台，居中闪一下并打开详情面板
+- 除 `create_sheet` / `add_tasks` / `remove_tasks` 外都作用于当前画布；任务 id 用 `canvas_get` 或 `workbench_list_tasks` 查。
+
 ## 记忆与待办
 
 `memory_add(title, content, scope?, category?, importance?, workspaceName?, projectPath?, sessionId?, tags?)`

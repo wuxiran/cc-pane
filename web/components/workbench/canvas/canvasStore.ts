@@ -1,16 +1,14 @@
 /**
- * 工作台画布的共享状态：画布本（CanvasBook）+ 撤销历史，各只有一份，放模块级。
+ * 工作台画布的共享状态：画布本（CanvasBook）只有一份，放模块级。
  *
  * 工作台可以挂在首页，也可以挂在右侧面板（workbenchDock.ts 保证同一时刻只挂一份），
- * 但状态不跟着组件走：组件只订阅。撤销 / 重做直接改这里的画布本，进行中的异步操作、
- * 晚到的历史条目在换挂载点、甚至谁都没挂着的时候都照常生效。
+ * 但状态不跟着组件走：组件只订阅。进行中的异步操作在换挂载点、甚至谁都没挂着的时候都照常生效。
  *
  * 落盘：变化后防抖写 localStorage；写失败（存储满 / 隐私模式）就保持「脏」，内存里的
  * 这份照常用，下次变化或页面隐藏时再试——改动绝不因为写不进去而丢。
  */
 import { loadBook, replaceSheet, saveBook, type CanvasBook, type CanvasSheet, type ManualZone } from "@/lib/workbench/canvasBook";
 import type { XY } from "@/lib/workbench/canvasLayout";
-import { createHistoryStore, type HistoryStore } from "./useCanvasHistory";
 
 const SAVE_DEBOUNCE_MS = 300;
 
@@ -18,7 +16,6 @@ let book: CanvasBook | null = null;
 let dirty = false;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const listeners = new Set<() => void>();
-let history: HistoryStore = createHistoryStore();
 
 export function getCanvasBook(): CanvasBook {
   if (!book) book = loadBook();
@@ -60,24 +57,19 @@ export function updateCanvasSheet(id: string, mutate: (current: CanvasSheet) => 
   });
 }
 
-export function canvasHistory(): HistoryStore {
-  return history;
-}
-
-/** 测试用：丢掉内存里的画布本和历史（下次读重新从 localStorage 载入）。 */
+/** 测试用：丢掉内存里的画布本（下次读重新从 localStorage 载入）。 */
 export function resetCanvasStore(): void {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
   book = null;
   dirty = false;
-  history = createHistoryStore();
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushCanvasBook);
 }
 
-// ---------------- 局部补丁：历史条目只记自己动过的部分 ----------------
+// ---------------- 局部补丁：一步改动只套用自己动过的部分 ----------------
 
 function same(a: unknown, b: unknown): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);

@@ -305,6 +305,124 @@
       "name": "browser_snapshot"
     },
     {
+      "description": "改工作台画布（op 见参数说明）：切换 / 新建画布、增删卡片、挪卡、整理、自动整理开关、\n建区域框分组、绑定 / 解绑、聚焦某张卡。返回执行后的画布摘要（同 canvas_get）。先 canvas_get 拿 id。",
+      "inputSchema": {
+        "$defs": {
+          "CanvasCardMove": {
+            "properties": {
+              "taskId": {
+                "description": "任务 id",
+                "type": "string"
+              },
+              "x": {
+                "description": "画布坐标 x",
+                "format": "double",
+                "type": "number"
+              },
+              "y": {
+                "description": "画布坐标 y",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "taskId",
+              "x",
+              "y"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "moves": {
+            "default": null,
+            "items": {
+              "$ref": "#/$defs/CanvasCardMove"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "op": {
+            "description": "操作：switch_sheet（切画布，需 sheetId）| create_sheet（新建画布，需 name，可带 taskIds）|\nadd_tasks / remove_tasks（把 taskIds 加进 / 移出画布，sheetId 不传 = 当前画布；「全部任务」画布不能增删）|\nmove_cards（moves=[{taskId,x,y}]，会关掉自动整理）| tidy（整理当前画布）|\nset_auto_tidy（value=true/false）| create_zone（name + taskIds：建区域框并把这些卡收进去）|\nbind（taskIds 绑进 zoneId）| unbind（taskIds 解绑）| focus（taskId：居中并闪一下，打开详情面板）",
+            "type": "string"
+          },
+          "sheetId": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskId": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskIds": {
+            "default": null,
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "value": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "zoneId": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "McpCanvasEditParams",
+        "type": "object"
+      },
+      "name": "canvas_edit"
+    },
+    {
+      "description": "读工作台画布：画布标签列表、当前画布、卡片（taskId/标题/状态/工作空间/项目/坐标/所在区域框）、\n手动区域框、自动整理开关。sheetId 不传 = 当前画布。改画布用 canvas_edit。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "sheetId": {
+            "default": null,
+            "description": "画布 id；不传 = 当前画布（\"all\" = 全部任务）",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpCanvasGetParams",
+        "type": "object"
+      },
+      "name": "canvas_get"
+    },
+    {
       "description": "让 cc酱浮窗说一句话（轻量提醒）。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3473,6 +3591,124 @@
         "type": "object"
       },
       "name": "browser_snapshot"
+    },
+    {
+      "description": "改工作台画布（op 见参数说明）：切换 / 新建画布、增删卡片、挪卡、整理、自动整理开关、\n建区域框分组、绑定 / 解绑、聚焦某张卡。返回执行后的画布摘要（同 canvas_get）。先 canvas_get 拿 id。",
+      "inputSchema": {
+        "$defs": {
+          "CanvasCardMove": {
+            "properties": {
+              "taskId": {
+                "description": "任务 id",
+                "type": "string"
+              },
+              "x": {
+                "description": "画布坐标 x",
+                "format": "double",
+                "type": "number"
+              },
+              "y": {
+                "description": "画布坐标 y",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "taskId",
+              "x",
+              "y"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "moves": {
+            "default": null,
+            "items": {
+              "$ref": "#/$defs/CanvasCardMove"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "op": {
+            "description": "操作：switch_sheet（切画布，需 sheetId）| create_sheet（新建画布，需 name，可带 taskIds）|\nadd_tasks / remove_tasks（把 taskIds 加进 / 移出画布，sheetId 不传 = 当前画布；「全部任务」画布不能增删）|\nmove_cards（moves=[{taskId,x,y}]，会关掉自动整理）| tidy（整理当前画布）|\nset_auto_tidy（value=true/false）| create_zone（name + taskIds：建区域框并把这些卡收进去）|\nbind（taskIds 绑进 zoneId）| unbind（taskIds 解绑）| focus（taskId：居中并闪一下，打开详情面板）",
+            "type": "string"
+          },
+          "sheetId": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskId": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskIds": {
+            "default": null,
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "value": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "zoneId": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "McpCanvasEditParams",
+        "type": "object"
+      },
+      "name": "canvas_edit"
+    },
+    {
+      "description": "读工作台画布：画布标签列表、当前画布、卡片（taskId/标题/状态/工作空间/项目/坐标/所在区域框）、\n手动区域框、自动整理开关。sheetId 不传 = 当前画布。改画布用 canvas_edit。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "sheetId": {
+            "default": null,
+            "description": "画布 id；不传 = 当前画布（\"all\" = 全部任务）",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpCanvasGetParams",
+        "type": "object"
+      },
+      "name": "canvas_get"
     },
     {
       "description": "让 cc酱浮窗说一句话（轻量提醒）。",
