@@ -143,7 +143,18 @@
     "rangeClosed": "Turns {{from}}–{{to}}",
     "rename": "Click to rename",
     "noDigest": "No summary yet — generated after a turn ends",
-    "dragHint": "Drag the header to move, the corner to resize"
+    "dragHint": "Drag the header to move, the corner to resize",
+    "input": {
+      "label": "Message this task",
+      "placeholder": "Type and press Enter to send, Shift+Enter for a new line; drop text, files or images, or paste a screenshot / copied files",
+      "send": "Send",
+      "attachments": "Attachments",
+      "removeAttachment": "Remove {{name}}"
+    },
+    "repeatCount": "×{{count}}",
+    "newestFirst": "Newest first",
+    "oldestFirst": "Oldest first",
+    "popOutHint": "Pop out this task's terminal; Alt-click to jump to its pane instead"
   },
   "timelineCodes": {
     "waiting_input": "Started waiting for input",
@@ -186,7 +197,9 @@
     "cancel": "Cancel",
     "noProjects": "No projects yet — add one in the sidebar first",
     "attachRemote": "SSH projects cannot read local files; attachments will not be sent",
-    "attach": "Add files"
+    "attach": "Add files",
+    "machine": "Machine",
+    "machineLocal": "This computer"
   },
   "recap": {
     "title": "Back to “{{title}}”",
@@ -235,7 +248,8 @@
     "merged": "Merged back into “{{title}}”",
     "nothingToUndo": "Nothing to undo",
     "split": "Split out “{{title}}”",
-    "sessionMoved": "Session moved to “{{title}}”"
+    "sessionMoved": "Session moved to “{{title}}”",
+    "sentToSession": "Sent to the session"
   },
   "placeholders": {
     "schedule": "Scheduled check-in (coming later)",
