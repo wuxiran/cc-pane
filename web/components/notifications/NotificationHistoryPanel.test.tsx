@@ -9,6 +9,8 @@ import {
 import NotificationCard from "./NotificationCard";
 import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
 import NotificationHistoryPanel from "./NotificationHistoryPanel";
+import { useNotificationPanelStore } from "@/stores/useNotificationPanelStore";
+import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
 
 describe("NotificationHistoryPanel a11y", () => {
   afterEach(() => {
@@ -119,5 +121,37 @@ describe("NotificationHistoryPanel 内容", () => {
     renderPanel();
     expect(screen.getByTestId("notification-pending-item")).toHaveTextContent("Update available · 1 → 2");
     expect(screen.queryAllByTestId("notification-history-group")).toHaveLength(0);
+  });
+
+  it("在别处做完、还没看的会话列在「任务完成」；点 × 收掉", () => {
+    useSessionPromptStore.setState({ unseen: { s9: "done" }, prompts: { s9: "出个excel" } });
+    useTerminalStatusStore.setState({
+      statusMap: new Map([["s9", { sessionId: "s9", status: "idle", lastOutputAt: 1, updatedAt: 1 }]]),
+    });
+    render(
+      <TooltipProvider>
+        <NotificationHistoryPanel />
+      </TooltipProvider>,
+    );
+    const item = screen.getByTestId("notification-done-item");
+    expect(item).toHaveTextContent("完成");
+    expect(item).toHaveTextContent("你：出个excel");
+    fireEvent.click(screen.getByRole("button", { name: "已看过" }));
+    expect(screen.queryByTestId("notification-done")).toBeNull();
+    useSessionPromptStore.setState({ unseen: {}, prompts: {} });
+  });
+
+  it("固定按钮切换状态并记住", () => {
+    render(
+      <TooltipProvider>
+        <NotificationHistoryPanel />
+      </TooltipProvider>,
+    );
+    const pin = screen.getByTestId("notification-pin");
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(pin);
+    expect(useNotificationPanelStore.getState().pinned).toBe(true);
+    expect(screen.getByTestId("notification-pin")).toHaveAttribute("aria-pressed", "true");
+    useNotificationPanelStore.setState({ pinned: false });
   });
 });

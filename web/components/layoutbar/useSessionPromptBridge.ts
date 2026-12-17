@@ -4,7 +4,7 @@
 // - 后台布局里的会话做完 / 出错时打「没看」标记，切到该布局即清除。
 import { useEffect } from "react";
 import { listenIfTauri, invokeIfTauri } from "@/services/runtime";
-import { usePanesStore, useTerminalStatusStore } from "@/stores";
+import { useActivityBarStore, usePanesStore, useTerminalStatusStore } from "@/stores";
 import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
 import type { TerminalStatusInfo } from "@/types";
 import { AGENT_BUSY_STATUSES, layoutSessionIds, RUNNING_BUBBLE_STATUSES } from "./layoutPromptBubble";
@@ -62,7 +62,10 @@ export function useSessionPromptBridge(): void {
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const unsubscribe = useTerminalStatusStore.subscribe((state, prev) => {
       if (state.statusMap === prev.statusMap) return;
-      const visible = new Set(layoutSessionIds(usePanesStore.getState().rootPane));
+      // 不在分屏终端界面时，当前布局也算没在看
+      const visible = new Set(
+        useActivityBarStore.getState().appViewMode === "panes" ? layoutSessionIds(usePanesStore.getState().rootPane) : [],
+      );
       const store = useSessionPromptStore.getState();
       for (const [sessionId, info] of state.statusMap) {
         const before = prev.statusMap.get(sessionId);
@@ -101,7 +104,8 @@ export function useSessionPromptBridge(): void {
 
   // 你正在看的布局：清掉它的「没看」标记
   const rootPane = usePanesStore((s) => s.rootPane);
+  const inPanes = useActivityBarStore((s) => s.appViewMode === "panes");
   useEffect(() => {
-    useSessionPromptStore.getState().clearUnseen(layoutSessionIds(rootPane));
-  }, [rootPane]);
+    if (inPanes) useSessionPromptStore.getState().clearUnseen(layoutSessionIds(rootPane));
+  }, [rootPane, inPanes]);
 }

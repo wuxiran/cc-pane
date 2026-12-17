@@ -7,6 +7,7 @@ import { useNow } from "@/components/workbench/useNow";
 import { acknowledgeReview, openWorkbench, takeMeThere, type OpenTerminal } from "@/components/workbench/workbenchActions";
 import { waitingDetail } from "@/lib/notificationText";
 import { useNotificationStore } from "@/stores/useNotificationStore";
+import { closeHistoryAfterAction } from "@/stores/useNotificationPanelStore";
 import { usePanesStore } from "@/stores/usePanesStore";
 import { focusNotificationSession } from "./notificationActions";
 import type { PendingItem } from "./usePendingItems";
@@ -21,7 +22,6 @@ export default function NotificationPendingSection({
   const { t } = useTranslation("notifications");
   const { t: tw } = useTranslation("workbench");
   const notifications = useNotificationStore((s) => s.notifications);
-  const setHistoryOpen = useNotificationStore((s) => s.setHistoryOpen);
   const now = useNow();
   if (items.length === 0) return null;
 
@@ -29,7 +29,7 @@ export default function NotificationPendingSection({
     const done = thread
       ? (await takeMeThere(thread, onOpenTerminal)) !== "unavailable"
       : await focusNotificationSession(sessionId as string);
-    if (done) setHistoryOpen(false);
+    if (done) closeHistoryAfterAction();
   };
 
   return (
@@ -46,7 +46,7 @@ export default function NotificationPendingSection({
           className="ml-auto rounded px-1 font-normal text-[var(--app-text-tertiary)] hover:bg-[var(--app-hover)] hover:text-[var(--app-text-primary)]"
           onClick={() => {
             openWorkbench();
-            setHistoryOpen(false);
+            closeHistoryAfterAction();
           }}
         >
           {t("center.openWorkbench")}
