@@ -7,6 +7,7 @@ import { latestPrompt, minutesSince, projectName, staleDays, waitUrgency } from 
 import { useMachineResolver } from "../useMachineResolver";
 import { snoozedUntil } from "@/lib/workbench/snooze";
 import type { TaskThread } from "@/types/workbench";
+import { TaskCliIcons, threadClis } from "../TaskCliIcons";
 import { needsYouText, stateBackground, stateColor, stateLabel, waitedLabel } from "../stateStyle";
 
 /** 提醒时间：今天只写时分，别的日子带上月/日。 */
@@ -54,6 +55,9 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
   const urgency = waitUrgency(waitMinutes);
   const stale = staleDays(thread, now);
   const aliveCount = thread.sessions.filter((session) => session.alive).length;
+  const clis = threadClis(thread);
+  // 会话全关了（有过会话、一个都不活着）：整卡虚化，悬停 / 选中恢复。「需要你」照样醒目。
+  const closed = thread.sessions.length > 0 && aliveCount === 0 && thread.state !== "needs_you";
   const host = useMachineResolver()(thread);
   const children = thread.childSummary;
   const progress = children && children.total > 0 ? Math.round((children.done / children.total) * 100) : null;
@@ -71,18 +75,20 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
       data-testid="workbench-task-card"
       data-task-id={thread.id}
       data-state={thread.state}
+      data-closed={closed || undefined}
       className={cn(
         "relative flex h-full flex-col overflow-hidden rounded-lg border text-left shadow-sm",
         // 不过渡 opacity：画布缩放层里有透明度 / 位移动画时，WebKit 会把整层按 1 倍画好再放大，字会糊
         "bg-[var(--app-panel-bg)] transition-[box-shadow] duration-[var(--dur-fast)]",
         selected && "ring-2 ring-[var(--app-accent)]",
-        dimmed && "opacity-35",
+        // 静态 opacity（无 transition）：缩放层里做透明度动画会让字发糊（#325）
+        dimmed ? "opacity-35" : closed && !selected && "opacity-[0.55] hover:opacity-100",
         flash && "workbench-card-flash",
       )}
       style={{
         width,
         height,
-        borderColor: thread.state === "needs_you" || thread.state === "running" ? color : "var(--app-border)",
+        borderColor: !closed && (thread.state === "needs_you" || thread.state === "running") ? color : "var(--app-border)",
         borderLeftWidth: urgency === "strong" ? 5 : 1,
         boxShadow: thread.state === "needs_you" ? needsGlow(color, urgency) : undefined,
       }}
@@ -112,6 +118,7 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
       {compact ? (
         <div className="flex h-full items-center gap-2 px-3" style={{ background: stateBackground(thread.state, kind) }}>
           <span className="size-3 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />
+          <TaskCliIcons clis={clis.slice(0, 1)} iconClassName="size-4" />
           <span className="line-clamp-2 text-[length:var(--text-title)] font-semibold text-[var(--app-text-primary)]">
             {thread.title}
           </span>
@@ -131,6 +138,7 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
               />
               {stateLabel(t, thread)}
             </span>
+            <TaskCliIcons clis={clis} />
             {isParent && (
               <span className="shrink-0 rounded border border-[var(--app-border)] px-1 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">
                 {t("parentTag")}

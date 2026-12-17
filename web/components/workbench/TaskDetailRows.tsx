@@ -1,6 +1,7 @@
 // 任务详情面板的列表行：会话段、脉络（含倒序与相邻重复合并）。从 TaskDetailPanel 拆出。
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { TaskCliIcons } from "./TaskCliIcons";
 import type { ThreadSession, ThreadTimelineEntry } from "@/types/workbench";
 
 function turnNumber(range: string | null): string {
@@ -93,8 +94,9 @@ export function SessionRow({
         aria-hidden="true"
       />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[length:var(--text-small)] text-[var(--app-text-primary)]">
-          {session.cli}
+        <div className="flex min-w-0 items-center gap-1 truncate text-[length:var(--text-small)] text-[var(--app-text-primary)]">
+          <TaskCliIcons clis={session.cli ? [session.cli] : []} />
+          <span className="truncate">{session.cli}</span>
           {session.role === "worker" && <span className="ml-1 text-[var(--app-text-tertiary)]">· worker</span>}
         </div>
         <div className="truncate text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
