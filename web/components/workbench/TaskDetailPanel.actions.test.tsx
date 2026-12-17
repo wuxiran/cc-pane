@@ -85,6 +85,19 @@ describe("TaskDetailPanel 操作", () => {
     expect(window.localStorage.getItem(TIMELINE_ORDER_KEY)).toBe("oldest");
   });
 
+  it("会话段：从第 0 轮开始的不显示「第 0 轮起」，切过的照常显示", () => {
+    renderPanel(
+      makeThread({
+        sessions: [
+          makeSession({ sessionId: "s0", alive: true, range: { from: "turn:0", to: null } }),
+          makeSession({ sessionId: "s5", alive: false, range: { from: "turn:5", to: null } }),
+        ],
+      }),
+    );
+    expect(screen.queryByText(/第 0 轮起/)).not.toBeInTheDocument();
+    expect(screen.getByText(/第 5 轮起/)).toBeInTheDocument();
+  });
+
   it("collapseTimeline 只合并相邻且内容相同的", () => {
     const groups = collapseTimeline([entry(1, "a"), entry(2, "a"), entry(3, "b"), entry(4, "a")]);
     expect(groups.map((group) => [group.entry.text, group.count])).toEqual([["a", 2], ["b", 1], ["a", 1]]);

@@ -77,9 +77,13 @@ export function SessionRow({
   const { t } = useTranslation("workbench");
   const closed = session.range.to !== null;
   const status = session.alive ? t("detail.alive") : closed ? t("detail.segmentClosed") : t("detail.ended");
+  // 没切过的会话从第 0 轮开始，「第 0 轮起」没有信息量，不显示。
+  const from = turnNumber(session.range.from);
   const range = closed
-    ? t("detail.rangeClosed", { from: turnNumber(session.range.from), to: turnNumber(session.range.to) })
-    : t("detail.rangeOpen", { from: turnNumber(session.range.from) });
+    ? t("detail.rangeClosed", { from, to: turnNumber(session.range.to) })
+    : from && Number(from) > 0
+      ? t("detail.rangeOpen", { from })
+      : null;
   const canAct = session.alive || Boolean(session.resumeId);
   return (
     <li className="flex items-center gap-2 rounded-md border border-[var(--app-border)] px-2 py-1.5">
@@ -94,7 +98,8 @@ export function SessionRow({
           {session.role === "worker" && <span className="ml-1 text-[var(--app-text-tertiary)]">· worker</span>}
         </div>
         <div className="truncate text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
-          {status} · {t("detail.turns", { count: session.turns })} · {range}
+          {status} · {t("detail.turns", { count: session.turns })}
+          {range && ` · ${range}`}
         </div>
       </div>
       {canAct && !closed && (
