@@ -364,5 +364,23 @@
     "locate": "Locate",
     "showSwitch": "Switch graph",
     "undo": "Undo"
+  },
+  "filter": {
+    "button": "Filter",
+    "active": "{{count}} hidden",
+    "title": "Show only the checked hosts, workspaces and projects",
+    "reset": "Show all",
+    "empty": "No tasks yet",
+    "selectAll": "All",
+    "selectNone": "None",
+    "localHost": "This machine",
+    "noWorkspace": "No workspace",
+    "allHiddenTitle": "No tasks match the filter",
+    "allHiddenHint": "Check the hosts, workspaces or projects you want in Filter, or click Show all.",
+    "groups": {
+      "host": "Hosts",
+      "workspace": "Workspaces",
+      "project": "Projects"
+    }
   }
 }
