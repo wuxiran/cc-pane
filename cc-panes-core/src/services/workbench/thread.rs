@@ -2,7 +2,7 @@
 use super::state::{
     aggregate_parent, derive_own_state, DerivedState, LiveSessionStatus, SessionView,
 };
-use super::title::display_title;
+use super::title::{display_title, user_text};
 use crate::models::workbench::{
     TaskThread, ThreadArtifacts, ThreadChildSummary, ThreadDigest, ThreadProgress, ThreadProject,
     ThreadRange, ThreadRelations, ThreadSession, ThreadTimelineEntry, WorkbenchDigest,
@@ -93,19 +93,143 @@ fn thread_session(row: &WorkbenchTaskSession, live: Option<&LiveSessionStatus>) 
         last_turn_end_at: row.last_turn_end_at.clone(),
         last_seen_at: row.last_seen_at.clone(),
         turns: row.turns,
-        last_prompt: row.last_prompt.clone(),
+        last_prompt: row.last_prompt.as_deref().and_then(user_text),
+    }
+}
+
+/// 同一段 CLI 对话（同 resume id、同角色、同 CLI）在宿主每次重启 / 恢复时都会换一个终端会话，
+/// 库里各记一行。展示时合成一条：活着看任一成员，轮数取最大（每行记的是整段对话的轮数，不能相加），
+/// 起止取最早 / 最晚，跳转与续接用活着的那个（都不在了用最近的）。没有 resume id 的照旧一行一条。
+fn merged_sessions(
+    rows: &[&WorkbenchTaskSession],
+    live: &HashMap<String, LiveSessionStatus>,
+) -> Vec<ThreadSession> {
+    let mut groups: Vec<Vec<ThreadSession>> = Vec::new();
+    let mut index: HashMap<(String, String, String), usize> = HashMap::new();
+    for row in rows {
+        let session = thread_session(row, live.get(&row.session_id));
+        let key = row
+            .resume_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                (
+                    format!("{:?}", row.role),
+                    row.cli_tool.clone(),
+                    id.to_string(),
+                )
+            });
+        match key {
+            Some(key) => {
+                if let Some(&at) = index.get(&key) {
+                    groups[at].push(session);
+                } else {
+                    index.insert(key, groups.len());
+                    groups.push(vec![session]);
+                }
+            }
+            None => groups.push(vec![session]),
+        }
+    }
+    groups.into_iter().map(merge_group).collect()
+}
+
+fn turn_of(bound: &str) -> i64 {
+    bound
+        .strip_prefix("turn:")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+fn merge_group(mut members: Vec<ThreadSession>) -> ThreadSession {
+    if members.len() == 1 {
+        return members.pop().expect("one member");
+    }
+    // 最近加入的在前；同一时刻加入的按库里的先后（后写的更新）。
+    let members: Vec<ThreadSession> = {
+        let mut ordered: Vec<(usize, ThreadSession)> = members.drain(..).enumerate().collect();
+        ordered.sort_by(|(ia, a), (ib, b)| b.joined_at.cmp(&a.joined_at).then(ib.cmp(ia)));
+        ordered.into_iter().map(|(_, member)| member).collect()
+    };
+    let alive = members.iter().any(|member| member.alive);
+    let open = members.iter().any(|member| member.range.to.is_none());
+    let rep = members
+        .iter()
+        .find(|member| member.alive)
+        .unwrap_or(&members[0])
+        .clone();
+    ThreadSession {
+        alive,
+        range: ThreadRange {
+            from: format!(
+                "turn:{}",
+                members
+                    .iter()
+                    .map(|member| turn_of(&member.range.from))
+                    .min()
+                    .unwrap_or(0)
+            ),
+            to: if open {
+                None
+            } else {
+                members
+                    .iter()
+                    .filter_map(|member| member.range.to.as_deref().map(turn_of))
+                    .max()
+                    .map(|to| format!("turn:{to}"))
+            },
+        },
+        joined_at: members
+            .iter()
+            .map(|member| member.joined_at.clone())
+            .min()
+            .unwrap_or_default(),
+        ended_at: if alive {
+            None
+        } else {
+            members
+                .iter()
+                .filter_map(|member| member.ended_at.clone())
+                .max()
+        },
+        last_turn_end_at: members
+            .iter()
+            .filter_map(|member| member.last_turn_end_at.clone())
+            .max(),
+        last_seen_at: members
+            .iter()
+            .filter_map(|member| member.last_seen_at.clone())
+            .max(),
+        turns: members.iter().map(|member| member.turns).max().unwrap_or(0),
+        last_prompt: members.iter().find_map(|member| member.last_prompt.clone()),
+        ..rep
+    }
+}
+
+/// 用户说的话进脉络前去掉系统注入的部分；整条都是系统注入的（压缩前言、后台任务通知）不进脉络。
+fn timeline_text(event: &WorkbenchEvent) -> Option<String> {
+    // 带 code 的是系统事件（界面按 code 本地化），原样保留。
+    if event.code.is_none() && matches!(event.kind.as_str(), "goal" | "step") {
+        user_text(&event.text)
+    } else {
+        Some(event.text.clone())
     }
 }
 
 fn timeline(events: &[&WorkbenchEvent]) -> (Vec<ThreadTimelineEntry>, Option<String>) {
+    let events: Vec<(&WorkbenchEvent, String)> = events
+        .iter()
+        .filter_map(|event| timeline_text(event).map(|text| (*event, text)))
+        .collect();
     let skip = events.len().saturating_sub(TIMELINE_LIMIT);
     let entries = events
-        .iter()
+        .into_iter()
         .skip(skip)
-        .map(|event| ThreadTimelineEntry {
+        .map(|(event, text)| ThreadTimelineEntry {
             at: event.at.clone(),
             kind: event.kind.clone(),
-            text: event.text.clone(),
+            text,
             by: event.by.clone(),
             refs: Vec::new(),
             code: event.code.clone(),
@@ -233,10 +357,11 @@ pub fn build_threads(
                             .chain(rows.iter().filter_map(|row| row.last_prompt.as_deref())),
                     )
                 },
-                goal: task
-                    .goal
-                    .clone()
-                    .or_else(|| digest.and_then(|digest| digest.goal.clone())),
+                goal: task.goal.clone().or_else(|| {
+                    digest
+                        .and_then(|digest| digest.goal.as_deref())
+                        .and_then(user_text)
+                }),
                 state: derived.state,
                 needs_you,
                 project: ThreadProject {
@@ -250,10 +375,7 @@ pub fn build_threads(
                     split: task.split.clone(),
                     followed_by: followed_by.get(task.id.as_str()).map(|id| id.to_string()),
                 },
-                sessions: rows
-                    .iter()
-                    .map(|row| thread_session(row, live.get(&row.session_id)))
-                    .collect(),
+                sessions: merged_sessions(rows, live),
                 progress: ThreadProgress {
                     done: digest
                         .and_then(|digest| digest.done.clone())
