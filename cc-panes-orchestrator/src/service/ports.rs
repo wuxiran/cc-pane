@@ -25,6 +25,8 @@ pub mod events {
     pub const QUERY_OPEN_FILES: &str = "orchestrator-query-open-files";
     /// 往返查询：`list_panes` / `message_tab` / plan reconcile。
     pub const QUERY_PANES: &str = "orchestrator-query-panes";
+    /// 往返查询：`canvas_get` / `canvas_edit`，前端执行画布命令后回画布摘要。
+    pub const CANVAS_COMMAND: &str = "orchestrator-canvas-command";
     /// 往返查询：`gh_pr_merge` 的用户确认框，只发给 [`MAIN_WINDOW`]。
     pub const CONFIRM_GH_MERGE: &str = "orchestrator-confirm-gh-merge";
     /// AI 面板变更（open/update/claim 带回执往返，close 单发）。

@@ -27,6 +27,7 @@ fn event_names_are_the_frontend_contract() {
     assert_eq!(events::CLOSE_FILE, "orchestrator-close-file");
     assert_eq!(events::QUERY_OPEN_FILES, "orchestrator-query-open-files");
     assert_eq!(events::QUERY_PANES, "orchestrator-query-panes");
+    assert_eq!(events::CANVAS_COMMAND, "orchestrator-canvas-command");
     assert_eq!(events::CONFIRM_GH_MERGE, "orchestrator-confirm-gh-merge");
     assert_eq!(events::AI_PANEL_CHANGED, "ai-panel-changed");
     assert_eq!(events::STATUS_CHANGED, "orchestrator-status-changed");

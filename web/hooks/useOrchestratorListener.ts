@@ -18,6 +18,7 @@ import { waitForTerminalRestoreBarrier } from "@/services/terminalRestoreBarrier
 import { terminalService } from "@/services/terminalService";
 import { isTauriRuntime } from "@/services/runtime";
 import { buildPanesQueryPayload } from "./orchestratorPanesQuery";
+import { listenCanvasCommands } from "./orchestratorCanvasCommand";
 import { resolveWorkspaceLaunchLayout } from "@/utils/layoutWorkspace";
 import {
   notifyOpenedInOtherLayout,
@@ -449,6 +450,8 @@ export function useOrchestratorListener() {
           );
         }
       ));
+
+    register(listenCanvasCommands(webview));
 
     return () => {
       disposed = true;
