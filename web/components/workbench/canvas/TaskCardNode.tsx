@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { AlarmClock, Link2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { latestPrompt, minutesSince, projectName, staleDays, waitUrgency } from "@/lib/workbench/threads";
+import { useMachineResolver } from "../useMachineResolver";
 import { snoozedUntil } from "@/lib/workbench/snooze";
 import type { TaskThread } from "@/types/workbench";
 import { needsYouText, stateBackground, stateColor, stateLabel, waitedLabel } from "../stateStyle";
@@ -53,6 +54,7 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
   const urgency = waitUrgency(waitMinutes);
   const stale = staleDays(thread, now);
   const aliveCount = thread.sessions.filter((session) => session.alive).length;
+  const host = useMachineResolver()(thread);
   const children = thread.childSummary;
   const progress = children && children.total > 0 ? Math.round((children.done / children.total) * 100) : null;
   // 远景只留标题；「需要你」和选中的卡照样完整（不然拉远就看不到谁在等）。
@@ -176,6 +178,15 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
             <div className="shrink-0 truncate text-[length:var(--text-small)] text-[var(--app-text-secondary)]">{subtitle}</div>
           )}
           <div className="mt-auto flex shrink-0 items-center gap-1.5 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">
+            {host.kind !== "local" && (
+              <span
+                data-testid="workbench-card-host"
+                className="max-w-[45%] shrink-0 truncate rounded border border-[var(--app-border)] px-1 text-[var(--app-text-tertiary)]"
+                title={host.label}
+              >
+                {host.label}
+              </span>
+            )}
             <span className="truncate">{projectName(thread.project.path)}</span>
             <span aria-hidden="true">·</span>
             <span className="shrink-0">

@@ -13,7 +13,7 @@ import { formatTerminalPathsForShell, type TerminalRuntimeKind } from "@/compone
 import { useWorkspacesStore } from "@/stores";
 import { useCliTools } from "@/hooks/useCliTools";
 import { projectName } from "@/lib/workbench/threads";
-import { machineOf, type MachineRef } from "@/lib/workbench/machine";
+import { machineOf, projectLaunch, type MachineRef } from "@/lib/workbench/machine";
 import { insertAtCursor, useAttachmentDropPaste } from "./useAttachmentDropPaste";
 import type { OpenTerminalOptions } from "@/types";
 import type { CreateWorkbenchTaskRequest, TaskThread } from "@/types/workbench";
@@ -102,7 +102,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
       for (const project of workspace.projects) {
         if (project.archivedAt || seen.has(project.path)) continue;
         seen.add(project.path);
-        const wsl = project.wslRemotePath ? { remotePath: project.wslRemotePath, distro: workspace.wsl?.distro } : undefined;
+        const { wsl } = projectLaunch(workspace, project);
         out.push({
           path: project.path,
           label: project.alias || projectName(project.path),

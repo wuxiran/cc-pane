@@ -364,5 +364,23 @@
     "locate": "定位",
     "showSwitch": "看切换图",
     "undo": "撤销"
+  },
+  "filter": {
+    "button": "筛选",
+    "active": "已筛掉 {{count}} 个",
+    "title": "只看勾选的主机、工作空间、项目",
+    "reset": "全部显示",
+    "empty": "还没有任务",
+    "selectAll": "全选",
+    "selectNone": "全不选",
+    "localHost": "本机",
+    "noWorkspace": "无工作空间",
+    "allHiddenTitle": "筛选后没有任务",
+    "allHiddenHint": "在左上角「筛选」里勾上要看的主机、工作空间或项目，或点「全部显示」。",
+    "groups": {
+      "host": "主机",
+      "workspace": "工作空间",
+      "project": "项目"
+    }
   }
 }

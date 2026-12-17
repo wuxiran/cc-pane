@@ -34,6 +34,10 @@ import { useTaskOperations } from "./useTaskOperations";
 import { stateColor } from "./stateStyle";
 import { bindLaunchToTask, popOutTask, sendToTask, takeMeThere } from "./workbenchActions";
 import { useNow } from "./useNow";
+import { WorkbenchFilterMenu } from "./WorkbenchFilterMenu";
+import { useWorkbenchFilterStore } from "@/stores/useWorkbenchFilterStore";
+import { applyFilter, passesFilter } from "@/lib/workbench/hostFilter";
+import { useMachineResolver } from "./useMachineResolver";
 
 export type WorkbenchViewMode = SheetView;
 
@@ -76,8 +80,15 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
   const model = useCanvasModel(visible, loaded);
   const actions = useCanvasActions(model);
   const ops = useTaskOperations(model.history.push);
-  // 三个视图看的是当前画布上的同一批任务；计数、搜索、详情也按当前画布。
-  const onSheet = model.threads;
+  // 主机 / 工作空间 / 项目筛选只影响「显示」：画布模型仍拿到全部任务，被筛掉的卡位置和绑定都保留，
+  // 重新勾上时回到原处。三个视图、计数、搜索都按筛选后的这批。
+  const hidden = useWorkbenchFilterStore((s) => s.hidden);
+  const resolveMachine = useMachineResolver();
+  const onSheet = useMemo(() => applyFilter(model.threads, hidden, resolveMachine), [model.threads, hidden, resolveMachine]);
+  const viewModel = useMemo(
+    () => (onSheet === model.threads ? model : { ...model, threads: onSheet }),
+    [model, onSheet],
+  );
   const view = model.sheet.view;
   const setView = model.setView;
   const counts = useMemo(() => countByState(onSheet), [onSheet]);
@@ -89,15 +100,23 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
 
   const sheetRef = useRef(model.sheet);
   sheetRef.current = model.sheet;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
+  const resolveRef = useRef(resolveMachine);
+  resolveRef.current = resolveMachine;
+  const resetFilter = useWorkbenchFilterStore((s) => s.reset);
   const fly = useCallback(
     (taskId: string) => {
+      // 要去的卡被筛选藏着：先清掉筛选，不然飞过去什么也看不到。
+      const target = visible.find((thread) => thread.id === taskId);
+      if (target && !passesFilter(target, hiddenRef.current, resolveRef.current)) resetFilter();
       // 当前画布上没有这张卡：回到「全部任务」再飞。
       if (!sheetIncludes(sheetRef.current, taskId)) model.switchSheet(ALL_CANVAS_ID);
       model.setView("canvas");
       setSelectedTaskId(taskId);
       setFlyTo((current) => ({ taskId, nonce: (current?.nonce ?? 0) + 1 }));
     },
-    [model],
+    [model, visible, resetFilter],
   );
 
   // 侧栏「去工作台」/ 自动切段提示等入口：飞到某张卡，或切到指定视图并选中它。
@@ -214,6 +233,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
           />
         </div>
         <div className="pointer-events-auto flex flex-wrap items-center gap-1" role="group" aria-label={t("hud.counts")}>
+          <WorkbenchFilterMenu threads={model.threads} />
           {COUNT_CHIPS.map(({ key, state }) => (
             <button
               key={key}
@@ -287,7 +307,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
           <ReactFlowProvider key={model.sheet.id}>
             <WorkbenchCanvas
               allThreads={visible}
-              model={model}
+              model={viewModel}
               actions={actions}
               now={now}
               matches={matches}
@@ -336,7 +356,13 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
           />
         )}
 
-        {loaded && onSheet.length === 0 && view === "canvas" && (
+        {loaded && onSheet.length === 0 && model.threads.length > 0 && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 px-6 text-center" data-testid="workbench-filtered-empty">
+            <p className="text-[length:var(--text-title)] font-semibold text-[var(--app-text-secondary)]">{t("filter.allHiddenTitle")}</p>
+            <p className="max-w-md text-[length:var(--text-small)] text-[var(--app-text-tertiary)]">{t("filter.allHiddenHint")}</p>
+          </div>
+        )}
+        {loaded && model.threads.length === 0 && view === "canvas" && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 px-6 text-center" data-testid="workbench-empty">
             <p className="text-[length:var(--text-title)] font-semibold text-[var(--app-text-secondary)]">
               {model.sheet.id === ALL_CANVAS_ID ? t("empty.title") : t("empty.sheetTitle")}
