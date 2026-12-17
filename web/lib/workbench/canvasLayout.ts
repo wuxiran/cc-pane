@@ -20,7 +20,7 @@ export const CARD_W = 220;
 export const CARD_H = 122;
 export const PARENT_W = 260;
 export const PARENT_H = 142;
-export const WORKER_W = 132;
+export const WORKER_W = 220;
 export const WORKER_H = 24;
 export const WORKER_GAP = 8;
 export const WORKER_OFFSET_Y = 14;
@@ -47,8 +47,16 @@ export function isParentCard(thread: TaskThread): boolean {
   return thread.relations.children.length > 0;
 }
 
+/**
+ * 卡片下方要画的 worker：只画真还活着的（`range.to === null` 只说明这段对话还算在本任务里，
+ * 进程早退出了也还是 null，得看 `alive` / `endedAt`）；任务已完成 / 归档就一个都不画。
+ * 布局（footprint）和画图共用这一个函数，两边永远一致。
+ */
 export function workerSessions(thread: TaskThread) {
-  return thread.sessions.filter((session) => session.role === "worker" && session.range.to === null);
+  if (thread.state === "done" || thread.state === "archived") return [];
+  return thread.sessions.filter(
+    (session) => session.role === "worker" && session.range.to === null && session.alive && session.endedAt === null,
+  );
 }
 
 export function cardSize(thread: TaskThread): { width: number; height: number } {

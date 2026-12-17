@@ -115,6 +115,20 @@ export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTermina
   return continueTask(thread, openTerminal);
 }
 
+/** 跳到某个会话所在的窗格（worker 小条用）；窗格找不到时退回弹出独立终端。 */
+export async function focusTaskSession(sessionId: string): Promise<void> {
+  try {
+    if (await focusNotificationSession(sessionId)) {
+      markSeen(sessionId);
+      return;
+    }
+  } catch (error) {
+    reportError(error);
+    return;
+  }
+  await popOutTaskSession(sessionId);
+}
+
 /** 把任务的某个会话弹成独立终端窗口；人留在画布上，不切布局。 */
 export async function popOutTaskSession(sessionId: string): Promise<void> {
   if (await popOutOrFocusNotificationSession(sessionId, i18n.getFixedT(null, "notifications"))) markSeen(sessionId);
