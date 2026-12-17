@@ -10,18 +10,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import ChatAttachmentList from "@/components/agentchat/ChatAttachmentList";
 import { useComposerAttachments } from "@/components/agentchat/useComposerAttachments";
 import { formatTerminalPathsForShell, type TerminalRuntimeKind } from "@/components/panes/terminalDropPaths";
-import { useWorkspacesStore } from "@/stores";
+import { useSshMachinesStore, useWorkspacesStore } from "@/stores";
 import { useCliTools } from "@/hooks/useCliTools";
-import { projectName } from "@/lib/workbench/threads";
-import { machineOf, projectLaunch, type MachineRef } from "@/lib/workbench/machine";
 import { insertAtCursor, useAttachmentDropPaste } from "./useAttachmentDropPaste";
-import type { OpenTerminalOptions } from "@/types";
+import { machinesOf, preferredSelection, workspaceOptions, type NewTaskLaunch } from "./newTaskWorkspaces";
 import type { CreateWorkbenchTaskRequest, TaskThread } from "@/types/workbench";
 
 export interface NewTaskDraft {
   /** 父任务（新建子任务时） */
   parent?: TaskThread;
-  /** 默认项目（右键某张卡新建时沿用它的项目） */
+  /** 右键某张卡新建时那张卡的路径：默认选它所在的工作空间 */
   projectPath?: string;
 }
 
@@ -29,17 +27,8 @@ export interface NewTaskSubmit {
   request: CreateWorkbenchTaskRequest;
   /** 填了第一句话 = 立刻开会话发出去 */
   initialPrompt: string | null;
-  /** 开会话用的运行环境（选的机器：本机 / WSL / SSH），原样交给 openTerminal */
-  launch: Pick<OpenTerminalOptions, "ssh" | "wsl" | "workspacePath" | "launchProfileId">;
-}
-
-interface ProjectOption {
-  path: string;
-  label: string;
-  workspaceName: string;
-  runtimeKind: TerminalRuntimeKind;
-  machine: MachineRef;
-  launch: NewTaskSubmit["launch"];
+  /** 开会话用的启动参数：与侧栏工作空间「在 Claude / Codex 中打开」同一份（工作空间根目录、所选机器），原样交给 openTerminal */
+  launch: NewTaskLaunch;
 }
 
 interface NewTaskDialogProps {
@@ -71,7 +60,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [projectPath, setProjectPath] = useState("");
+  const [workspaceId, setWorkspaceId] = useState("");
   const [cli, setCli] = useState(FALLBACK_CLI);
   const [submitting, setSubmitting] = useState(false);
 
@@ -95,44 +84,12 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
     insertText: (text) => insertAtCursor(promptRef.current, setPrompt, text),
   });
 
-  const projects = useMemo<ProjectOption[]>(() => {
-    const out: ProjectOption[] = [];
-    const seen = new Set<string>();
-    for (const workspace of workspaces) {
-      if (workspace.archivedAt) continue;
-      for (const project of workspace.projects) {
-        if (project.archivedAt || seen.has(project.path)) continue;
-        seen.add(project.path);
-        const { wsl } = projectLaunch(workspace, project);
-        out.push({
-          path: project.path,
-          label: project.alias || projectName(project.path),
-          workspaceName: workspace.name,
-          runtimeKind: project.ssh ? "ssh" : wsl ? "wsl" : "local",
-          machine: machineOf({ ssh: project.ssh, wsl }),
-          launch: {
-            ssh: project.ssh,
-            wsl,
-            workspacePath: workspace.path,
-            launchProfileId: project.launchProfileId ?? workspace.launchProfileId,
-          },
-        });
-      }
-    }
-    return out;
-  }, [workspaces]);
-
-  // 有项目的机器（本机排第一）。选了机器，项目列表只列这台机器上的。
-  const machines = useMemo<MachineRef[]>(() => {
-    const byKey = new Map<string, MachineRef>();
-    for (const project of projects) if (!byKey.has(project.machine.key)) byKey.set(project.machine.key, project.machine);
-    return [...byKey.values()].sort((a, b) => (a.kind === "local" ? -1 : b.kind === "local" ? 1 : a.label.localeCompare(b.label)));
-  }, [projects]);
+  const sshMachines = useSshMachinesStore((s) => s.machines);
+  // 工作空间 × 能去的机器；启动参数随所选 CLI 变（CLI 各自的默认运行位置、运行配置过滤）
+  const options = useMemo(() => workspaceOptions(workspaces, cli, sshMachines), [workspaces, cli, sshMachines]);
+  const machines = useMemo(() => machinesOf(options), [options]);
   const [machineKey, setMachineKey] = useState("");
-  const machineProjects = useMemo(
-    () => projects.filter((project) => project.machine.key === machineKey),
-    [projects, machineKey],
-  );
+  const machineOptions = useMemo(() => options.filter((option) => option.machine.key === machineKey), [options, machineKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -143,22 +100,27 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
     clearAttachments();
     setAttachNotice(null);
     setSubmitting(false);
-    setProjectPath("");
+    setWorkspaceId("");
   }, [open, draft, clearAttachments]);
 
-  // 单独一个 effect：弹窗开着时项目列表会刷新，不能把填到一半的内容一起清掉
+  // 单独一个 effect：弹窗开着时工作空间列表会刷新，不能把填到一半的内容一起清掉
   useEffect(() => {
-    if (!open || machines.some((machine) => machine.key === machineKey)) return;
-    const preferredPath = draft?.parent?.project.path ?? draft?.projectPath;
-    const preferred = projects.find((project) => project.path === preferredPath);
-    setMachineKey(preferred?.machine.key ?? machines[0]?.key ?? "");
-  }, [open, draft, projects, machines, machineKey]);
-
-  useEffect(() => {
-    if (!open || machineProjects.some((project) => project.path === projectPath)) return;
-    const preferred = draft?.parent?.project.path ?? draft?.projectPath;
-    setProjectPath(machineProjects.find((project) => project.path === preferred)?.path ?? machineProjects[0]?.path ?? "");
-  }, [open, draft, machineProjects, projectPath]);
+    if (!open || machineOptions.some((option) => option.id === workspaceId)) return;
+    const preferred = preferredSelection(options, workspaces, {
+      workspaceName: draft?.parent?.project.workspace,
+      path: draft?.parent?.project.path ?? draft?.projectPath,
+      activeWorkspaceId: useWorkspacesStore.getState().expandedWorkspaceId ?? undefined,
+    });
+    if (!preferred) return;
+    // 机器还在就只补选工作空间（用户刚换了机器）；否则连机器一起定
+    if (machines.some((machine) => machine.key === machineKey)) {
+      const sameMachine = machineOptions.find((option) => option.id === preferred.workspaceId) ?? machineOptions[0];
+      setWorkspaceId(sameMachine?.id ?? "");
+    } else {
+      setMachineKey(preferred.machineKey);
+      setWorkspaceId(preferred.workspaceId);
+    }
+  }, [open, draft, options, workspaces, machines, machineKey, machineOptions, workspaceId]);
 
   useEffect(() => {
     if (installedTools.length > 0 && !installedTools.some((tool) => tool.id === cli)) {
@@ -166,31 +128,32 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
     }
   }, [installedTools, cli]);
 
-  const project = machineProjects.find((item) => item.path === projectPath) ?? null;
-  const canSubmit = title.trim().length > 0 && project !== null && !submitting;
+  const target = machineOptions.find((option) => option.id === workspaceId) ?? null;
+  const canSubmit = title.trim().length > 0 && target !== null && !submitting;
   const attachedPaths = attachments.flatMap((item) => (item.path ? [item.path] : []));
-  const initialPrompt = promptWithAttachments(prompt, attachedPaths, project?.runtimeKind ?? "local");
+  const initialPrompt = promptWithAttachments(prompt, attachedPaths, target?.runtimeKind ?? "local");
   const hasPrompt = initialPrompt !== null;
-  // 远程项目读不到本机文件：路径不会发过去，直接说明而不是悄悄丢掉
-  const remoteAttachments = project?.runtimeKind === "ssh" && attachedPaths.length > 0;
+  // 远程机器读不到本机文件：路径不会发过去，直接说明而不是悄悄丢掉
+  const remoteAttachments = target?.runtimeKind === "ssh" && attachedPaths.length > 0;
 
   const submit = async () => {
-    if (!canSubmit || !project) return;
+    if (!canSubmit || !target) return;
     setSubmitting(true);
     try {
       await onSubmit({
         request: {
           title: title.trim(),
           goal: goal.trim() || undefined,
-          projectPath: project.path,
-          workspaceName: project.workspaceName,
+          // 与侧栏工作空间启动后自动建的卡一致：路径记启动路径（工作空间根），按工作空间名归组
+          projectPath: target.launch.path,
+          workspaceName: target.name,
           parent: draft?.parent?.id,
           // 记下用哪个 CLI：填了第一句话的马上开会话认领；没填的之后点「继续」再开（docs/118 §7.1）
           pendingCli: cli,
           origin: "user",
         },
         initialPrompt,
-        launch: project.launch,
+        launch: target.launch,
       });
       onOpenChange(false);
     } finally {
@@ -238,7 +201,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
             />
           </div>
           <div className="flex gap-3">
-            {machines.length > 0 && (
+            {machines.length > 1 && (
               <div className="flex w-36 flex-col gap-1.5">
                 <Label>{t("dialog.machine")}</Label>
                 <Select value={machineKey} onValueChange={setMachineKey}>
@@ -256,19 +219,21 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
               </div>
             )}
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <Label>{t("dialog.project")}</Label>
-              {projects.length === 0 ? (
-                <p className="text-[length:var(--text-small)] text-[var(--app-text-tertiary)]">{t("dialog.noProjects")}</p>
+              <Label>{t("dialog.workspace")}</Label>
+              {options.length === 0 ? (
+                <p className="text-[length:var(--text-small)] text-[var(--app-text-tertiary)]">{t("dialog.noWorkspaces")}</p>
               ) : (
-                <Select value={projectPath} onValueChange={setProjectPath}>
-                  <SelectTrigger aria-label={t("dialog.project")}>
-                    <SelectValue placeholder={t("dialog.projectPlaceholder")} />
+                <Select value={workspaceId} onValueChange={setWorkspaceId}>
+                  <SelectTrigger aria-label={t("dialog.workspace")}>
+                    <SelectValue placeholder={t("dialog.workspacePlaceholder")} />
                   </SelectTrigger>
                   <SelectContent>
-                    {machineProjects.map((option) => (
-                      <SelectItem key={option.path} value={option.path}>
+                    {machineOptions.map((option) => (
+                      <SelectItem key={option.id} value={option.id}>
                         {option.label}
-                        <span className="ml-1 text-[var(--app-text-tertiary)]">· {option.workspaceName}</span>
+                        <span className="ml-1 text-[var(--app-text-tertiary)]">
+                          · {t("dialog.workspaceProjects", { count: option.projectCount })}
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectContent>

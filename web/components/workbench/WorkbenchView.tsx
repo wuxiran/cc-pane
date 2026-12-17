@@ -153,11 +153,10 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
     setSelectedTaskId(created.id);
     if (initialPrompt) {
       // 这次启动登记到卡上，新会话一出现就挂过来；同项目同 CLI 认领是兜底。
+      // 启动参数与侧栏工作空间启动同一份（path = 工作空间根 / 所选机器的路径，request.projectPath 就是它）
       onOpenTerminal({
-        path: request.projectPath,
-        workspaceName: request.workspaceName,
-        cliTool: request.pendingCli,
         ...launch,
+        cliTool: request.pendingCli,
         initialPrompt,
         onLaunchId: bindLaunchToTask(created.id),
       });
