@@ -97,6 +97,7 @@ impl ServerHandler for McpToolHandler {
                     concat!(
                         "终端: open_terminal_tab(cwd?, command?) 开用户可见的普通 shell 标签 → sessionId → submit_to_session / get_session_output。\n",
                         "跨面板: list_panes 查 tabs[].id → message_tab(tabId, message)；tabId 跨重启稳定，目标忙时排队。\n",
+                        "画布: canvas_get 看工作台画布（卡片 / 区域框 / 自动整理）→ canvas_edit(op=…) 挪卡、分组、整理、聚焦。\n",
                         "派发: dispatch_task(parentBindingId=你的 leader 绑定) 后结束本轮——worker 完成/失败/卡住会以 [worker-report]/[worker-alert] 叫醒你，别轮询；失败可 retry_task（满 3 次熔断交用户）。无 parent 时才 wait_for_session。\n",
                         "管理工作空间 / 启动档 / 共享 MCP 等不在此面：用 shell 运行 cc-panes-ctl（见 ccpanes-admin skill）。",
                     ),

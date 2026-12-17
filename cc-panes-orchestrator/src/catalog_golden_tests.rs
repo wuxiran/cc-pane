@@ -1,6 +1,6 @@
 //! MCP 工具目录的 crate 级 golden（docs/123 §8.4.2「golden 怎么保证两个宿主一致」）。
 //!
-//! S8b-0 起全部 131 个工具的声明都在本 crate，`McpToolHandler::router_for_surface` 不再接受
+//! S8b-0 起全部 133 个工具的声明都在本 crate，`McpToolHandler::router_for_surface` 不再接受
 //! 宿主注入的路由，所以只靠本 crate 就能产出完整的 `tools/list`。列表与宿主端口无关：
 //! 生产 `list_tools` 返回的就是 `for_surface` 里 `router_for_surface(surface)` 的
 //! `list_all()`，构造时不读 `AppState` 的任何端口（策略、进门、`UiToolHost` 只作用于调用）。
@@ -74,7 +74,7 @@ fn golden_names(surface: &str) -> Vec<String> {
 #[test]
 fn desktop_owned_tools_are_in_the_golden_catalog() {
     let full = golden_names("full");
-    assert_eq!(full.len(), 131);
+    assert_eq!(full.len(), 133);
     for tool in DESKTOP_OWNED_TOOLS {
         assert!(full.iter().any(|name| name == tool), "{tool} ∉ golden");
     }

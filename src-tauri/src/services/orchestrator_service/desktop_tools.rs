@@ -9,7 +9,7 @@ use cc_panes_orchestrator::service::host_surface::{
 
 // ============ LocalDesktopTools（docs/123 S8b-0） ============
 
-/// 桌面的 [`UiToolHost`]（规格名 `DesktopToolHost` 的桌面实现）：「桌面执行」的 39 个工具
+/// 桌面的 [`UiToolHost`]（规格名 `DesktopToolHost` 的桌面实现）：「桌面执行」的 41 个工具
 /// （`DESKTOP_OWNED_TOOLS`）按名字执行今天的函数体。
 /// - 17 个「函数体只在桌面」的（`DESKTOP_HOSTED_TOOLS`）：crate 里的声明只做一件事——
 ///   `self.run_ui_tool(call)`，于是桌面上的本地调用经本端口回到这里，行为不变。
