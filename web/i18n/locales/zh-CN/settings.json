@@ -30,6 +30,7 @@
     "keywords": "关键词"
   },
   "searchKeywords": {
+    "navShortcuts": "后退 前进 导航 历史 鼠标侧键 back forward",
     "general": "启动 托盘 语言 历史 数据目录 搜索范围 版本更新提示 功能提示",
     "theme": "主题 风格 皮肤 深色 浅色 系统 外观 配色",
     "themeShape": "形态 圆角 直角 边界 分隔线 玻璃 磨砂 壁纸 柔和 层板 面板 碳纹 Soft Slab Sharp Glass Panel Carbon",
@@ -746,6 +747,8 @@
   "shortcutsTitle": "快捷键设置",
   "shortcutsHint": "点击快捷键后按下新组合键进行修改，按 Esc 取消",
   "pressNewKey": "按下新快捷键...",
+  "navShortcutsTitle": "后退 / 前进",
+  "navShortcutsHint": "固定键位；鼠标侧键（后退 / 前进）同样可用。焦点在终端或输入框里时不触发。",
   "shortcutUnbound": "未设置",
   "clearShortcut": "清除「{{label}}」的快捷键",
   "shortcutConflict": "快捷键 {{combo}} 已被「{{label}}」使用",

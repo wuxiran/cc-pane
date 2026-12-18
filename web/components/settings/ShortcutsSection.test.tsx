@@ -145,4 +145,17 @@ describe("ShortcutsSection", () => {
 
     expect(onChange).toHaveBeenCalledWith({ bindings: { "copy-ccp-id": "F2", "new-tab": "Ctrl+T" } });
   });
+
+  it("后退 / 前进按平台显示固定键位（Windows：Alt+← / Alt+→）", () => {
+    render(<ShortcutsSection value={createValue({})} onChange={vi.fn()} />);
+    expect(within(screen.getByTestId("shortcut-row-nav-back")).getByText("Alt+Left")).toBeInTheDocument();
+    expect(within(screen.getByTestId("shortcut-row-nav-forward")).getByText("Alt+Right")).toBeInTheDocument();
+  });
+
+  it("后退 / 前进在 macOS 上显示 ⌘[ / ⌘]", () => {
+    Object.defineProperty(window.navigator, "platform", { value: "MacIntel", configurable: true });
+    render(<ShortcutsSection value={createValue({})} onChange={vi.fn()} />);
+    expect(within(screen.getByTestId("shortcut-row-nav-back")).getByText("⌘[")).toBeInTheDocument();
+    expect(within(screen.getByTestId("shortcut-row-nav-forward")).getByText("⌘]")).toBeInTheDocument();
+  });
 });

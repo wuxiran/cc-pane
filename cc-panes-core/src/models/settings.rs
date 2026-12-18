@@ -36,6 +36,8 @@ pub use wallpaper::{WallpaperOverrideConfig, WallpaperSettings};
 pub use web_access::{TailscaleCredentialMode, WebAccessSettings};
 
 const SETTINGS_VERSION_AUTO_ADOPT_DEFAULT_ON: u32 = 1;
+/// v2：聚焦窗格默认键从 Alt+方向键 移到 Ctrl+Alt+方向键（Alt+← / → 让给后退 / 前进）。
+const SETTINGS_VERSION_PANE_FOCUS_CTRL_ALT: u32 = 2;
 
 /// 应用设置
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -211,6 +213,11 @@ impl AppSettings {
             // 显式关闭会连同 settingsVersion=1 保存，后续加载不再被迁移覆盖。
             self.terminal.auto_adopt_daemon_sessions = true;
             self.settings_version = SETTINGS_VERSION_AUTO_ADOPT_DEFAULT_ON;
+        }
+        if self.settings_version < SETTINGS_VERSION_PANE_FOCUS_CTRL_ALT {
+            // 只迁一次：升级后用户再手动改回 Alt+方向键，会连同 settingsVersion=2 保存，不再被覆盖。
+            self.shortcuts.migrate_pane_focus_defaults();
+            self.settings_version = SETTINGS_VERSION_PANE_FOCUS_CTRL_ALT;
         }
         self.theme.merge_missing_defaults();
         self.terminal.merge_missing_defaults();

@@ -216,7 +216,7 @@ async fn with_links(state: &AppState, reply: String) -> String {
     let Some(service) = workbench(state) else {
         return reply;
     };
-    match canvas_links::with_service(service, |svc| canvas_links::load_links(svc)).await {
+    match canvas_links::with_service(service, canvas_links::load_links).await {
         Ok((links, titles)) => canvas_links::attach_links(&reply, &links, &titles),
         Err(error) => {
             debug!(%error, "mcp::canvas links unavailable");

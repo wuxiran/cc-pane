@@ -4,7 +4,7 @@
  * 1. DOM 鼠标侧键：`mouseup` 的 button 3 = 后退、4 = 前进（捕获阶段，终端上方也生效）；
  *    `mousedown` / `auxclick` 只 preventDefault，避免 WebView 自己处理；
  * 2. 键盘：macOS ⌘[ / ⌘]，Windows / Linux Alt+← / Alt+→。焦点在终端或输入框里不抢，
- *    与用户快捷键绑定表冲突时也让给绑定（默认 Alt+← / → 是「聚焦左 / 右窗格」）；
+ *    用户把这些键绑给了别的动作时让给绑定（聚焦窗格的默认键已移到 Ctrl+Alt+方向键）；
  * 3. macOS 原生：WKWebView 不一定把侧键交给 DOM，Rust 侧 NSEvent 本地监听
  *    otherMouseUp(3/4) 与三指轻扫，发 `cc-panes://nav-back` / `nav-forward`。
  *

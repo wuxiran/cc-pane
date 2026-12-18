@@ -237,10 +237,10 @@ describe("useSettingsStore", () => {
       expect(bindings["settings"]).toBe("Ctrl+,");
       expect(bindings["toggle-layouts"]).toBe("Ctrl+Alt+L");
       expect(bindings["split-right"]).toBe("Ctrl+\\");
-      expect(bindings["focus-pane-left"]).toBe("Alt+Left");
-      expect(bindings["focus-pane-right"]).toBe("Alt+Right");
-      expect(bindings["focus-pane-up"]).toBe("Alt+Up");
-      expect(bindings["focus-pane-down"]).toBe("Alt+Down");
+      expect(bindings["focus-pane-left"]).toBe("Ctrl+Alt+Left");
+      expect(bindings["focus-pane-right"]).toBe("Ctrl+Alt+Right");
+      expect(bindings["focus-pane-up"]).toBe("Ctrl+Alt+Up");
+      expect(bindings["focus-pane-down"]).toBe("Ctrl+Alt+Down");
       expect(bindings["voice-input"]).toBe("Ctrl+Alt+M");
       expect(bindings["switch-layout-1"]).toBe("Alt+1");
       expect(bindings["switch-layout-9"]).toBe("Alt+9");

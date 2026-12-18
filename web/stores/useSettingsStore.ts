@@ -308,7 +308,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   getDefaults: () => withCCChanSettings({
-    settingsVersion: 1,
+    settingsVersion: 2,
     proxy: {
       enabled: false,
       proxyType: "http",

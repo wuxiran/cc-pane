@@ -30,6 +30,7 @@
     "keywords": "Keyword"
   },
   "searchKeywords": {
+    "navShortcuts": "back forward navigation history mouse side button",
     "general": "startup tray language history data directory search scope version update notification feature tips",
     "theme": "theme style skin dark light system colors appearance",
     "themeShape": "shape corners square dividers glass blur wallpaper Soft Slab Sharp Glass Panel Carbon",
@@ -746,6 +747,8 @@
   "shortcutsTitle": "Keyboard Shortcuts",
   "shortcutsHint": "Click a shortcut then press a new key combination to change it, press Esc to cancel",
   "pressNewKey": "Press new shortcut...",
+  "navShortcutsTitle": "Back / Forward",
+  "navShortcutsHint": "Fixed keys: also works with the mouse side buttons (back / forward). Not triggered while typing in a terminal or text field.",
   "shortcutUnbound": "Not set",
   "clearShortcut": "Clear shortcut for \"{{label}}\"",
   "shortcutConflict": "Shortcut {{combo}} is already used by \"{{label}}\"",

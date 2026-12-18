@@ -22,10 +22,10 @@ impl Default for ShortcutSettings {
         bindings.insert("toggle-layouts".to_string(), "Ctrl+Alt+L".to_string());
         bindings.insert("split-right".to_string(), "Ctrl+\\".to_string());
         bindings.insert("split-down".to_string(), "Ctrl+-".to_string());
-        bindings.insert("focus-pane-left".to_string(), "Alt+Left".to_string());
-        bindings.insert("focus-pane-right".to_string(), "Alt+Right".to_string());
-        bindings.insert("focus-pane-up".to_string(), "Alt+Up".to_string());
-        bindings.insert("focus-pane-down".to_string(), "Alt+Down".to_string());
+        bindings.insert("focus-pane-left".to_string(), "Ctrl+Alt+Left".to_string());
+        bindings.insert("focus-pane-right".to_string(), "Ctrl+Alt+Right".to_string());
+        bindings.insert("focus-pane-up".to_string(), "Ctrl+Alt+Up".to_string());
+        bindings.insert("focus-pane-down".to_string(), "Ctrl+Alt+Down".to_string());
         bindings.insert("next-tab".to_string(), "Ctrl+Tab".to_string());
         bindings.insert("prev-tab".to_string(), "Ctrl+Shift+Tab".to_string());
         bindings.insert("terminal-zoom-in".to_string(), "Ctrl+=".to_string());
@@ -46,6 +46,35 @@ impl Default for ShortcutSettings {
             bindings.insert(format!("focus-dock-view-{}", i), format!("Ctrl+Alt+{}", i));
         }
         Self { bindings }
+    }
+}
+
+/// 聚焦窗格的旧默认（Alt+方向键）→ 新默认（Ctrl+Alt+方向键，mac 上即 ⌘⌥方向键）。
+/// Alt+← / Alt+→ 让给全局「后退 / 前进」导航（Windows / Linux）。
+const PANE_FOCUS_DEFAULT_MOVES: &[(&str, &str, &str)] = &[
+    ("focus-pane-left", "Alt+Left", "Ctrl+Alt+Left"),
+    ("focus-pane-right", "Alt+Right", "Ctrl+Alt+Right"),
+    ("focus-pane-up", "Alt+Up", "Ctrl+Alt+Up"),
+    ("focus-pane-down", "Alt+Down", "Ctrl+Alt+Down"),
+];
+
+impl ShortcutSettings {
+    /// 一次性迁移（settings_version 升到 2 时调用）：还停在旧默认值的聚焦窗格绑定改到新默认；
+    /// 用户自定义过的值不动。新键位已被别的动作占用时也不动，避免制造冲突。
+    pub fn migrate_pane_focus_defaults(&mut self) {
+        for (action, old_combo, new_combo) in PANE_FOCUS_DEFAULT_MOVES {
+            if self.bindings.get(*action).map(String::as_str) != Some(*old_combo) {
+                continue;
+            }
+            let taken = self
+                .bindings
+                .iter()
+                .any(|(other, combo)| other != action && combo == new_combo);
+            if !taken {
+                self.bindings
+                    .insert((*action).to_string(), (*new_combo).to_string());
+            }
+        }
     }
 }
 

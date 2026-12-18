@@ -223,16 +223,19 @@ fn shortcut_defaults_include_pane_focus_bindings() {
 
     assert_eq!(
         bindings.get("focus-pane-left"),
-        Some(&"Alt+Left".to_string())
+        Some(&"Ctrl+Alt+Left".to_string())
     );
     assert_eq!(
         bindings.get("focus-pane-right"),
-        Some(&"Alt+Right".to_string())
+        Some(&"Ctrl+Alt+Right".to_string())
     );
-    assert_eq!(bindings.get("focus-pane-up"), Some(&"Alt+Up".to_string()));
+    assert_eq!(
+        bindings.get("focus-pane-up"),
+        Some(&"Ctrl+Alt+Up".to_string())
+    );
     assert_eq!(
         bindings.get("focus-pane-down"),
-        Some(&"Alt+Down".to_string())
+        Some(&"Ctrl+Alt+Down".to_string())
     );
     assert_eq!(bindings.get("voice-input"), Some(&"Ctrl+Alt+M".to_string()));
     assert_eq!(
@@ -294,37 +297,37 @@ fn merge_missing_defaults_removes_retired_mini_mode_binding() {
 #[test]
 fn merge_missing_defaults_preserves_existing_overrides() {
     let mut settings = ShortcutSettings {
-        bindings: HashMap::from([("focus-pane-left".to_string(), "Ctrl+Alt+Left".to_string())]),
+        bindings: HashMap::from([("focus-pane-left".to_string(), "Ctrl+Shift+H".to_string())]),
     };
 
     settings.merge_missing_defaults();
 
     assert_eq!(
         settings.bindings.get("focus-pane-left"),
-        Some(&"Ctrl+Alt+Left".to_string())
+        Some(&"Ctrl+Shift+H".to_string())
     );
     assert_eq!(
         settings.bindings.get("focus-pane-right"),
-        Some(&"Alt+Right".to_string())
+        Some(&"Ctrl+Alt+Right".to_string())
     );
 }
 
 #[test]
 fn merge_missing_defaults_does_not_create_binding_conflicts() {
     let mut settings = ShortcutSettings {
-        bindings: HashMap::from([("custom-action".to_string(), "Alt+Left".to_string())]),
+        bindings: HashMap::from([("custom-action".to_string(), "Ctrl+Alt+Left".to_string())]),
     };
 
     settings.merge_missing_defaults();
 
     assert_eq!(
         settings.bindings.get("custom-action"),
-        Some(&"Alt+Left".to_string())
+        Some(&"Ctrl+Alt+Left".to_string())
     );
     assert!(!settings.bindings.contains_key("focus-pane-left"));
     assert_eq!(
         settings.bindings.get("focus-pane-right"),
-        Some(&"Alt+Right".to_string())
+        Some(&"Ctrl+Alt+Right".to_string())
     );
 }
 
@@ -895,4 +898,33 @@ fn cli_launcher_merge_missing_defaults_removes_blank_commands() {
     assert_eq!(settings.overrides.len(), 1);
     assert_eq!(settings.command_for("claude"), Some("claude-wrapper"));
     assert_eq!(settings.command_for("codex"), None);
+}
+
+#[test]
+fn settings_v2_migrates_pane_focus_defaults_once() {
+    let mut settings = AppSettings {
+        settings_version: 1,
+        ..AppSettings::default()
+    };
+    settings
+        .shortcuts
+        .bindings
+        .insert("focus-pane-left".to_string(), "Alt+Left".to_string());
+    settings.merge_missing_defaults();
+    assert_eq!(settings.settings_version, 2);
+    assert_eq!(
+        settings.shortcuts.bindings.get("focus-pane-left"),
+        Some(&"Ctrl+Alt+Left".to_string())
+    );
+
+    // 已是 v2：用户再手动改回 Alt+Left 要保留
+    settings
+        .shortcuts
+        .bindings
+        .insert("focus-pane-left".to_string(), "Alt+Left".to_string());
+    settings.merge_missing_defaults();
+    assert_eq!(
+        settings.shortcuts.bindings.get("focus-pane-left"),
+        Some(&"Alt+Left".to_string())
+    );
 }

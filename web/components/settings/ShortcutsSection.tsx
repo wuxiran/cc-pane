@@ -45,6 +45,16 @@ const actionI18nKeys: Record<string, string> = {
  * 设置页要列出的动作：默认表里的全部动作（含已解绑 / 老配置被抢键而缺失的）+
  * 用户配置里的其余动作。空串 = 用户主动解绑，Rust 合并默认值时不会回填。
  */
+/** 前进 / 后退：固定键位（不进绑定表），这里只展示。按平台给出键盘组合，见 lib/navHistory/navInput.ts。 */
+const NAV_ROWS = [
+  { id: "nav-back", mac: "Ctrl+[", other: "Alt+Left" },
+  { id: "nav-forward", mac: "Ctrl+]", other: "Alt+Right" },
+] as const;
+
+function isMacPlatform(): boolean {
+  return typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
+}
+
 function listedActions(bindings: Record<string, string>): string[] {
   const actions = Object.keys(DEFAULT_SHORTCUT_BINDINGS);
   const known = new Set(actions);
@@ -147,6 +157,23 @@ export default function ShortcutsSection({ value, onChange }: ShortcutsSectionPr
               />
             );
           })}
+        </SettingsSection>
+      </SearchableSetting>
+      <SearchableSetting sectionId="shortcuts-navigation">
+        <SettingsSection title={t("settings:navShortcutsTitle")} description={t("settings:navShortcutsHint")}>
+          {NAV_ROWS.map((row) => (
+            <SettingsRow
+              key={row.id}
+              data-testid={`shortcut-row-${row.id}`}
+              className="py-2"
+              title={t(`shortcuts:${row.id}` as "shortcuts:nav-back")}
+              control={(
+                <span className="shape-control min-w-[80px] rounded-md border border-[var(--app-border)] bg-[var(--app-hover)] px-2.5 py-[3px] text-center font-mono text-xs text-[var(--app-text-secondary)]">
+                  {formatKeyCombo(isMacPlatform() ? row.mac : row.other)}
+                </span>
+              )}
+            />
+          ))}
         </SettingsSection>
       </SearchableSetting>
     </div>

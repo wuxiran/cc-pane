@@ -47,3 +47,37 @@ fn merge_missing_defaults_keeps_user_cleared_binding_empty() {
         Some(&"Ctrl+T".to_string())
     );
 }
+
+#[test]
+fn migrate_pane_focus_moves_untouched_defaults_and_keeps_custom() {
+    let mut settings = ShortcutSettings {
+        bindings: HashMap::from([
+            ("focus-pane-left".to_string(), "Alt+Left".to_string()),
+            ("focus-pane-right".to_string(), "Alt+Right".to_string()),
+            ("focus-pane-up".to_string(), "Ctrl+Shift+K".to_string()),
+            ("focus-pane-down".to_string(), String::new()),
+        ]),
+    };
+    settings.migrate_pane_focus_defaults();
+    let get = |id: &str| settings.bindings.get(id).cloned();
+    assert_eq!(get("focus-pane-left"), Some("Ctrl+Alt+Left".to_string()));
+    assert_eq!(get("focus-pane-right"), Some("Ctrl+Alt+Right".to_string()));
+    // 自定义值与主动解绑都不动
+    assert_eq!(get("focus-pane-up"), Some("Ctrl+Shift+K".to_string()));
+    assert_eq!(get("focus-pane-down"), Some(String::new()));
+}
+
+#[test]
+fn migrate_pane_focus_does_not_steal_a_taken_combo() {
+    let mut settings = ShortcutSettings {
+        bindings: HashMap::from([
+            ("focus-pane-left".to_string(), "Alt+Left".to_string()),
+            ("custom-action".to_string(), "Ctrl+Alt+Left".to_string()),
+        ]),
+    };
+    settings.migrate_pane_focus_defaults();
+    assert_eq!(
+        settings.bindings.get("focus-pane-left"),
+        Some(&"Alt+Left".to_string())
+    );
+}
