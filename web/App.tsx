@@ -7,6 +7,7 @@ import WebAuthGate from "@/components/WebAuthGate";
 import AppShell from "@/components/layout/AppShell";
 import AuxiliaryRoute from "@/components/layout/AuxiliaryRoute";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
+import { useNavHistory } from "@/hooks/useNavHistory";
 import { useTodoReminders } from "@/hooks/useTodoReminders";
 import { useWorkspaceWatcher } from "@/hooks/useWorkspaceWatcher";
 import { useOrchestratorListener } from "@/hooks/useOrchestratorListener";
@@ -100,6 +101,8 @@ function MainApp() {
 
   // 注册全局快捷键
   useKeyboardShortcuts();
+  // 前进 / 后退（鼠标侧键、⌘[ / ⌘]、Alt+← / →）
+  useNavHistory();
   useChatScreenshotAttachments();
 
   // Todo 提醒轮询

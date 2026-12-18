@@ -1,6 +1,7 @@
 //! macOS 主窗口：原生标题栏样式与键盘焦点修复。
 
 use crate::app_menu::install_macos_paste_key_monitor;
+use crate::macos_nav_monitor::install_macos_nav_monitor;
 use tauri::Manager;
 use tracing::info;
 
@@ -82,6 +83,7 @@ pub(crate) fn configure_titlebar_overlay(app: &tauri::App) {
         info!("[boot] macOS: configured titlebar overlay via NSWindow API");
 
         install_macos_paste_key_monitor(app.handle().clone());
+        install_macos_nav_monitor(app.handle().clone());
 
         force_webview_focus(&window);
         info!("[boot] macOS: forced WKWebView as firstResponder");

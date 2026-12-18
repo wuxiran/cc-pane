@@ -15,6 +15,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { noteWorkbenchSelection } from "@/lib/navHistory/navController";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { countByState, matchesSearch, sortForDisplay } from "@/lib/workbench/threads";
 import type { XY } from "@/lib/workbench/canvasLayout";
@@ -75,6 +76,11 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
   const [pendingDelete, setPendingDelete] = useState<TaskThread | null>(null);
 
   useEffect(() => init(), [init]);
+  // 选中的卡记进前进 / 后退历史：「带我去」后按后退回到画布时还选着它。
+  useEffect(() => {
+    noteWorkbenchSelection(selectedTaskId);
+    return () => noteWorkbenchSelection(null);
+  }, [selectedTaskId]);
 
   // 画布只放活跃任务（完成 / 归档不在主列表，docs/118 §5）；完成的留在画布上直到归档，方便看父任务进度。
   const visible = useMemo(() => threads.filter((thread) => thread.state !== "archived"), [threads]);
