@@ -9,6 +9,8 @@ pub mod emitter;
 pub mod import;
 mod invoke_handler;
 #[cfg(target_os = "macos")]
+mod macos_nav_monitor;
+#[cfg(target_os = "macos")]
 mod macos_window;
 mod main_window_geometry;
 mod main_window_visibility;
