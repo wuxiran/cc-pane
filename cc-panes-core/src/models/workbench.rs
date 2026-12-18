@@ -375,6 +375,11 @@ pub struct ThreadRelations {
     pub follows: Option<String>,
     pub split: Option<TaskSplit>,
     pub followed_by: Option<String>,
+    // ---- 扩展 ----
+    /// 用户 / agent 手动连的线（流程 / 关联），本任务在任一端的都在这里。
+    /// 父子与接续仍由 `parent` / `follows` 表达，不重复列出。
+    #[serde(default)]
+    pub links: Vec<WorkbenchTaskLink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -474,4 +479,69 @@ pub struct ThreadChildSummary {
     pub done: usize,
     /// 在等你的子任务
     pub needs_you: Vec<String>,
+}
+
+// ============ 任务连线 ============
+
+/// 画布上两张卡之间的连线种类。
+///
+/// - `flow`：流程，「A 完成后做 B」，有向、不成环
+/// - `parent`：父子，A 是 B 的父任务（存为 B 的 `parent_id`，规则同父子操作）
+/// - `related`：关联，无向
+/// - `follows`：接续，拆出的新任务紧接原任务（存为 `follows_id`，只读，不能手动连）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkbenchLinkKind {
+    Flow,
+    Parent,
+    Related,
+    Follows,
+}
+
+impl WorkbenchLinkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flow => "flow",
+            Self::Parent => "parent",
+            Self::Related => "related",
+            Self::Follows => "follows",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "flow" => Some(Self::Flow),
+            "parent" => Some(Self::Parent),
+            "related" => Some(Self::Related),
+            "follows" => Some(Self::Follows),
+            _ => None,
+        }
+    }
+
+    /// 无向：(a,b) 与 (b,a) 是同一条线。
+    pub fn is_undirected(self) -> bool {
+        self == Self::Related
+    }
+}
+
+/// 一条连线。`flow` / `related` 存在 `workbench_task_links`；`parent` / `follows`
+/// 由任务的 `parent_id` / `follows_id` 推导（id 为 `parent:<子任务>` / `follows:<后一个任务>`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchTaskLink {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: WorkbenchLinkKind,
+    pub created_at: String,
+    /// `user` | `mcp`；推导出来的父子 / 接续为 `system`
+    pub created_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateWorkbenchLinkRequest {
+    pub from: String,
+    pub to: String,
+    pub kind: WorkbenchLinkKind,
 }

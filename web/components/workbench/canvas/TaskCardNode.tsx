@@ -71,165 +71,182 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
       : thread.digest?.stoppedAt ?? thread.progress.now ?? thread.goal ?? null;
 
   return (
-    <div
-      data-testid="workbench-task-card"
-      data-task-id={thread.id}
-      data-state={thread.state}
-      data-closed={closed || undefined}
-      className={cn(
-        "relative flex h-full flex-col overflow-hidden rounded-lg border text-left shadow-sm",
-        // 不过渡 opacity：画布缩放层里有透明度 / 位移动画时，WebKit 会把整层按 1 倍画好再放大，字会糊
-        "bg-[var(--app-panel-bg)] transition-[box-shadow] duration-[var(--dur-fast)]",
-        selected && "ring-2 ring-[var(--app-accent)]",
-        // 静态 opacity（无 transition）：缩放层里做透明度动画会让字发糊（#325）
-        dimmed ? "opacity-35" : closed && !selected && "opacity-[0.55] hover:opacity-100",
-        flash && "workbench-card-flash",
-      )}
-      style={{
-        width,
-        height,
-        borderColor: !closed && (thread.state === "needs_you" || thread.state === "running") ? color : "var(--app-border)",
-        borderLeftWidth: urgency === "strong" ? 5 : 1,
-        boxShadow: thread.state === "needs_you" ? needsGlow(color, urgency) : undefined,
-      }}
-    >
+    <>
+      {/* 父子线走上下两个隐藏口；左右是连线端口（ComfyUI 式：右口拖出、连到别的卡左口） */}
       <Handle type="target" position={Position.Top} className={HIDDEN_HANDLE} isConnectable={false} />
       <Handle type="source" position={Position.Bottom} className={HIDDEN_HANDLE} isConnectable={false} />
-      <Handle id="left" type="target" position={Position.Left} className={HIDDEN_HANDLE} isConnectable={false} />
-      <Handle id="right" type="source" position={Position.Right} className={HIDDEN_HANDLE} isConnectable={false} />
-      {(data.boundTo != null || snoozed) && (
-        <span className="absolute right-1 top-1 z-10 flex items-center gap-1 text-[var(--app-text-tertiary)]">
-          {snoozed && (
-            <span
-              className="flex items-center gap-0.5 text-[length:var(--text-micro)] tabular-nums"
-              data-testid="workbench-card-snoozed"
-            >
-              <AlarmClock className="size-3" aria-hidden="true" />
-              {t("snoozedUntil", { time: snoozeLabel(snoozed, now) })}
-            </span>
-          )}
-          {data.boundTo != null && (
-            <span data-testid="workbench-card-bound" aria-label={t("zones.boundTo", { name: data.boundTo })} role="img">
-              <Link2 className="size-3" aria-hidden="true" />
-            </span>
-          )}
-        </span>
-      )}
-      {compact ? (
-        <div className="flex h-full items-center gap-2 px-3" style={{ background: stateBackground(thread.state, kind) }}>
-          <span className="size-3 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />
-          <TaskCliIcons clis={clis.slice(0, 1)} iconClassName="size-4" />
-          <span className="line-clamp-2 text-[length:var(--text-title)] font-semibold text-[var(--app-text-primary)]">
-            {thread.title}
+      <Handle
+        id="left"
+        type="target"
+        position={Position.Left}
+        className="workbench-port"
+        data-testid="workbench-port-in"
+        aria-label={t("links.portIn")}
+      />
+      <Handle
+        id="right"
+        type="source"
+        position={Position.Right}
+        className="workbench-port"
+        data-testid="workbench-port-out"
+        aria-label={t("links.portOut")}
+      />
+      <div
+        data-testid="workbench-task-card"
+        data-task-id={thread.id}
+        data-state={thread.state}
+        data-closed={closed || undefined}
+        className={cn(
+          "relative flex h-full flex-col overflow-hidden rounded-lg border text-left shadow-sm",
+          // 不过渡 opacity：画布缩放层里有透明度 / 位移动画时，WebKit 会把整层按 1 倍画好再放大，字会糊
+          "bg-[var(--app-panel-bg)] transition-[box-shadow] duration-[var(--dur-fast)]",
+          selected && "ring-2 ring-[var(--app-accent)]",
+          // 静态 opacity（无 transition）：缩放层里做透明度动画会让字发糊（#325）
+          dimmed ? "opacity-35" : closed && !selected && "opacity-[0.55] hover:opacity-100",
+          flash && "workbench-card-flash",
+        )}
+        style={{
+          width,
+          height,
+          borderColor: !closed && (thread.state === "needs_you" || thread.state === "running") ? color : "var(--app-border)",
+          borderLeftWidth: urgency === "strong" ? 5 : 1,
+          boxShadow: thread.state === "needs_you" ? needsGlow(color, urgency) : undefined,
+        }}
+      >
+        {(data.boundTo != null || snoozed) && (
+          <span className="absolute right-1 top-1 z-10 flex items-center gap-1 text-[var(--app-text-tertiary)]">
+            {snoozed && (
+              <span
+                className="flex items-center gap-0.5 text-[length:var(--text-micro)] tabular-nums"
+                data-testid="workbench-card-snoozed"
+              >
+                <AlarmClock className="size-3" aria-hidden="true" />
+                {t("snoozedUntil", { time: snoozeLabel(snoozed, now) })}
+              </span>
+            )}
+            {data.boundTo != null && (
+              <span data-testid="workbench-card-bound" aria-label={t("zones.boundTo", { name: data.boundTo })} role="img">
+                <Link2 className="size-3" aria-hidden="true" />
+              </span>
+            )}
           </span>
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-1 px-2.5 py-2">
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span
-              className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px text-[length:var(--text-caption)] font-semibold"
-              style={{ color, background: stateBackground(thread.state, kind) }}
-            >
-              <span
-                data-testid="workbench-card-dot"
-                className={cn("size-1.5 rounded-full", thread.state === "running" && "workbench-dot-pulse")}
-                style={{ "--workbench-dot": color, background: color } as CSSProperties}
-                aria-hidden="true"
-              />
-              {stateLabel(t, thread)}
+        )}
+        {compact ? (
+          <div className="flex h-full items-center gap-2 px-3" style={{ background: stateBackground(thread.state, kind) }}>
+            <span className="size-3 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />
+            <TaskCliIcons clis={clis.slice(0, 1)} iconClassName="size-4" />
+            <span className="line-clamp-2 text-[length:var(--text-title)] font-semibold text-[var(--app-text-primary)]">
+              {thread.title}
             </span>
-            <TaskCliIcons clis={clis} />
-            {isParent && (
-              <span className="shrink-0 rounded border border-[var(--app-border)] px-1 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">
-                {t("parentTag")}
-              </span>
-            )}
-            {waitMinutes !== null && (
-              <span
-                className="ml-auto shrink-0 text-[length:var(--text-caption)] tabular-nums"
-                style={{ color: urgency === "normal" ? "var(--app-text-tertiary)" : color, fontWeight: urgency === "normal" ? 400 : 600 }}
-              >
-                {waitedLabel(t, thread.needsYou?.since, now)}
-              </span>
-            )}
-            {stale !== null && (
-              <span
-                className={cn(
-                  "ml-auto shrink-0 text-[length:var(--text-caption)]",
-                  staleWarn ? "font-semibold text-[var(--app-status-warning)]" : "text-[var(--app-text-tertiary)]",
-                )}
-              >
-                {t("staleDays", { count: stale })}
-              </span>
-            )}
           </div>
-          <div
-            title={thread.title}
-            className={cn(
-              "shrink-0 break-words text-[length:var(--text-row)] font-semibold leading-snug text-[var(--app-text-primary)]",
-              prompt ? "line-clamp-1" : "line-clamp-2",
-            )}
-          >
-            {thread.title}
-          </div>
-          {prompt && (
-            <div
-              title={prompt}
-              data-testid="workbench-card-prompt"
-              className="shrink-0 truncate text-[length:var(--text-small)] text-[var(--app-text-primary)]"
-            >
-              <span className="text-[var(--app-accent)]">{t("youSaid")}</span>
-              {prompt}
-            </div>
-          )}
-          {subtitle && (
-            <div className="shrink-0 truncate text-[length:var(--text-small)] text-[var(--app-text-secondary)]">{subtitle}</div>
-          )}
-          <div className="mt-auto flex shrink-0 items-center gap-1.5 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">
-            {host.kind !== "local" && (
-              <span
-                data-testid="workbench-card-host"
-                className="max-w-[45%] shrink-0 truncate rounded border border-[var(--app-border)] px-1 text-[var(--app-text-tertiary)]"
-                title={host.label}
-              >
-                {host.label}
-              </span>
-            )}
-            <span className="truncate">{projectName(thread.project.path)}</span>
-            <span aria-hidden="true">·</span>
-            <span className="shrink-0">
-              {thread.pendingCli
-                ? t("pendingClaim", { cli: thread.pendingCli })
-                : thread.sessions.length === 0
-                  ? t("noSession")
-                  : t("sessionCount", { count: aliveCount || thread.sessions.length })}
-            </span>
-            {thread.suggestDone && (
-              <button
-                type="button"
-                className="nodrag ml-auto shrink-0 rounded px-1 font-semibold text-[var(--app-status-success)] hover:bg-[var(--app-hover)]"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  data.onMarkDone(thread);
-                }}
-              >
-                {t("suggestDone")}
-              </button>
-            )}
-          </div>
-          {isParent && children && (
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-1 px-2.5 py-2">
             <div className="flex shrink-0 items-center gap-1.5">
-              <div className="h-1 flex-1 overflow-hidden rounded bg-[var(--app-hover)]">
-                <div className="h-full rounded bg-[var(--app-status-success)]" style={{ width: `${progress ?? 0}%` }} />
-              </div>
-              <span className="shrink-0 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
-                {t("childProgress", { total: children.total, done: children.done })}
+              <span
+                className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px text-[length:var(--text-caption)] font-semibold"
+                style={{ color, background: stateBackground(thread.state, kind) }}
+              >
+                <span
+                  data-testid="workbench-card-dot"
+                  className={cn("size-1.5 rounded-full", thread.state === "running" && "workbench-dot-pulse")}
+                  style={{ "--workbench-dot": color, background: color } as CSSProperties}
+                  aria-hidden="true"
+                />
+                {stateLabel(t, thread)}
               </span>
+              <TaskCliIcons clis={clis} />
+              {isParent && (
+                <span className="shrink-0 rounded border border-[var(--app-border)] px-1 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">
+                  {t("parentTag")}
+                </span>
+              )}
+              {waitMinutes !== null && (
+                <span
+                  className="ml-auto shrink-0 text-[length:var(--text-caption)] tabular-nums"
+                  style={{ color: urgency === "normal" ? "var(--app-text-tertiary)" : color, fontWeight: urgency === "normal" ? 400 : 600 }}
+                >
+                  {waitedLabel(t, thread.needsYou?.since, now)}
+                </span>
+              )}
+              {stale !== null && (
+                <span
+                  className={cn(
+                    "ml-auto shrink-0 text-[length:var(--text-caption)]",
+                    staleWarn ? "font-semibold text-[var(--app-status-warning)]" : "text-[var(--app-text-tertiary)]",
+                  )}
+                >
+                  {t("staleDays", { count: stale })}
+                </span>
+              )}
             </div>
-          )}
-        </div>
-      )}
-    </div>
+            <div
+              title={thread.title}
+              className={cn(
+                "shrink-0 break-words text-[length:var(--text-row)] font-semibold leading-snug text-[var(--app-text-primary)]",
+                prompt ? "line-clamp-1" : "line-clamp-2",
+              )}
+            >
+              {thread.title}
+            </div>
+            {prompt && (
+              <div
+                title={prompt}
+                data-testid="workbench-card-prompt"
+                className="shrink-0 truncate text-[length:var(--text-small)] text-[var(--app-text-primary)]"
+              >
+                <span className="text-[var(--app-accent)]">{t("youSaid")}</span>
+                {prompt}
+              </div>
+            )}
+            {subtitle && (
+              <div className="shrink-0 truncate text-[length:var(--text-small)] text-[var(--app-text-secondary)]">{subtitle}</div>
+            )}
+            <div className="mt-auto flex shrink-0 items-center gap-1.5 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]">
+              {host.kind !== "local" && (
+                <span
+                  data-testid="workbench-card-host"
+                  className="max-w-[45%] shrink-0 truncate rounded border border-[var(--app-border)] px-1 text-[var(--app-text-tertiary)]"
+                  title={host.label}
+                >
+                  {host.label}
+                </span>
+              )}
+              <span className="truncate">{projectName(thread.project.path)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">
+                {thread.pendingCli
+                  ? t("pendingClaim", { cli: thread.pendingCli })
+                  : thread.sessions.length === 0
+                    ? t("noSession")
+                    : t("sessionCount", { count: aliveCount || thread.sessions.length })}
+              </span>
+              {thread.suggestDone && (
+                <button
+                  type="button"
+                  className="nodrag ml-auto shrink-0 rounded px-1 font-semibold text-[var(--app-status-success)] hover:bg-[var(--app-hover)]"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    data.onMarkDone(thread);
+                  }}
+                >
+                  {t("suggestDone")}
+                </button>
+              )}
+            </div>
+            {isParent && children && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <div className="h-1 flex-1 overflow-hidden rounded bg-[var(--app-hover)]">
+                  <div className="h-full rounded bg-[var(--app-status-success)]" style={{ width: `${progress ?? 0}%` }} />
+                </div>
+                <span className="shrink-0 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
+                  {t("childProgress", { total: children.total, done: children.done })}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 

@@ -506,7 +506,7 @@ fn migration_42_adds_launch_failure_columns_after_v41_privacy_cleanup() {
         .unwrap();
     assert_eq!(
         applied,
-        [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]
+        [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55]
     );
 }
 

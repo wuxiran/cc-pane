@@ -50,6 +50,34 @@
   "zoneTag": "工作空间",
   "zoneNewTask": "在此工作空间新建任务",
   "followsLabel": "接续",
+  "links": {
+    "kind": {
+      "flow": "流程",
+      "parent": "父子",
+      "related": "关联",
+      "follows": "接续"
+    },
+    "kindHint": {
+      "flow": "A 完成后做 B",
+      "parent": "A 是 B 的父任务",
+      "related": "互相有关"
+    },
+    "portIn": "连入端口",
+    "portOut": "连出端口：拖到另一张卡的左侧端口",
+    "chooseKind": "连线类型",
+    "cancel": "取消",
+    "delete": "删除连线",
+    "changeTo": "改为{{kind}}",
+    "errors": {
+      "WORKBENCH_LINK_SELF": "不能连到自己",
+      "WORKBENCH_LINK_DUPLICATE": "这条连线已经存在",
+      "WORKBENCH_LINK_CYCLE": "流程连线不能成环",
+      "WORKBENCH_LINK_READONLY": "接续线由拆出任务产生，不能手动修改",
+      "WORKBENCH_PARENT_DEPTH": "父子最多两层：父任务不能是子任务，有子任务的卡也不能再当子任务",
+      "WORKBENCH_PARENT_SELF": "任务不能是自己的父任务",
+      "failed": "连线失败：{{message}}"
+    }
+  },
   "search": "搜索任务",
   "searchNoMatch": "没有匹配的任务",
   "newTask": "新任务",

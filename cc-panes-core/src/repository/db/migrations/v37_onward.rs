@@ -477,4 +477,23 @@ pub(super) const V37_ONWARD: &[Migration] = &[
             ALTER TABLE workflow_tasks ADD COLUMN launch_started_at TEXT;
         ",
     },
+    // V55：画布上任务卡之间手动连的线（流程 / 关联）。父子与接续仍存在 workbench_tasks 的
+    // parent_id / follows_id 上，不进这张表。只建表，旧代码不读；任务删除 / 合并时由仓储顺带清理。
+    Migration {
+        version: 55,
+        description: "workbench task links (flow / related lines between task cards)",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS workbench_task_links (
+                id TEXT PRIMARY KEY,
+                from_task TEXT NOT NULL,
+                to_task TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                created_by TEXT NOT NULL DEFAULT 'user'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_workbench_links_unique
+                ON workbench_task_links(from_task, to_task, kind);
+            CREATE INDEX IF NOT EXISTS idx_workbench_links_to ON workbench_task_links(to_task);
+        ",
+    },
 ];

@@ -1,10 +1,10 @@
 //! 工作台仓库（docs/118 §3）：`workbench_tasks` / `workbench_task_sessions` /
-//! `workbench_task_events` / `workbench_digests` 四张表的读写。
+//! `workbench_task_events` / `workbench_digests` / `workbench_task_links` 五张表的读写。
 //!
 //! 只做 SQL；归属、切段、状态推导等规则在 `services::workbench`。
 use crate::models::workbench::{
-    TaskSplit, WorkbenchDigest, WorkbenchEvent, WorkbenchLifecycle, WorkbenchSessionRole,
-    WorkbenchTask, WorkbenchTaskSession,
+    TaskSplit, WorkbenchDigest, WorkbenchEvent, WorkbenchLifecycle, WorkbenchLinkKind,
+    WorkbenchSessionRole, WorkbenchTask, WorkbenchTaskLink, WorkbenchTaskSession,
 };
 use crate::repository::Database;
 use crate::utils::{AppError, AppResult};
@@ -73,6 +73,27 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<WorkbenchTaskSession> {
         first_prompt: row.get(16)?,
         last_prompt: row.get(17)?,
     })
+}
+
+const LINK_COLUMNS: &str = "id, from_task, to_task, kind, created_at, created_by";
+
+/// V55 之前的库（daemon follower 窗口下限是 V54）没有连线表：读当作空，删顺带跳过。
+const LINKS_TABLE_EXISTS: &str =
+    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'workbench_task_links'";
+
+fn map_link(row: &Row<'_>) -> rusqlite::Result<Option<WorkbenchTaskLink>> {
+    let kind: String = row.get(3)?;
+    let Some(kind) = WorkbenchLinkKind::parse(&kind) else {
+        return Ok(None);
+    };
+    Ok(Some(WorkbenchTaskLink {
+        id: row.get(0)?,
+        from: row.get(1)?,
+        to: row.get(2)?,
+        kind,
+        created_at: row.get(4)?,
+        created_by: row.get(5)?,
+    }))
 }
 
 fn map_event(row: &Row<'_>) -> rusqlite::Result<WorkbenchEvent> {
@@ -214,6 +235,16 @@ impl WorkbenchRepository {
             ] {
                 tx.execute(&format!("DELETE FROM {table} WHERE task_id = ?1"), [id])
                     .map_err(|e| db_err("Failed to delete workbench task children", e))?;
+            }
+            let has_links: i64 = tx
+                .query_row(LINKS_TABLE_EXISTS, [], |row| row.get(0))
+                .map_err(|e| db_err("Failed to check workbench links table", e))?;
+            if has_links > 0 {
+                tx.execute(
+                    "DELETE FROM workbench_task_links WHERE from_task = ?1 OR to_task = ?1",
+                    [id],
+                )
+                .map_err(|e| db_err("Failed to delete workbench task links", e))?;
             }
             tx.execute(
                 "UPDATE workbench_tasks SET parent_id = NULL WHERE parent_id = ?1",
@@ -519,6 +550,59 @@ impl WorkbenchRepository {
             )
             .map_err(|e| db_err("Failed to delete workbench digests", e))?;
             Ok(())
+        })
+    }
+
+    // ============ links ============
+
+    /// 全部手动连线（流程 / 关联），按创建时间排序。没有连线表的旧库返回空。
+    pub fn list_links(&self) -> AppResult<Vec<WorkbenchTaskLink>> {
+        self.db.read(|conn| {
+            let exists: i64 = conn
+                .query_row(LINKS_TABLE_EXISTS, [], |row| row.get(0))
+                .map_err(|e| db_err("Failed to check workbench links table", e))?;
+            if exists == 0 {
+                return Ok(Vec::new());
+            }
+            let rows = conn
+                .query_rows(
+                    &format!(
+                        "SELECT {LINK_COLUMNS} FROM workbench_task_links ORDER BY created_at, id"
+                    ),
+                    [],
+                    map_link,
+                )
+                .map_err(|e| db_err("Failed to list workbench links", e))?;
+            Ok(rows.into_iter().flatten().collect())
+        })
+    }
+
+    pub fn insert_link(&self, link: &WorkbenchTaskLink) -> AppResult<()> {
+        self.db.write(|conn| {
+            conn.execute(
+                &format!(
+                    "INSERT INTO workbench_task_links ({LINK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+                ),
+                params![
+                    link.id,
+                    link.from,
+                    link.to,
+                    link.kind.as_str(),
+                    link.created_at,
+                    link.created_by,
+                ],
+            )
+            .map_err(|e| db_err("Failed to insert workbench link", e))?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_link(&self, id: &str) -> AppResult<bool> {
+        self.db.write(|conn| {
+            let removed = conn
+                .execute("DELETE FROM workbench_task_links WHERE id = ?1", [id])
+                .map_err(|e| db_err("Failed to delete workbench link", e))?;
+            Ok(removed > 0)
         })
     }
 }

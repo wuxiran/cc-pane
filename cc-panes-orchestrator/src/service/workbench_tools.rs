@@ -235,6 +235,8 @@ impl McpToolHandler {
     }
 
     /// 读一张任务卡的完整脉络（ccpanes.task-thread/1）。不传 taskId = 你自己当前所在的那张卡。
+    /// relations：parent / children（父子）、follows / followedBy（接续）、links（画布上手动连的
+    /// 流程 flow / 关联 related 线，含进出两个方向：{id, from, to, kind, createdBy}）。
     #[tool]
     async fn workbench_get_task(
         &self,

@@ -350,7 +350,7 @@ interface WorkbenchDigest {
 | `layout_create` | 新建布局（名称、所属工作空间） |
 | `pane_split` | 在指定 pane 上分屏（方向、比例） |
 | `tab_move` | 把已有会话标签移到某个 pane |
-| `canvas_get` / `canvas_edit` | 读 / 改画布（已实现）：画布状态只在前端，经 `orchestrator-canvas-command` 往返交给前端执行（`web/components/workbench/canvas/canvasCommands.ts`），工作台没挂着也照常改共享画布本 |
+| `canvas_get` / `canvas_edit` | 读 / 改画布（已实现）：画布状态只在前端，经 `orchestrator-canvas-command` 往返交给前端执行（`web/components/workbench/canvas/canvasCommands.ts`），工作台没挂着也照常改共享画布本。例外是卡片之间的连线（`workbench_task_links`，V55）：存在后端，`canvas_get` / `canvas_edit` 回包由后端补 `links`（含由 parent / follows 推导的父子 / 接续线），`link` / `unlink` 直接走工作台服务 |
 
 已有可复用：`list_panes`、`open_terminal_tab`、`open_browser_tab`、`dispatch_task`、`get_session_output`、`message_tab`、`submit_to_session`。
 

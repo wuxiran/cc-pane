@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeSession, makeThread } from "@/test/utils/workbenchFixtures";
 import { buildGraph, WORKER_PREFIX, ZONE_PREFIX } from "./buildGraph";
+import { LINK_EDGE_PREFIX, linkEdgeData } from "./linkEdges";
 
 const base = {
   selected: new Set<string>(),
@@ -86,5 +87,71 @@ describe("buildGraph · 工作空间区域「+」", () => {
     const zone = graph.nodes.find((node) => node.id === `${ZONE_PREFIX}ws:ws-a`);
     (zone?.data as { onNewTask?: () => void }).onNewTask?.();
     expect(onNewTaskInZone).toHaveBeenCalledWith(a);
+  });
+});
+
+describe("buildGraph · 连线", () => {
+  const link = (id: string, from: string, to: string, kind: "flow" | "related") => ({
+    id,
+    from,
+    to,
+    kind,
+    createdAt: "2026-01-01T00:00:00Z",
+    createdBy: "user",
+  });
+  const flow = link("wl-1", "a", "b", "flow");
+  const related = link("wl-2", "b", "c", "related");
+  const a = makeThread({ id: "a", relations: { links: [flow] } });
+  const b = makeThread({ id: "b", relations: { parent: "a", links: [flow, related] } });
+  const c = makeThread({ id: "c", relations: { links: [related] } });
+  const positions = { a: { x: 0, y: 0 }, b: { x: 400, y: 0 }, c: { x: 800, y: 0 } };
+  const options = {
+    ...base,
+    positions,
+    linkLabels: { flow: "流程", parent: "父子", related: "关联" },
+  };
+
+  it("流程实线箭头、关联点线无箭头，右口连左口，两端各出现一次也只画一条", () => {
+    const graph = buildGraph([a, b, c], options);
+    const flowEdges = graph.edges.filter((edge) => edge.id === `${LINK_EDGE_PREFIX}wl-1`);
+    expect(flowEdges).toHaveLength(1);
+    expect(flowEdges[0]).toMatchObject({ source: "a", target: "b", sourceHandle: "right", targetHandle: "left", label: "流程" });
+    expect(flowEdges[0].style?.strokeDasharray).toBeUndefined();
+    expect(flowEdges[0].markerEnd).toBeTruthy();
+    expect(linkEdgeData(flowEdges[0])).toEqual({ linkId: "wl-1", kind: "flow" });
+    const relatedEdge = graph.edges.find((edge) => edge.id === `${LINK_EDGE_PREFIX}wl-2`)!;
+    expect(relatedEdge).toMatchObject({ label: "关联", selectable: true });
+    expect(relatedEdge.style?.strokeDasharray).toBeTruthy();
+    expect(relatedEdge.markerEnd).toBeUndefined();
+    // 各种类颜色不同
+    const colors = new Set(graph.edges.filter((edge) => linkEdgeData(edge)).map((edge) => edge.style?.stroke));
+    expect(colors.size).toBe(2 + 1);
+  });
+
+  it("父子线可选中、带后端 id；接续线只读；worker 线不可交互", () => {
+    const next = makeThread({ id: "n", relations: { follows: "c" } });
+    const worker = makeThread({ id: "w", sessions: [makeSession({ sessionId: "s", role: "worker" })] });
+    const graph = buildGraph([a, b, c, next, worker], {
+      ...options,
+      positions: { ...positions, n: { x: 1200, y: 0 }, w: { x: 0, y: 400 } },
+    });
+    const parent = graph.edges.find((edge) => edge.id === "e-parent:a->b")!;
+    expect(parent).toMatchObject({ selectable: true, focusable: true, label: "父子" });
+    expect(linkEdgeData(parent)).toEqual({ linkId: "parent:b", kind: "parent" });
+    const follows = graph.edges.find((edge) => edge.id === "e-follows:c->n")!;
+    expect(follows).toMatchObject({ selectable: false, focusable: false });
+    expect(linkEdgeData(follows)).toEqual({ linkId: "follows:n", kind: "follows" });
+    const workerEdge = graph.edges.find((edge) => edge.id.startsWith("e-worker:"))!;
+    expect(workerEdge).toMatchObject({ selectable: false, focusable: false });
+    expect(linkEdgeData(workerEdge)).toBeNull();
+  });
+
+  it("选中的线加粗；一端没位置的线不画", () => {
+    const graph = buildGraph([a, b, c], { ...options, selectedLinkId: "wl-1" });
+    const selected = graph.edges.find((edge) => edge.id === `${LINK_EDGE_PREFIX}wl-1`)!;
+    expect(selected.selected).toBe(true);
+    expect(Number(selected.style?.strokeWidth)).toBeGreaterThan(2);
+    const partial = buildGraph([a, b, c], { ...options, positions: { a: positions.a, b: positions.b } });
+    expect(partial.edges.some((edge) => edge.id === `${LINK_EDGE_PREFIX}wl-2`)).toBe(false);
   });
 });

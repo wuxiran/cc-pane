@@ -1,12 +1,11 @@
 /**
  * 任务 + 位置 → xyflow 节点与连线（docs/118 §7.1/§7.7）：
  * - 区域：每个工作空间一个虚线外框，包住成员卡（含 worker 小条）
- * - 父子：灰色直角连线（可跨区域）
- * - 接续（follows）：紫色虚线箭头，标「接续」
+ * - 卡片之间的连线（流程 / 父子 / 关联 / 接续）：见 linkEdges.ts
  * - worker：卡片下方小条，青色虚线
  * - 手动区域框：用户自己画的框，绑定的卡跟着框走（docs/118「绑定」）
  */
-import { MarkerType, type Edge, type Node } from "@xyflow/react";
+import type { Edge, Node } from "@xyflow/react";
 import type { TaskThread } from "@/types/workbench";
 import {
   cardSize,
@@ -18,7 +17,8 @@ import {
   WORKER_W,
   type XY,
 } from "@/lib/workbench/canvasLayout";
-import { FOLLOWS_EDGE_COLOR, PARENT_EDGE_COLOR, WORKER_EDGE_COLOR } from "../stateStyle";
+import { WORKER_EDGE_COLOR } from "../stateStyle";
+import { linkEdges, type LinkLabels } from "./linkEdges";
 import type { ManualZone } from "@/lib/workbench/canvasBook";
 import type { FrameData } from "./FrameNode";
 import type { TaskCardData } from "./TaskCardNode";
@@ -40,6 +40,10 @@ export interface GraphOptions {
   matches: ReadonlySet<string> | null;
   flashing: ReadonlySet<string>;
   followsLabel: string;
+  /** 流程 / 父子 / 关联连线上的字（缺省不标） */
+  linkLabels?: Partial<Omit<LinkLabels, "follows">>;
+  /** 选中的连线 id（后端连线 id，如 `parent:<子任务>`） */
+  selectedLinkId?: string | null;
   onMarkDone: (thread: TaskThread) => void;
   /** 工作空间区域标题栏的「+」：传区域里任一张卡（带出工作空间 / 机器） */
   onNewTaskInZone?: (sample: TaskThread) => void;
@@ -179,39 +183,15 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
         selectable: false,
       });
     });
-
-    const parent = thread.relations.parent;
-    if (parent && positions[parent] && byId.has(parent)) {
-      edges.push({
-        id: `e-parent:${parent}->${thread.id}`,
-        source: parent,
-        target: thread.id,
-        type: "smoothstep",
-        style: { stroke: PARENT_EDGE_COLOR, strokeWidth: 1.4 },
-        focusable: false,
-        selectable: false,
-      });
-    }
-
-    const follows = thread.relations.follows;
-    if (follows && positions[follows] && byId.has(follows)) {
-      edges.push({
-        id: `e-follows:${follows}->${thread.id}`,
-        source: follows,
-        sourceHandle: "right",
-        target: thread.id,
-        targetHandle: "left",
-        type: "default",
-        label: options.followsLabel,
-        labelStyle: { fill: FOLLOWS_EDGE_COLOR, fontSize: 11, fontWeight: 600 },
-        labelBgStyle: { fill: "var(--app-panel-bg)" },
-        style: { stroke: FOLLOWS_EDGE_COLOR, strokeDasharray: "6 4", strokeWidth: 1.6 },
-        markerEnd: { type: MarkerType.ArrowClosed, color: FOLLOWS_EDGE_COLOR, width: 16, height: 16 },
-        focusable: false,
-        selectable: false,
-      });
-    }
   }
+
+  const labels: LinkLabels = {
+    flow: options.linkLabels?.flow ?? "",
+    parent: options.linkLabels?.parent ?? "",
+    related: options.linkLabels?.related ?? "",
+    follows: options.followsLabel,
+  };
+  edges.push(...linkEdges(threads, { positions, labels, selectedLinkId: options.selectedLinkId }));
 
   return { nodes, edges, zoneMembers };
 }

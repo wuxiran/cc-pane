@@ -35,6 +35,8 @@ export function stateBackground(state: WorkbenchState, kind?: NeedsYouKind | nul
 export const PARENT_EDGE_COLOR = "var(--app-text-tertiary)";
 export const FOLLOWS_EDGE_COLOR = "var(--app-tag-purple)";
 export const WORKER_EDGE_COLOR = "var(--app-tag-cyan)";
+export const FLOW_EDGE_COLOR = "var(--app-tag-blue)";
+export const RELATED_EDGE_COLOR = "var(--app-tag-amber)";
 export const DETERMINISTIC_SPLIT_COLOR = "var(--app-tag-cyan)";
 export const MODEL_SPLIT_COLOR = "var(--app-tag-purple)";
 

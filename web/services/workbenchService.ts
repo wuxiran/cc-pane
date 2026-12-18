@@ -2,10 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   WORKBENCH_CHANGED_EVENT,
+  type CreateWorkbenchLinkRequest,
   type CreateWorkbenchTaskRequest,
   type ListWorkbenchTasksQuery,
   type TaskThread,
   type UpdateWorkbenchTaskRequest,
+  type WorkbenchLinkKind,
+  type WorkbenchTaskLink,
 } from "@/types/workbench";
 
 /** 工作台（docs/118）的 invoke 封装。全部返回 `ccpanes.task-thread/1`。 */
@@ -66,6 +69,26 @@ export const workbenchService = {
 
   refreshDigest(id: string): Promise<TaskThread> {
     return invoke<TaskThread>("workbench_refresh_digest", { id });
+  },
+
+  /** 全部连线：手动的流程 / 关联 + 由父子、接续推导的 */
+  listLinks(): Promise<WorkbenchTaskLink[]> {
+    return invoke<WorkbenchTaskLink[]>("workbench_list_links");
+  },
+
+  /** 连线（流程 / 父子 / 关联；接续不能手动连） */
+  createLink(request: CreateWorkbenchLinkRequest): Promise<WorkbenchTaskLink> {
+    return invoke<WorkbenchTaskLink>("workbench_create_link", { request });
+  },
+
+  /** 删线（父子线 = 清掉子任务的父任务） */
+  deleteLink(id: string): Promise<boolean> {
+    return invoke<boolean>("workbench_delete_link", { id });
+  },
+
+  /** 改线的种类 */
+  updateLink(id: string, kind: WorkbenchLinkKind): Promise<WorkbenchTaskLink> {
+    return invoke<WorkbenchTaskLink>("workbench_update_link", { id, kind });
   },
 
   onChanged(handler: (taskId: string | null) => void): Promise<UnlistenFn> {

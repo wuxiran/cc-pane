@@ -462,6 +462,10 @@ pub(crate) fn invoke_handler(
         workbench_reconcile,
         workbench_expect_launch,
         workbench_split_session,
+        workbench_list_links,
+        workbench_create_link,
+        workbench_delete_link,
+        workbench_update_link,
         // Todo 命令
         create_todo,
         get_todo,

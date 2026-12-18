@@ -50,6 +50,34 @@
   "zoneTag": "Workspace",
   "zoneNewTask": "New task in this workspace",
   "followsLabel": "Follows",
+  "links": {
+    "kind": {
+      "flow": "Flow",
+      "parent": "Parent",
+      "related": "Related",
+      "follows": "Follows"
+    },
+    "kindHint": {
+      "flow": "Do B after A is done",
+      "parent": "A is the parent of B",
+      "related": "Related to each other"
+    },
+    "portIn": "Input port",
+    "portOut": "Output port: drag to another card's left port",
+    "chooseKind": "Link type",
+    "cancel": "Cancel",
+    "delete": "Delete link",
+    "changeTo": "Change to {{kind}}",
+    "errors": {
+      "WORKBENCH_LINK_SELF": "A card cannot link to itself",
+      "WORKBENCH_LINK_DUPLICATE": "This link already exists",
+      "WORKBENCH_LINK_CYCLE": "Flow links cannot form a cycle",
+      "WORKBENCH_LINK_READONLY": "Follows links come from splitting a task and cannot be edited",
+      "WORKBENCH_PARENT_DEPTH": "Only two levels: a parent cannot be a subtask, and a card with subtasks cannot become one",
+      "WORKBENCH_PARENT_SELF": "A task cannot be its own parent",
+      "failed": "Link failed: {{message}}"
+    }
+  },
   "search": "Search tasks",
   "searchNoMatch": "No matching task",
   "newTask": "New task",

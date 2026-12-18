@@ -47,6 +47,7 @@ pub(super) struct Migration {
 /// V52 = workbench_tasks / workbench_task_sessions / workbench_task_events / workbench_digests（工作台，docs/118）
 /// V53 = orchestration_leases（编排宿主租约与 fencing epoch，docs/123 §5.2 / S1）
 /// V54 = workflow_tasks.launch_epoch / launch_started_at（在途启动 fencing，docs/123 §5.6 / S4）
+/// V55 = workbench_task_links（画布任务卡之间的流程 / 关联连线）
 pub(super) const MIGRATIONS: &[Migration] = &concat_groups();
 
 /// 各版本段，按版本升序；新迁移追加到最后一段的末尾。
