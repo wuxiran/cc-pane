@@ -429,6 +429,13 @@ interface WorkbenchDigest {
 
 MCP 工具：`workbench_schedule_create / list / cancel`，返回格式见 docs/119 的 `schedules` 字段。
 
+**已落地（v0.13.11）**：没有扩 `AutomationDef`，而是工作台自己的两张表（V56 `workbench_schedules` / `workbench_schedule_runs`），
+cron 解析复用 `automation_service::parse_cron`。规则：每隔 N 分 / 时（可限星期）、每天多个时间、工作日 / 每周几、每月第 N 天、一次、
+自定义 cron；选项：生效时间段、起止日期、最多 N 次、错过时补跑一次 / 跳过（宽限 2 分钟）、上次没跑完时跳过 / 排队 / 新开会话、暂停。
+桌面进程 30 秒一跳（`workbench_scheduler`），到点：卡上有空闲 main 会话就发进去，没有就发 `workbench-schedule-fire` 让前端在卡的工作空间
+用卡的 CLI 开新会话（prompt 当第一句话）；前端执行后回报，3 分钟没回报记「错过」。每次触发记进运行历史和脉络（`by: "schedule"`）。
+MCP 只有一个写工具 `workbench_set_schedule`（set / pause / resume / delete / clear），读走 `workbench_get_task` / `workbench_list_tasks` / `canvas_get`。
+
 **浮层可拖动**：卡片详情、画布历史、定时任务列表这些浮层，拖标题栏可以挪位置，拖右下角可以改大小；位置和大小按浮层记住。
 
 ## 7.7 父子任务

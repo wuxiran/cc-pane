@@ -160,6 +160,16 @@ AI 面板（`open_ai_panel` / `update_ai_panel` / `close_ai_panel` / `claim_ai_p
 - 除 `create_sheet` / `add_tasks` / `remove_tasks` 外都作用于当前画布；任务 id 用 `canvas_get` 或 `workbench_list_tasks` 查。
 - `workbench_get_task` 的 `relations.links` 列出这张卡进出的流程 / 关联线；父子、接续看 `relations.parent/children/follows/followedBy`。
 
+## 工作台定时
+
+卡片可以挂定时：到点把 prompt 发进卡上空闲的会话；没有活会话就在卡的工作空间用卡的 CLI 开新会话（需要桌面开着）。
+
+- 读：`workbench_get_task` / `workbench_list_tasks`（brief 也带）/ `canvas_get` 的卡片都有 `schedules`（`summary`、`rule`、`enabled`、`nextRunAt`、最近运行）。
+- 写：`workbench_set_schedule(taskId?, action, scheduleId?, rule?, options?, prompt?, enabled?)`，`action` = `set`（默认；不给 `scheduleId` 就新建）/ `pause` / `resume` / `delete` / `clear`；不传 `taskId` = 你自己那张卡。
+  - `rule`：`{kind:"interval",every:30,unit:"minutes",days:[1,2,3,4,5]}` / `{kind:"daily",times:["09:00"]}` / `{kind:"weekly",days:[1,3],times:["10:00"]}` / `{kind:"monthly",day:1,times:["09:00"]}` / `{kind:"once",at:"2026-12-20T10:30"}` / `{kind:"cron",expr:"*/15 9-18 * * 1-5"}`（星期 0 = 周日，本地时区）。
+  - `options`：`window{start,end}`、`startDate` / `endDate`、`maxRuns`、`missed`（`catch_up` / `skip`）、`overlap`（`skip` / `queue` / `new_session`）。
+  - 规则不会再触发（一次性时间已过等）会报错，不会悄悄存下。
+
 ## 记忆与待办
 
 `memory_add(title, content, scope?, category?, importance?, workspaceName?, projectPath?, sessionId?, tags?)`

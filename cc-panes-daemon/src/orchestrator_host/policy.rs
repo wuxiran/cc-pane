@@ -81,7 +81,7 @@ pub const GITHUB_READ_TOOLS: [&str; 4] = [
 ];
 
 /// 宿主可以写入后启用的工具。共享 MCP 导入必须交给持有可写配置的桌面。
-pub const S8B2_TOOLS: [&str; 45] = [
+pub const S8B2_TOOLS: [&str; 46] = [
     "check_ssh_machine",
     "gh_pr_status",
     "gh_ci_failed_logs",
@@ -132,6 +132,7 @@ pub const S8B2_TOOLS: [&str; 45] = [
     "stop_runner",
     // 工作台 / GitHub / 手机
     "workbench_create_task",
+    "workbench_set_schedule",
     "gh_pr_create",
     "gh_ci_rerun",
     "send_to_phone",

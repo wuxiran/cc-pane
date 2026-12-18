@@ -31,10 +31,12 @@ import { snoozeUntil, type SnoozeChoice } from "@/lib/workbench/snooze";
 import { TaskDetailPanel } from "./TaskDetailPanel";
 import { NewTaskDialog, type NewTaskDraft, type NewTaskSubmit } from "./NewTaskDialog";
 import { WorkbenchTimeline } from "./WorkbenchTimeline";
+import { ScheduleDialog } from "./schedule/ScheduleDialog";
+import { workbenchScheduleService } from "@/services/workbenchScheduleService";
 import { WorkbenchSwitchGraph } from "./WorkbenchSwitchGraph";
 import { useTaskOperations } from "./useTaskOperations";
 import { stateColor } from "./stateStyle";
-import { bindLaunchToTask, popOutTask, sendToTask, takeMeThere } from "./workbenchActions";
+import { bindLaunchToTask, popOutTask, runWorkbenchAction, sendToTask, takeMeThere } from "./workbenchActions";
 import { useNow } from "./useNow";
 import { WorkbenchFilterMenu } from "./WorkbenchFilterMenu";
 import { useWorkbenchFilterStore } from "@/stores/useWorkbenchFilterStore";
@@ -155,10 +157,12 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
     setDialog({ draft, at: options.at });
   }, []);
 
-  const submitNewTask = async ({ request, initialPrompt, launch }: NewTaskSubmit) => {
+  const submitNewTask = async ({ request, initialPrompt, launch, schedule }: NewTaskSubmit) => {
     const at = dialog?.at;
     const created = await ops.create(request);
     if (!created) return;
+    // 定时 prompt 没填：用这次的第一句话（后端兜底是卡的目标）
+    if (schedule) await runWorkbenchAction(() => workbenchScheduleService.setSchedule(created.id, { ...schedule, prompt: schedule.prompt ?? initialPrompt }));
     // 在自定义画布上新建的卡也放到这张画布上。
     if (model.sheet.id !== ALL_CANVAS_ID) model.addToSheet(model.sheet.id, [created.id]);
     if (at) model.reserveSlot(created.id, at);
@@ -417,6 +421,7 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
         onOpenChange={(open) => !open && setDialog(null)}
         onSubmit={submitNewTask}
       />
+      <ScheduleDialog threads={visible} />
 
       <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <AlertDialogContent>

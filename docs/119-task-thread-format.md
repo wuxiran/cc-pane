@@ -85,14 +85,20 @@
 
   "schedules": [                         // 定时任务（docs/118 §7.6）
     {
-      "id": "sch_01JF…",
-      "kind": "once",                    // once 一次性 | cron 周期
-      "at": "2026-12-16T10:30:00+08:00", // once 用
-      "cron": null,                      // cron 用，5 字段
-      "action": { "type": "agent", "prompt": "复查推送证书是否生效", "mode": "resume" },  // type: agent | remind | command；mode: resume | headless | fresh
-      "status": "pending",               // pending | running | done | missed | canceled
-      "createdBy": "user",               // user | assistant | agent
-      "runs": [ { "at": "…", "result": "ok", "summary": "证书已生效，测试推送送达" } ]   // result: ok | problem | failed
+      "id": "ws-1f0c…",
+      "taskId": "wt-…",
+      "rule": { "kind": "interval", "every": 30, "unit": "minutes", "days": [1,2,3,4,5] },
+      // kind: interval{every,unit,days?} | daily{times} | weekly{days,times} | monthly{day,times}
+      //     | once{at} | cron{expr}；星期 0=周日，时间 HH:MM，本地时区
+      "options": { "window": { "start": "09:00", "end": "18:00" }, "startDate": null, "endDate": null,
+                   "maxRuns": null, "missed": "catch_up", "overlap": "skip" },  // missed: catch_up|skip；overlap: skip|queue|new_session
+      "prompt": "看看有没有新报错",      // null = 卡的目标 / 第一句话
+      "enabled": true,                   // false = 已暂停
+      "nextRunAt": "2026-12-17T02:30:00.000Z",
+      "runCount": 3,
+      "summary": "工作日 每 30 分钟 · 09:00–18:00",
+      "recentRuns": [ { "firedAt": "…", "status": "sent", "action": "send", "sessionId": "…", "trigger": "schedule" } ]
+      // status: pending | sent | launched | queued | skipped_busy | missed | failed
     }
   ],
 
@@ -168,7 +174,7 @@
 | `workbench_get_thread({ taskId })` | `task-thread/1` | 所有会话（只读） |
 | `workbench_report({ taskId?, patch })` | 更新后的 `task-thread/1` | agent 只能改自己当前那张卡；`patch` 只能包含 §2 字段归属表里 agent 能写的字段 |
 | `workbench_create_task({ title, goal?, parent?, follows?, startNow? })` | `task-thread/1` | 普通 agent：只建不启动、限频；助手：按自主程度 |
-| `workbench_schedule_create({ taskId, at \| cron, action })` / `_list` / `_cancel` | `schedules[]` 条目 | 用户、助手；普通 agent 只能给自己那张卡定，最多 3 个待执行 |
+| `workbench_set_schedule({ taskId?, action: set\|pause\|resume\|delete\|clear, scheduleId?, rule?, options?, prompt?, enabled? })` | `{ taskId, title, schedules[] }` | 所有会话；不传 taskId = 自己那张卡；一张卡最多 20 条。读走 `workbench_get_task` / `workbench_list_tasks`（brief 也带 `schedules`） |
 | `workbench_split_session({ sessionId, at, title? })` | 新旧两份 `task-thread/1` | 助手与用户；模型判断换任务时由系统发起提示 |
 
 `workbench_report` 不传 `taskId` 时，默认指调用方会话当前所在的那张卡。

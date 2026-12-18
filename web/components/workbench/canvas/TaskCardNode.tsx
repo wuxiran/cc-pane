@@ -9,6 +9,7 @@ import { snoozedUntil } from "@/lib/workbench/snooze";
 import type { TaskThread } from "@/types/workbench";
 import { TaskCliIcons, threadClis } from "../TaskCliIcons";
 import { needsYouText, stateBackground, stateColor, stateLabel, waitedLabel } from "../stateStyle";
+import { ScheduleBadge } from "../schedule/ScheduleBadge";
 
 /** 提醒时间：今天只写时分，别的日子带上月/日。 */
 function snoozeLabel(at: Date, now: number): string {
@@ -113,8 +114,9 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
           boxShadow: thread.state === "needs_you" ? needsGlow(color, urgency) : undefined,
         }}
       >
-        {(data.boundTo != null || snoozed) && (
+        {(data.boundTo != null || snoozed || thread.schedules.length > 0) && (
           <span className="absolute right-1 top-1 z-10 flex items-center gap-1 text-[var(--app-text-tertiary)]">
+            <ScheduleBadge schedules={thread.schedules} now={now} />
             {snoozed && (
               <span
                 className="flex items-center gap-0.5 text-[length:var(--text-micro)] tabular-nums"

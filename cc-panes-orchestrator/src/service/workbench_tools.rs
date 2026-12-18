@@ -86,7 +86,7 @@ fn parse_states(raw: Option<Vec<String>>) -> Result<Option<Vec<WorkbenchState>>,
 }
 
 /// brief 版本：助手扫读用（docs/119 §3 `detail: "brief"`）。
-fn brief(thread: &TaskThread) -> Value {
+pub(crate) fn brief(thread: &TaskThread) -> Value {
     json!({
         "id": thread.id,
         "title": thread.title,
@@ -102,6 +102,7 @@ fn brief(thread: &TaskThread) -> Value {
             "alive": session.alive,
         })).collect::<Vec<_>>(),
         "lastTouchedAt": thread.last_touched_at,
+        "schedules": super::workbench_schedule_tools::schedules_brief(&thread.schedules),
     })
 }
 

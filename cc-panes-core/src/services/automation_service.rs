@@ -101,17 +101,22 @@ pub struct AutomationRun {
     pub detail: Option<String>,
 }
 
-/// 5 字段 cron → 下一次到期（unix millis）。`cron` crate 是 6/7 字段
-/// （带秒），统一前置 "0 "。
-pub fn next_occurrence_millis(schedule: &str, after: DateTime<Local>) -> AppResult<i64> {
+/// 解析 5 字段 cron（分 时 日 月 周）。`cron` crate 是 6/7 字段（带秒），统一前置 "0 "。
+/// 工作台定时也走这里，不另写解析器。
+pub fn parse_cron(schedule: &str) -> AppResult<cron::Schedule> {
     let normalized = format!("0 {}", schedule.trim());
-    let parsed = cron::Schedule::from_str(&normalized).map_err(|error| {
+    cron::Schedule::from_str(&normalized).map_err(|error| {
         AppError::coded(
             "AUTOMATION_BAD_SCHEDULE",
             format!("Invalid cron schedule '{schedule}': {error}"),
         )
-    })?;
-    parsed
+    })
+}
+
+/// 5 字段 cron → 下一次到期（unix millis）。`cron` crate 是 6/7 字段
+/// （带秒），统一前置 "0 "。
+pub fn next_occurrence_millis(schedule: &str, after: DateTime<Local>) -> AppResult<i64> {
+    parse_cron(schedule)?
         .after(&after)
         .next()
         .map(|next| next.timestamp_millis())

@@ -3,6 +3,8 @@
  * 与 `cc-panes-core/src/models/workbench.rs` 一一对应——改一边必须改另一边。
  */
 
+import type { ThreadSchedule } from "./workbenchSchedule";
+
 export const TASK_THREAD_SCHEMA = "ccpanes.task-thread/1";
 /** 后端工作台数据变化事件（payload: `{ taskId?: string }`） */
 export const WORKBENCH_CHANGED_EVENT = "workbench-changed";
@@ -107,7 +109,8 @@ export interface TaskThread {
   earlier: string | null;
   artifacts: { files: string[]; commits: string[]; branches: string[]; prs: string[]; urls: string[] };
   digest: ThreadDigest | null;
-  schedules: unknown[];
+  /** 卡上的定时（见 workbenchSchedule.ts） */
+  schedules: ThreadSchedule[];
   locks: string[];
   createdAt: string;
   updatedAt: string;

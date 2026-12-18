@@ -125,6 +125,9 @@ fn map_digest(row: &Row<'_>) -> rusqlite::Result<WorkbenchDigest> {
     })
 }
 
+#[path = "workbench_schedule_repo.rs"]
+mod schedules;
+
 pub struct WorkbenchRepository {
     db: Arc<Database>,
 }
@@ -232,6 +235,8 @@ impl WorkbenchRepository {
                 "workbench_task_sessions",
                 "workbench_task_events",
                 "workbench_digests",
+                "workbench_schedules",
+                "workbench_schedule_runs",
             ] {
                 tx.execute(&format!("DELETE FROM {table} WHERE task_id = ?1"), [id])
                     .map_err(|e| db_err("Failed to delete workbench task children", e))?;

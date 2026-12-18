@@ -12,6 +12,8 @@ mod launches;
 pub mod links;
 mod ops;
 mod reconcile;
+pub mod schedule_rules;
+pub mod schedules;
 mod sent;
 mod signals;
 mod split;
@@ -25,6 +27,10 @@ mod launches_tests;
 mod links_tests;
 #[cfg(test)]
 mod reconcile_tests;
+#[cfg(test)]
+mod schedule_rules_tests;
+#[cfg(test)]
+mod schedules_tests;
 #[cfg(test)]
 mod sent_tests;
 #[cfg(test)]
@@ -243,7 +249,8 @@ impl WorkbenchService {
     ) -> AppResult<Vec<TaskThread>> {
         let snapshot = self.snapshot()?;
         let live = self.env.live_statuses();
-        let threads = thread::build_threads(&snapshot, &live, now);
+        let mut threads = thread::build_threads(&snapshot, &live, now);
+        self.attach_schedules(&mut threads)?;
         Ok(threads
             .into_iter()
             .filter(|thread| query.include_archived || thread.state != WorkbenchState::Archived)

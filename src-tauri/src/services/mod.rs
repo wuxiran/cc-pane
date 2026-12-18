@@ -59,6 +59,7 @@ pub mod voice_local;
 pub mod voice_service;
 mod web_access_lifecycle;
 pub mod wechat_component;
+pub(crate) mod workbench_scheduler;
 
 pub use bot_mesh::BotMeshService;
 pub use bot_service::{Bot, BotService, BotSummary};

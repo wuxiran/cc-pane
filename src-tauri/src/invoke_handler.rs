@@ -466,6 +466,12 @@ pub(crate) fn invoke_handler(
         workbench_create_link,
         workbench_delete_link,
         workbench_update_link,
+        workbench_set_schedule,
+        workbench_delete_schedule,
+        workbench_set_schedule_enabled,
+        workbench_run_schedule_now,
+        workbench_report_schedule_run,
+        workbench_preview_schedule,
         // Todo 命令
         create_todo,
         get_todo,

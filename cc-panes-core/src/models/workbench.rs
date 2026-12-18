@@ -327,7 +327,8 @@ pub struct TaskThread {
     pub earlier: Option<String>,
     pub artifacts: ThreadArtifacts,
     pub digest: Option<ThreadDigest>,
-    pub schedules: Vec<serde_json::Value>,
+    /// 卡上的定时（见 [`crate::models::workbench_schedule`]）
+    pub schedules: Vec<crate::models::workbench_schedule::ThreadSchedule>,
     pub locks: Vec<String>,
     pub created_at: String,
     pub updated_at: String,

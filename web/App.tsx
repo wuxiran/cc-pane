@@ -36,6 +36,7 @@ import { useSettingsWindowBridge } from "@/hooks/useSettingsWindowBridge";
 import { useTrayActions } from "@/hooks/useTrayActions";
 import { useShortcutRegistrations } from "@/hooks/useShortcutRegistrations";
 import { useOpenTerminal } from "@/hooks/useOpenTerminal";
+import { useWorkbenchScheduleRunner } from "@/hooks/useWorkbenchScheduleRunner";
 import { useQuickCommandsSync } from "@/hooks/useQuickCommandsSync";
 import { useQuickTerminalSessionSync } from "@/hooks/useQuickTerminalSessionSync";
 import { usePipeEventListener } from "@/hooks/usePipeEventListener";
@@ -158,6 +159,8 @@ function MainApp() {
   // 独立订阅，不参与上面的生命周期顺序，放这里避免打乱那条序列。
   useQuickTerminalSessionSync();
   const handleOpenTerminal = useOpenTerminal();
+  // 工作台卡片定时：后端到点后由这里发进会话 / 开新会话
+  useWorkbenchScheduleRunner(handleOpenTerminal);
 
   if (!terminalRestoreReady) return null;
 
