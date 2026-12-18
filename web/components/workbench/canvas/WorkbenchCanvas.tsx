@@ -29,6 +29,8 @@ import { SelectionToolbar } from "./SelectionToolbar";
 import type { CanvasActions } from "./useCanvasActions";
 import type { CanvasModel } from "./useCanvasModel";
 import { useAutoTidy } from "./useAutoTidy";
+import { useCanvasLinks } from "./useCanvasLinks";
+import { LinkContextMenu, LinkKindPopover } from "./LinkControls";
 import { stateColor } from "../stateStyle";
 
 const NODE_TYPES: NodeTypes = { task: TaskCardNode, zone: ZoneNode, worker: WorkerNode, frame: FrameNode };
@@ -84,6 +86,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   latest.current = sheet;
   const movedCards = useRef(new Set<string>());
   const byId = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
+  const links = useCanvasLinks({ flow, containerRef, byId });
 
   useOnViewportChange({
     onChange: (viewport) => setFar((current) => nextFarMode(current, viewport.zoom)),
@@ -120,11 +123,13 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         matches: props.matches,
         flashing: model.flashing,
         followsLabel: t("followsLabel"),
+        linkLabels: { flow: t("links.kind.flow"), parent: t("links.kind.parent"), related: t("links.kind.related") },
+        selectedLinkId: links.selectedLinkId,
         onMarkDone: markDoneOne,
         onNewTaskInZone: newTaskInWorkspace,
         frames: { zones: sheet.zones, bindings: sheet.bindings, editingZoneId, dropZoneId, handlers: frameHandlers },
       }),
-    [threads, sheet, model.flashing, selected, far, props.now, props.matches, t, markDoneOne, editingZoneId, dropZoneId, frameHandlers, newTaskInWorkspace],
+    [threads, sheet, model.flashing, selected, far, props.now, props.matches, t, markDoneOne, editingZoneId, dropZoneId, frameHandlers, newTaskInWorkspace, links.selectedLinkId],
   );
 
   // 选中的卡跟随外部（详情面板 / 飞到）同步；只在外部选中变化时同步，不随框选回写。
@@ -302,7 +307,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
-    if (target.closest("input,textarea,[contenteditable=true]")) return;
+    if (target.closest("input,textarea,[contenteditable=true]") || links.onKeyDown(event)) return;
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     if (mod && key === "a") {
@@ -335,7 +340,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   };
 
   return (
-    <ContextMenu onOpenChange={(open) => !open && setMenuTarget(null)}>
+    <ContextMenu onOpenChange={(open) => !open && (setMenuTarget(null), links.closeMenu())}>
       <ContextMenuTrigger asChild>
         <div
           ref={containerRef}
@@ -361,8 +366,12 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
               const thread = byId.get(node.id);
               if (thread) props.onTakeMeThere(thread);
             }}
-            onPaneClick={() => props.onSelectTask(null)}
+            onPaneClick={() => {
+              links.clear();
+              props.onSelectTask(null);
+            }}
             onNodeContextMenu={(event, node) => {
+              links.closeMenu();
               const frameId = frameIdOf(node.id);
               if (frameId) {
                 setMenuTarget({ kind: "zone", zoneId: frameId, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
@@ -378,10 +387,12 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
               setMenuTarget(multi ? { kind: "selection", threads: selectedThreads } : { kind: "card", thread });
             }}
             onSelectionContextMenu={(_event, nodes) => {
+              links.closeMenu();
               const picked = nodes.map((node) => byId.get(node.id)).filter((x): x is TaskThread => Boolean(x));
               setMenuTarget(picked.length > 1 ? { kind: "selection", threads: picked } : picked[0] ? { kind: "card", thread: picked[0] } : null);
             }}
             onPaneContextMenu={(event) => {
+              links.closeMenu();
               setMenuTarget({ kind: "pane", at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
             }}
             onMoveEnd={(_event, viewport) => {
@@ -397,7 +408,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             panOnDrag={tool === "hand" ? true : [1]}
             zoomOnScroll
             zoomOnDoubleClick={false}
-            nodesConnectable={false}
+            {...links.flowProps}
             deleteKeyCode={null}
             multiSelectionKeyCode={["Meta", "Control", "Shift"]}
             proOptions={{ hideAttribution: true }}
@@ -443,34 +454,39 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             helpOpen={helpOpen}
             onHelpOpenChange={setHelpOpen}
           />
+          {links.pending && <LinkKindPopover pending={links.pending} onPick={(kind) => void links.create(kind)} onCancel={links.clear} />}
         </div>
       </ContextMenuTrigger>
-      <CanvasContextMenu
-        target={menuTarget}
-        threads={props.allThreads}
-        sheet={sheet}
-        sheets={model.book.sheets}
-        actions={actions}
-        onNewTask={newTaskBelow}
-        onNewZone={newZone}
-        onEditZone={setEditingZoneId}
-        onGrouped={setEditingZoneId}
-        onTidy={tidy}
-        onFit={fit}
-        onTakeMeThere={props.onTakeMeThere}
-        onPopOut={props.onPopOut}
-        onOpenDetail={(thread) => props.onSelectTask(thread.id)}
-        onSetParent={props.onSetParent}
-        onMarkDone={props.onMarkDone}
-        onReopen={props.onReopen}
-        onArchive={props.onArchive}
-        onRefreshDigest={props.onRefreshDigest}
-        onDelete={props.onDelete}
-        onMakeParent={props.onMakeParent}
-        onSnooze={props.onSnooze}
-        onSplitSession={props.onSplitSession}
-        onMoveSession={props.onMoveSession}
-      />
+      {links.menuLink ? (
+        <LinkContextMenu link={links.menuLink} onDelete={(id) => void links.remove(id)} onChangeKind={(id, kind) => void links.changeKind(id, kind)} />
+      ) : (
+        <CanvasContextMenu
+          target={menuTarget}
+          threads={props.allThreads}
+          sheet={sheet}
+          sheets={model.book.sheets}
+          actions={actions}
+          onNewTask={newTaskBelow}
+          onNewZone={newZone}
+          onEditZone={setEditingZoneId}
+          onGrouped={setEditingZoneId}
+          onTidy={tidy}
+          onFit={fit}
+          onTakeMeThere={props.onTakeMeThere}
+          onPopOut={props.onPopOut}
+          onOpenDetail={(thread) => props.onSelectTask(thread.id)}
+          onSetParent={props.onSetParent}
+          onMarkDone={props.onMarkDone}
+          onReopen={props.onReopen}
+          onArchive={props.onArchive}
+          onRefreshDigest={props.onRefreshDigest}
+          onDelete={props.onDelete}
+          onMakeParent={props.onMakeParent}
+          onSnooze={props.onSnooze}
+          onSplitSession={props.onSplitSession}
+          onMoveSession={props.onMoveSession}
+        />
+      )}
     </ContextMenu>
   );
 }

@@ -142,9 +142,12 @@ AI 面板（`open_ai_panel` / `update_ai_panel` / `close_ai_panel` / `claim_ai_p
 
 ## 工作台画布
 
-画布（画布标签、卡片位置、区域框、绑定、自动整理开关）只在桌面前端，两个工具经前端执行；桌面没开时报错。
+画布（画布标签、卡片位置、区域框、绑定、自动整理开关）只在桌面前端，两个工具经前端执行；桌面没开时报错。卡片之间的连线存在后端，`link` / `unlink` 桌面没开也能改。
 
-- `canvas_get(sheetId?)`：画布标签列表 + 当前（或指定）画布的卡片 `{taskId,title,state,workspace,project,x,y,zoneId}`、区域框 `{id,name,x,y,width,height,taskIds}`、`autoTidy`。改之前先读它拿 id。
+- `canvas_get(sheetId?)`：画布标签列表 + 当前（或指定）画布的卡片 `{taskId,title,state,workspace,project,x,y,zoneId}`、区域框 `{id,name,x,y,width,height,taskIds}`、`autoTidy`，以及连线 `links`（至少一端在这张画布上）：`{id, from:{id,title}, to:{id,title}, kind, createdBy}`。改之前先读它拿 id。
+  - `kind`：`flow` 流程（from 完成后做 to，有向）｜`parent` 父子（from 是 to 的父任务）｜`related` 关联（无向）｜`follows` 接续（to 是从 from 拆出来的，只读）
+  - `createdBy`：`user` / `mcp`；父子、接续由任务关系推导，为 `system`（id 形如 `parent:<子任务>` / `follows:<后一个任务>`）
+  - 连线只是标注，不会自动启动任何任务。要按流程推进，自己读 `links` 再决定派发。
 - `canvas_edit(op, …)`，返回执行后的摘要（同 `canvas_get`），失败回 `{ok:false,error}`：
   - `switch_sheet(sheetId)` / `create_sheet(name, taskIds?)`（新画布成为当前画布）
   - `add_tasks` / `remove_tasks(taskIds, sheetId?)`：「全部任务」画布（id `all`）不能增删
@@ -152,7 +155,10 @@ AI 面板（`open_ai_panel` / `update_ai_panel` / `close_ai_panel` / `claim_ai_p
   - `tidy`、`set_auto_tidy(value)`（打开时立即整理一次）
   - `create_zone(name, taskIds)`：建刚好包住这些卡的区域框并绑定；`bind(zoneId, taskIds)` / `unbind(taskIds)`
   - `focus(taskId)`：打开工作台，居中闪一下并打开详情面板
+  - `link(from, to, kind?)`：连线，`kind` 缺省 `flow`；`parent` 走父子规则（最多两层），流程线不能成环，同种重复会被拒；`follows` 不能手动连
+  - `unlink(linkId)` 或 `unlink(from, to, kind)`：删线；删 `parent` 线 = 清掉子任务的父任务；`follows` 只读
 - 除 `create_sheet` / `add_tasks` / `remove_tasks` 外都作用于当前画布；任务 id 用 `canvas_get` 或 `workbench_list_tasks` 查。
+- `workbench_get_task` 的 `relations.links` 列出这张卡进出的流程 / 关联线；父子、接续看 `relations.parent/children/follows/followedBy`。
 
 ## 记忆与待办
 

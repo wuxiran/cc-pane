@@ -21,6 +21,8 @@ pub mod browser_instruction;
 pub mod browser_tools;
 #[path = "service/ui/canvas.rs"]
 pub mod canvas;
+#[path = "service/ui/canvas_links.rs"]
+pub mod canvas_links;
 #[path = "service/context.rs"]
 pub mod context;
 #[path = "service/create_worktree.rs"]

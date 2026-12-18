@@ -112,3 +112,36 @@
 .workbench-canvas [data-drop-target="true"] {
   background: color-mix(in srgb, var(--app-accent) 14%, transparent) !important;
 }
+
+/*
+ * 连线端口（ComfyUI 式）：卡片左右两个小圆点，悬停 / 连线时变大。
+ * 只改宽高、不做 transform / opacity 动画（缩放层里会让整张画布的字发糊，见上文）。
+ */
+.workbench-canvas .react-flow__handle.workbench-port {
+  width: 9px;
+  height: 9px;
+  min-width: 0;
+  min-height: 0;
+  border: 2px solid var(--app-panel-bg);
+  background: var(--app-text-tertiary);
+}
+
+.workbench-canvas .react-flow__node:hover .react-flow__handle.workbench-port {
+  background: var(--app-accent);
+}
+
+.workbench-canvas .react-flow__handle.workbench-port:hover,
+.workbench-canvas .react-flow__handle.workbench-port.connectingfrom,
+.workbench-canvas .react-flow__handle.workbench-port.connectingto {
+  width: 15px;
+  height: 15px;
+  background: var(--app-accent);
+}
+
+.workbench-canvas .react-flow__handle.workbench-port.connectingto.valid {
+  background: var(--app-status-success);
+}
+
+.workbench-canvas .react-flow__edge.selectable:hover .react-flow__edge-path {
+  stroke-width: 2.6;
+}

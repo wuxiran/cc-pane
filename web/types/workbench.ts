@@ -98,6 +98,8 @@ export interface TaskThread {
     follows: string | null;
     split: TaskSplit | null;
     followedBy: string | null;
+    /** 画布上手动连的线（流程 / 关联），本任务在任一端的都在这里；父子 / 接续不重复 */
+    links?: WorkbenchTaskLink[];
   };
   sessions: ThreadSession[];
   progress: { done: string[]; now: string | null; next: string[]; percent: number | null };
@@ -147,4 +149,27 @@ export interface ListWorkbenchTasksQuery {
   includeArchived?: boolean;
   workspace?: string;
   states?: WorkbenchState[];
+}
+
+/**
+ * 任务卡之间的连线种类：flow 流程（A 完成后做 B，有向）、parent 父子（存为子任务的 parent）、
+ * related 关联（无向）、follows 接续（拆出任务产生，只读）。
+ */
+export type WorkbenchLinkKind = "flow" | "parent" | "related" | "follows";
+
+/** 一条连线。父子 / 接续是推导出来的：id 为 `parent:<子任务>` / `follows:<后一个任务>`。 */
+export interface WorkbenchTaskLink {
+  id: string;
+  from: string;
+  to: string;
+  kind: WorkbenchLinkKind;
+  createdAt: string;
+  /** user | mcp；推导出来的为 system */
+  createdBy: string;
+}
+
+export interface CreateWorkbenchLinkRequest {
+  from: string;
+  to: string;
+  kind: WorkbenchLinkKind;
 }

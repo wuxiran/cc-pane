@@ -7,7 +7,7 @@ use crate::models::workbench::{
     TaskThread, ThreadArtifacts, ThreadChildSummary, ThreadDigest, ThreadProgress, ThreadProject,
     ThreadRange, ThreadRelations, ThreadSession, ThreadTimelineEntry, WorkbenchDigest,
     WorkbenchEvent, WorkbenchLifecycle, WorkbenchSessionRole, WorkbenchState, WorkbenchTask,
-    WorkbenchTaskSession, TASK_THREAD_SCHEMA,
+    WorkbenchTaskLink, WorkbenchTaskSession, TASK_THREAD_SCHEMA,
 };
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -22,6 +22,8 @@ pub struct Snapshot {
     pub sessions: Vec<WorkbenchTaskSession>,
     pub events: Vec<WorkbenchEvent>,
     pub digests: Vec<WorkbenchDigest>,
+    /// 手动连线（流程 / 关联）
+    pub links: Vec<WorkbenchTaskLink>,
 }
 
 fn group<T>(items: &[T], key: impl Fn(&T) -> &str) -> HashMap<&str, Vec<&T>> {
@@ -374,6 +376,12 @@ pub fn build_threads(
                     follows: task.follows_id.clone(),
                     split: task.split.clone(),
                     followed_by: followed_by.get(task.id.as_str()).map(|id| id.to_string()),
+                    links: snapshot
+                        .links
+                        .iter()
+                        .filter(|link| link.from == task.id || link.to == task.id)
+                        .cloned()
+                        .collect(),
                 },
                 sessions: merged_sessions(rows, live),
                 progress: ThreadProgress {

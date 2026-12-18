@@ -2,7 +2,8 @@
 //!
 //! 列表会取终端实时状态（daemon 模式下是一次跨进程请求），一律放到阻塞线程里跑。
 use cc_panes_core::models::workbench::{
-    CreateWorkbenchTaskRequest, ListWorkbenchTasksQuery, TaskThread, UpdateWorkbenchTaskRequest,
+    CreateWorkbenchLinkRequest, CreateWorkbenchTaskRequest, ListWorkbenchTasksQuery, TaskThread,
+    UpdateWorkbenchTaskRequest, WorkbenchLinkKind, WorkbenchTaskLink,
 };
 use cc_panes_core::services::WorkbenchService;
 use cc_panes_core::utils::{AppError, AppResult};
@@ -151,4 +152,43 @@ pub async fn workbench_split_session(
         svc.split_session(&task_id, &session_id, &title)
     })
     .await
+}
+
+/// 全部连线：手动的流程 / 关联 + 由父子、接续推导的。
+#[tauri::command]
+pub async fn workbench_list_links(
+    service: State<'_, Arc<WorkbenchService>>,
+) -> AppResult<Vec<WorkbenchTaskLink>> {
+    blocking(&service, |svc| svc.all_links()).await
+}
+
+/// 在画布上连一条线（流程 / 父子 / 关联；接续不能手动连）。
+#[tauri::command]
+pub async fn workbench_create_link(
+    service: State<'_, Arc<WorkbenchService>>,
+    request: CreateWorkbenchLinkRequest,
+) -> AppResult<WorkbenchTaskLink> {
+    debug!(from = %request.from, to = %request.to, kind = request.kind.as_str(), "cmd::workbench_create_link");
+    blocking(&service, move |svc| svc.create_link(request, "user")).await
+}
+
+/// 删一条线（父子线 = 清掉子任务的父任务）。
+#[tauri::command]
+pub async fn workbench_delete_link(
+    service: State<'_, Arc<WorkbenchService>>,
+    id: String,
+) -> AppResult<bool> {
+    debug!(id = %id, "cmd::workbench_delete_link");
+    blocking(&service, move |svc| svc.delete_link(&id)).await
+}
+
+/// 改线的种类。
+#[tauri::command]
+pub async fn workbench_update_link(
+    service: State<'_, Arc<WorkbenchService>>,
+    id: String,
+    kind: WorkbenchLinkKind,
+) -> AppResult<WorkbenchTaskLink> {
+    debug!(id = %id, kind = kind.as_str(), "cmd::workbench_update_link");
+    blocking(&service, move |svc| svc.update_link_kind(&id, kind)).await
 }

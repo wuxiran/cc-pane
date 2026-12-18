@@ -305,7 +305,7 @@
       "name": "browser_snapshot"
     },
     {
-      "description": "改工作台画布（op 见参数说明）：切换 / 新建画布、增删卡片、挪卡、整理、自动整理开关、\n建区域框分组、绑定 / 解绑、聚焦某张卡。返回执行后的画布摘要（同 canvas_get）。先 canvas_get 拿 id。",
+      "description": "改工作台画布（op 见参数说明）：切换 / 新建画布、增删卡片、挪卡、整理、自动整理开关、\n建区域框分组、绑定 / 解绑、聚焦某张卡、连线 / 删线（link / unlink）。\n返回执行后的画布摘要（同 canvas_get）。先 canvas_get 拿 id。",
       "inputSchema": {
         "$defs": {
           "CanvasCardMove": {
@@ -335,6 +335,30 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "from": {
+            "default": null,
+            "description": "link / unlink：起点任务 id",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "default": null,
+            "description": "link / unlink：连线种类 flow（流程，A 完成后做 B）| parent（父子，from 是 to 的父任务）|\nrelated（关联，无向）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "linkId": {
+            "default": null,
+            "description": "unlink：连线 id（canvas_get 的 links[].id）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "moves": {
             "default": null,
             "items": {
@@ -353,7 +377,7 @@
             ]
           },
           "op": {
-            "description": "操作：switch_sheet（切画布，需 sheetId）| create_sheet（新建画布，需 name，可带 taskIds）|\nadd_tasks / remove_tasks（把 taskIds 加进 / 移出画布，sheetId 不传 = 当前画布；「全部任务」画布不能增删）|\nmove_cards（moves=[{taskId,x,y}]，会关掉自动整理）| tidy（整理当前画布）|\nset_auto_tidy（value=true/false）| create_zone（name + taskIds：建区域框并把这些卡收进去）|\nbind（taskIds 绑进 zoneId）| unbind（taskIds 解绑）| focus（taskId：居中并闪一下，打开详情面板）",
+            "description": "操作：switch_sheet（切画布，需 sheetId）| create_sheet（新建画布，需 name，可带 taskIds）|\nadd_tasks / remove_tasks（把 taskIds 加进 / 移出画布，sheetId 不传 = 当前画布；「全部任务」画布不能增删）|\nmove_cards（moves=[{taskId,x,y}]，会关掉自动整理）| tidy（整理当前画布）|\nset_auto_tidy（value=true/false）| create_zone（name + taskIds：建区域框并把这些卡收进去）|\nbind（taskIds 绑进 zoneId）| unbind（taskIds 解绑）| focus（taskId：居中并闪一下，打开详情面板）|\nlink（from + to + kind：在两张卡之间连线，kind 缺省 flow）|\nunlink（linkId，或 from + to + kind：删线；父子线 = 清掉父任务，follows 只读不能删）",
             "type": "string"
           },
           "sheetId": {
@@ -377,6 +401,14 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "to": {
+            "default": null,
+            "description": "link / unlink：终点任务 id",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -404,7 +436,7 @@
       "name": "canvas_edit"
     },
     {
-      "description": "读工作台画布：画布标签列表、当前画布、卡片（taskId/标题/状态/工作空间/项目/坐标/所在区域框）、\n手动区域框、自动整理开关。sheetId 不传 = 当前画布。改画布用 canvas_edit。",
+      "description": "读工作台画布：画布标签列表、当前画布、卡片（taskId/标题/状态/工作空间/项目/坐标/所在区域框）、\n手动区域框、自动整理开关，以及卡片之间的连线 links（至少一端在这张画布上）：\n`{id, from:{id,title}, to:{id,title}, kind, createdBy}`。kind：flow 流程（from 完成后做 to，有向）|\nparent 父子（from 是 to 的父任务）| related 关联（无向）| follows 接续（to 是从 from 拆出来的，只读）。\ncreatedBy：user / mcp；父子与接续由任务关系推导，为 system。连线只是标注，不会自动启动任务。\nsheetId 不传 = 当前画布。改画布 / 连线用 canvas_edit。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -3101,7 +3133,7 @@
       "name": "workbench_create_task"
     },
     {
-      "description": "读一张任务卡的完整脉络（ccpanes.task-thread/1）。不传 taskId = 你自己当前所在的那张卡。",
+      "description": "读一张任务卡的完整脉络（ccpanes.task-thread/1）。不传 taskId = 你自己当前所在的那张卡。\nrelations：parent / children（父子）、follows / followedBy（接续）、links（画布上手动连的\n流程 flow / 关联 related 线，含进出两个方向：{id, from, to, kind, createdBy}）。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -3593,7 +3625,7 @@
       "name": "browser_snapshot"
     },
     {
-      "description": "改工作台画布（op 见参数说明）：切换 / 新建画布、增删卡片、挪卡、整理、自动整理开关、\n建区域框分组、绑定 / 解绑、聚焦某张卡。返回执行后的画布摘要（同 canvas_get）。先 canvas_get 拿 id。",
+      "description": "改工作台画布（op 见参数说明）：切换 / 新建画布、增删卡片、挪卡、整理、自动整理开关、\n建区域框分组、绑定 / 解绑、聚焦某张卡、连线 / 删线（link / unlink）。\n返回执行后的画布摘要（同 canvas_get）。先 canvas_get 拿 id。",
       "inputSchema": {
         "$defs": {
           "CanvasCardMove": {
@@ -3623,6 +3655,30 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "from": {
+            "default": null,
+            "description": "link / unlink：起点任务 id",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "default": null,
+            "description": "link / unlink：连线种类 flow（流程，A 完成后做 B）| parent（父子，from 是 to 的父任务）|\nrelated（关联，无向）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "linkId": {
+            "default": null,
+            "description": "unlink：连线 id（canvas_get 的 links[].id）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "moves": {
             "default": null,
             "items": {
@@ -3641,7 +3697,7 @@
             ]
           },
           "op": {
-            "description": "操作：switch_sheet（切画布，需 sheetId）| create_sheet（新建画布，需 name，可带 taskIds）|\nadd_tasks / remove_tasks（把 taskIds 加进 / 移出画布，sheetId 不传 = 当前画布；「全部任务」画布不能增删）|\nmove_cards（moves=[{taskId,x,y}]，会关掉自动整理）| tidy（整理当前画布）|\nset_auto_tidy（value=true/false）| create_zone（name + taskIds：建区域框并把这些卡收进去）|\nbind（taskIds 绑进 zoneId）| unbind（taskIds 解绑）| focus（taskId：居中并闪一下，打开详情面板）",
+            "description": "操作：switch_sheet（切画布，需 sheetId）| create_sheet（新建画布，需 name，可带 taskIds）|\nadd_tasks / remove_tasks（把 taskIds 加进 / 移出画布，sheetId 不传 = 当前画布；「全部任务」画布不能增删）|\nmove_cards（moves=[{taskId,x,y}]，会关掉自动整理）| tidy（整理当前画布）|\nset_auto_tidy（value=true/false）| create_zone（name + taskIds：建区域框并把这些卡收进去）|\nbind（taskIds 绑进 zoneId）| unbind（taskIds 解绑）| focus（taskId：居中并闪一下，打开详情面板）|\nlink（from + to + kind：在两张卡之间连线，kind 缺省 flow）|\nunlink（linkId，或 from + to + kind：删线；父子线 = 清掉父任务，follows 只读不能删）",
             "type": "string"
           },
           "sheetId": {
@@ -3665,6 +3721,14 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "to": {
+            "default": null,
+            "description": "link / unlink：终点任务 id",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -3692,7 +3756,7 @@
       "name": "canvas_edit"
     },
     {
-      "description": "读工作台画布：画布标签列表、当前画布、卡片（taskId/标题/状态/工作空间/项目/坐标/所在区域框）、\n手动区域框、自动整理开关。sheetId 不传 = 当前画布。改画布用 canvas_edit。",
+      "description": "读工作台画布：画布标签列表、当前画布、卡片（taskId/标题/状态/工作空间/项目/坐标/所在区域框）、\n手动区域框、自动整理开关，以及卡片之间的连线 links（至少一端在这张画布上）：\n`{id, from:{id,title}, to:{id,title}, kind, createdBy}`。kind：flow 流程（from 完成后做 to，有向）|\nparent 父子（from 是 to 的父任务）| related 关联（无向）| follows 接续（to 是从 from 拆出来的，只读）。\ncreatedBy：user / mcp；父子与接续由任务关系推导，为 system。连线只是标注，不会自动启动任务。\nsheetId 不传 = 当前画布。改画布 / 连线用 canvas_edit。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -8239,7 +8303,7 @@
       "name": "workbench_create_task"
     },
     {
-      "description": "读一张任务卡的完整脉络（ccpanes.task-thread/1）。不传 taskId = 你自己当前所在的那张卡。",
+      "description": "读一张任务卡的完整脉络（ccpanes.task-thread/1）。不传 taskId = 你自己当前所在的那张卡。\nrelations：parent / children（父子）、follows / followedBy（接续）、links（画布上手动连的\n流程 flow / 关联 related 线，含进出两个方向：{id, from, to, kind, createdBy}）。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

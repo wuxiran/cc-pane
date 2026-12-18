@@ -97,7 +97,12 @@ fn non_finite_coordinates_are_rejected() {
 #[test]
 fn every_op_has_a_branch() {
     // CANVAS_OPS 里每一项都能走到自己的分支（不会落进 unreachable!）。
+    // 连线操作由后端处理，不发给前端。
     for op in CANVAS_OPS {
+        if LINK_OPS.contains(op) {
+            assert!(build_canvas_edit_command(&params(op)).is_err());
+            continue;
+        }
         let full = McpCanvasEditParams {
             op: op.to_string(),
             sheet_id: Some("s".into()),
@@ -111,6 +116,7 @@ fn every_op_has_a_branch() {
             zone_id: Some("z".into()),
             task_id: Some("t".into()),
             value: Some(true),
+            ..Default::default()
         };
         let command = build_canvas_edit_command(&full).unwrap();
         assert_eq!(command["op"], *op);

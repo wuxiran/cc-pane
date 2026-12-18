@@ -9,6 +9,7 @@
 pub mod digest;
 mod env;
 mod launches;
+pub mod links;
 mod ops;
 mod reconcile;
 mod sent;
@@ -20,6 +21,8 @@ mod title;
 
 #[cfg(test)]
 mod launches_tests;
+#[cfg(test)]
+mod links_tests;
 #[cfg(test)]
 mod reconcile_tests;
 #[cfg(test)]
@@ -125,6 +128,10 @@ fn new_task_id() -> String {
     format!("wt-{}", uuid::Uuid::new_v4().simple())
 }
 
+fn new_link_id() -> String {
+    format!("wl-{}", uuid::Uuid::new_v4().simple())
+}
+
 fn project_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -220,6 +227,7 @@ impl WorkbenchService {
             sessions: self.repo.list_sessions()?,
             events: self.repo.list_events()?,
             digests: self.repo.list_digests()?,
+            links: self.repo.list_links()?,
         })
     }
 

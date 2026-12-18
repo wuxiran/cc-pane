@@ -64,7 +64,11 @@ impl WorkbenchService {
     }
 
     /// 父子关系校验：最多两层，不能成环，不能挂到自己。
-    fn check_parent(&self, child: Option<&WorkbenchTask>, parent_id: &str) -> AppResult<()> {
+    pub(super) fn check_parent(
+        &self,
+        child: Option<&WorkbenchTask>,
+        parent_id: &str,
+    ) -> AppResult<()> {
         let parent = self.require_task(parent_id)?;
         if let Some(child) = child {
             if child.id == parent.id {
@@ -251,6 +255,7 @@ impl WorkbenchService {
                 Some("merged"),
                 None,
             )?;
+            self.rewrite_links_for_merge(source, target)?;
             self.repo.delete_task(source)?;
         }
         self.emit_changed(Some(target));
