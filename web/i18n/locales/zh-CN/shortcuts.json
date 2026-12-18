@@ -13,6 +13,8 @@
   "focus-pane-right": "切换到右侧面板",
   "focus-pane-up": "切换到上方面板",
   "focus-pane-down": "切换到下方面板",
+  "nav-back": "后退",
+  "nav-forward": "前进",
   "next-tab": "下一个标签",
   "prev-tab": "上一个标签",
   "voice-input": "语音输入",

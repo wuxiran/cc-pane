@@ -297,6 +297,7 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     page: "terminal",
     searchEntries: [
       { id: "bindings", titleKey: "shortcutsTitle", descriptionKey: "shortcutsHint", keywordsKey: "searchKeywords.shortcuts", targetSectionId: "shortcuts-list" },
+      { id: "navigation", titleKey: "navShortcutsTitle", descriptionKey: "navShortcutsHint", keywordsKey: "searchKeywords.navShortcuts", targetSectionId: "shortcuts-navigation" },
     ],
   },
   {

@@ -460,11 +460,11 @@ describe("useShortcutsStore", () => {
       });
       useSettingsStore.setState({
         settings: {
-          shortcuts: { bindings: { "focus-pane-left": "Alt+Left" } },
+          shortcuts: { bindings: { "focus-pane-left": "Ctrl+Alt+Left" } },
         } as never,
       });
 
-      const e = createKeyEvent("ArrowLeft", { altKey: true });
+      const e = createKeyEvent("ArrowLeft", { ctrlKey: true, altKey: true });
       expect(shouldTerminalHandleKey(e)).toBe(false);
     });
 
