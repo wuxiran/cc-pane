@@ -3195,6 +3195,65 @@
       "name": "workbench_list_tasks"
     },
     {
+      "description": "给工作台任务卡设定时：到点把 prompt 发进卡上空闲的会话，没有就在卡的工作空间用卡的 CLI 开新会话。\naction=set|pause|resume|delete|clear；规则支持每隔 N 分/时、每天、每周几、每月第 N 天、一次、cron。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "set（默认：建或改）| pause | resume | delete | clear（删掉这张卡的全部定时）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": null,
+            "description": "set 时是否启用（默认启用 / 保持原样）",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "options": {
+            "default": null,
+            "description": "可选：{\"window\":{\"start\":\"09:00\",\"end\":\"18:00\"},\"startDate\":\"2026-12-20\",\"endDate\":\"2027-01-31\",\n\"maxRuns\":10,\"missed\":\"catch_up\"|\"skip\",\"overlap\":\"skip\"|\"queue\"|\"new_session\"}"
+          },
+          "prompt": {
+            "default": null,
+            "description": "每次发的话；不传 = 卡的目标 / 第一句话",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rule": {
+            "default": null,
+            "description": "set 必填。按 kind：\n{\"kind\":\"interval\",\"every\":30,\"unit\":\"minutes\"|\"hours\",\"days\":[1,2,3,4,5]} |\n{\"kind\":\"daily\",\"times\":[\"09:00\",\"14:00\"]} |\n{\"kind\":\"weekly\",\"days\":[1,3],\"times\":[\"10:00\"]}（0=周日…6=周六）|\n{\"kind\":\"monthly\",\"day\":1,\"times\":[\"09:00\"]} |\n{\"kind\":\"once\",\"at\":\"2026-12-20T10:30\"}（本地时间或 RFC 3339）|\n{\"kind\":\"cron\",\"expr\":\"*/15 9-18 * * 1-5\"}（5 字段，本地时区）"
+          },
+          "scheduleId": {
+            "default": null,
+            "description": "要改 / 暂停 / 恢复 / 删的定时 id（set 不传 = 新建）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskId": {
+            "default": null,
+            "description": "任务 id；不传 = 调用方会话当前所在的那张卡",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpWorkbenchScheduleParams",
+        "type": "object"
+      },
+      "name": "workbench_set_schedule"
+    },
+    {
       "description": "向会话原样写入文本或控制键（不补回车）。发命令 / prompt 用 submit_to_session。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8363,6 +8422,65 @@
         "type": "object"
       },
       "name": "workbench_list_tasks"
+    },
+    {
+      "description": "给工作台任务卡设定时：到点把 prompt 发进卡上空闲的会话，没有就在卡的工作空间用卡的 CLI 开新会话。\naction=set|pause|resume|delete|clear；规则支持每隔 N 分/时、每天、每周几、每月第 N 天、一次、cron。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "set（默认：建或改）| pause | resume | delete | clear（删掉这张卡的全部定时）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": null,
+            "description": "set 时是否启用（默认启用 / 保持原样）",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "options": {
+            "default": null,
+            "description": "可选：{\"window\":{\"start\":\"09:00\",\"end\":\"18:00\"},\"startDate\":\"2026-12-20\",\"endDate\":\"2027-01-31\",\n\"maxRuns\":10,\"missed\":\"catch_up\"|\"skip\",\"overlap\":\"skip\"|\"queue\"|\"new_session\"}"
+          },
+          "prompt": {
+            "default": null,
+            "description": "每次发的话；不传 = 卡的目标 / 第一句话",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rule": {
+            "default": null,
+            "description": "set 必填。按 kind：\n{\"kind\":\"interval\",\"every\":30,\"unit\":\"minutes\"|\"hours\",\"days\":[1,2,3,4,5]} |\n{\"kind\":\"daily\",\"times\":[\"09:00\",\"14:00\"]} |\n{\"kind\":\"weekly\",\"days\":[1,3],\"times\":[\"10:00\"]}（0=周日…6=周六）|\n{\"kind\":\"monthly\",\"day\":1,\"times\":[\"09:00\"]} |\n{\"kind\":\"once\",\"at\":\"2026-12-20T10:30\"}（本地时间或 RFC 3339）|\n{\"kind\":\"cron\",\"expr\":\"*/15 9-18 * * 1-5\"}（5 字段，本地时区）"
+          },
+          "scheduleId": {
+            "default": null,
+            "description": "要改 / 暂停 / 恢复 / 删的定时 id（set 不传 = 新建）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskId": {
+            "default": null,
+            "description": "任务 id；不传 = 调用方会话当前所在的那张卡",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpWorkbenchScheduleParams",
+        "type": "object"
+      },
+      "name": "workbench_set_schedule"
     },
     {
       "description": "向会话原样写入文本或控制键（不补回车）。发命令 / prompt 用 submit_to_session。",

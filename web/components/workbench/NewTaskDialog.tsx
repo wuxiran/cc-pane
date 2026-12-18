@@ -15,6 +15,9 @@ import { useCliTools } from "@/hooks/useCliTools";
 import { insertAtCursor, useAttachmentDropPaste } from "./useAttachmentDropPaste";
 import { machinesOf, preferredSelection, workspaceOptions, type NewTaskLaunch } from "./newTaskWorkspaces";
 import type { CreateWorkbenchTaskRequest, TaskThread } from "@/types/workbench";
+import type { SetWorkbenchScheduleRequest } from "@/types/workbenchSchedule";
+import { emptyScheduleDraft, requestFromDraft, type ScheduleDraft } from "@/lib/workbench/scheduleRules";
+import { NewTaskScheduleSection } from "./schedule/NewTaskScheduleSection";
 
 export interface NewTaskDraft {
   /** 父任务（新建子任务时） */
@@ -31,6 +34,8 @@ export interface NewTaskSubmit {
   initialPrompt: string | null;
   /** 开会话用的启动参数：与侧栏工作空间「在 Claude / Codex 中打开」同一份（工作空间根目录、所选机器），原样交给 openTerminal */
   launch: NewTaskLaunch;
+  /** 展开了「定时」区：建好卡后挂上这条定时（prompt 为空时用第一句话） */
+  schedule?: SetWorkbenchScheduleRequest | null;
 }
 
 interface NewTaskDialogProps {
@@ -65,6 +70,9 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   const [workspaceId, setWorkspaceId] = useState("");
   const [cli, setCli] = useState(FALLBACK_CLI);
   const [submitting, setSubmitting] = useState(false);
+  const [scheduleOn, setScheduleOn] = useState(false);
+  const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft>(() => emptyScheduleDraft());
+  const [scheduleValid, setScheduleValid] = useState(false);
 
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const dropZoneRef = useRef<HTMLDivElement | null>(null);
@@ -103,6 +111,8 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
     setAttachNotice(null);
     setSubmitting(false);
     setWorkspaceId("");
+    setScheduleOn(false);
+    setScheduleDraft(emptyScheduleDraft());
   }, [open, draft, clearAttachments]);
 
   // 单独一个 effect：弹窗开着时工作空间列表会刷新，不能把填到一半的内容一起清掉
@@ -131,7 +141,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   }, [installedTools, cli]);
 
   const target = machineOptions.find((option) => option.id === workspaceId) ?? null;
-  const canSubmit = title.trim().length > 0 && target !== null && !submitting;
+  const canSubmit = title.trim().length > 0 && target !== null && !submitting && (!scheduleOn || scheduleValid);
   const attachedPaths = attachments.flatMap((item) => (item.path ? [item.path] : []));
   const initialPrompt = promptWithAttachments(prompt, attachedPaths, target?.runtimeKind ?? "local");
   const hasPrompt = initialPrompt !== null;
@@ -156,6 +166,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
         },
         initialPrompt,
         launch: target.launch,
+        schedule: scheduleOn ? requestFromDraft(scheduleDraft) : null,
       });
       onOpenChange(false);
     } finally {
@@ -167,7 +178,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         ref={dropZoneRef}
-        className="w-[min(560px,calc(100vw-2rem))] sm:max-w-none data-[drop-active]:ring-2 data-[drop-active]:ring-[var(--app-accent)]"
+        className="max-h-[calc(100vh-2rem)] w-[min(560px,calc(100vw-2rem))] overflow-y-auto sm:max-w-none data-[drop-active]:ring-2 data-[drop-active]:ring-[var(--app-accent)]"
         data-drop-active={dragActive || undefined}
         data-testid="workbench-new-task-dialog">
         <DialogHeader>
@@ -288,6 +299,14 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
               </p>
             )}
           </div>
+          <NewTaskScheduleSection
+            open={scheduleOn}
+            onOpenChange={setScheduleOn}
+            draft={scheduleDraft}
+            onChange={setScheduleDraft}
+            onValidity={setScheduleValid}
+            fallbackPrompt={prompt.trim() || goal.trim() || null}
+          />
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               {t("dialog.cancel")}

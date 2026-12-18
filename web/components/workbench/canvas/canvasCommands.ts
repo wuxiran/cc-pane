@@ -149,6 +149,12 @@ export function summarizeCanvas(book: CanvasBook, threads: readonly TaskThread[]
           x: at ? Math.round(at.x) : null,
           y: at ? Math.round(at.y) : null,
           zoneId: sheet.bindings[thread.id] ?? null,
+          schedules: thread.schedules.map((schedule) => ({
+            id: schedule.id,
+            summary: schedule.summary,
+            enabled: schedule.enabled,
+            nextRunAt: schedule.nextRunAt,
+          })),
         };
       }),
       zones: sheet.zones.map((zone) => ({

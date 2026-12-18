@@ -17,6 +17,7 @@ import type { PanelRect } from "@/lib/workbench/canvasLayout";
 import type { TaskThread } from "@/types/workbench";
 import { needsYouText, stateBackground, stateColor, stateLabel, waitedLabel } from "./stateStyle";
 import { TaskPromptInput } from "./TaskPromptInput";
+import { TaskSchedulesSection } from "./schedule/TaskSchedulesSection";
 import {
   collapseTimeline,
   loadTimelineOrder,
@@ -343,6 +344,8 @@ export function TaskDetailPanel(props: TaskDetailPanelProps) {
             </ul>
           )}
         </section>
+
+        <TaskSchedulesSection thread={thread} now={now} />
 
         {(thread.relations.parent || thread.relations.children.length > 0 || thread.relations.follows || thread.relations.followedBy) && (
           <section className="flex flex-col gap-1">

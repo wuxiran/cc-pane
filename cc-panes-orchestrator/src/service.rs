@@ -109,6 +109,8 @@ pub mod transport_auth;
 pub mod transport_router;
 #[path = "service/session/turn_notice.rs"]
 pub mod turn_notice;
+#[path = "service/workbench_schedule_tools.rs"]
+pub mod workbench_schedule_tools;
 #[path = "service/workbench_tools.rs"]
 pub mod workbench_tools;
 #[path = "service/worker_permissions.rs"]
@@ -447,6 +449,7 @@ impl McpToolHandler {
             + Self::binding_tool_router()
             + Self::plan_tool_router()
             + Self::workbench_tool_router()
+            + Self::workbench_schedule_tool_router()
             // docs/123 S8b-0：函数体只在桌面的 17 个（经 `UiToolHost`）。
             + Self::bot_tool_router()
             + Self::mesh_tool_router()

@@ -149,8 +149,12 @@ pub(super) fn inject_emitters(
     term_svc.set_emitter(tauri_emitter.clone());
     let tb_svc = app.state::<Arc<TaskBindingService>>();
     tb_svc.set_emitter(tauri_emitter.clone());
-    app.state::<Arc<cc_panes_core::services::WorkbenchService>>()
-        .set_emitter(tauri_emitter.clone());
+    let workbench = app
+        .state::<Arc<cc_panes_core::services::WorkbenchService>>()
+        .inner()
+        .clone();
+    workbench.set_emitter(tauri_emitter.clone());
+    crate::services::workbench_scheduler::start(workbench);
     app.manage(Arc::new(PiRpcEventBridge::new(
         app_handle.clone(),
         app.state::<Arc<PiRpcService>>().inner().clone(),

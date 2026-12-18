@@ -14,6 +14,7 @@ import { ALL_CANVAS_ID, type CanvasSheet } from "@/lib/workbench/canvasBook";
 import type { XY } from "@/lib/workbench/canvasLayout";
 import type { TaskThread } from "@/types/workbench";
 import { popOutTaskSession } from "../workbenchActions";
+import { openScheduleDialog } from "../schedule/scheduleDialogStore";
 import type { CanvasActions } from "./useCanvasActions";
 import { MOD_KEY } from "./shortcuts";
 
@@ -206,6 +207,7 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
         </ContextMenuItem>
       )}
       <ContextMenuItem onSelect={() => handlers.onOpenDetail(thread)}>{t("menu.openDetail")}</ContextMenuItem>
+      <ContextMenuItem data-testid="workbench-menu-schedule" onSelect={() => openScheduleDialog(thread.id)}>{t("schedule.menuSet")}</ContextMenuItem>
       <ContextMenuSeparator />
       {isActive && (
         <ContextMenuSub>

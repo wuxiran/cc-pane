@@ -496,4 +496,46 @@ pub(super) const V37_ONWARD: &[Migration] = &[
             CREATE INDEX IF NOT EXISTS idx_workbench_links_to ON workbench_task_links(to_task);
         ",
     },
+    // V56：工作台卡片定时（每隔 / 每天 / 每周 / 每月 / 一次 / cron）与运行历史。只建新表，
+    // 旧代码不读；规则与选项存 JSON，契约加字段不用再迁移。删任务时一起删。
+    Migration {
+        version: 56,
+        description: "workbench task schedules and schedule run history",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS workbench_schedules (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                rule_json TEXT NOT NULL,
+                options_json TEXT NOT NULL DEFAULT '{}',
+                prompt TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                next_run_at TEXT,
+                run_count INTEGER NOT NULL DEFAULT 0,
+                queued_for TEXT,
+                anchor_at TEXT NOT NULL,
+                last_run_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_workbench_schedules_task
+                ON workbench_schedules(task_id);
+
+            CREATE TABLE IF NOT EXISTS workbench_schedule_runs (
+                id TEXT PRIMARY KEY,
+                schedule_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                scheduled_for TEXT NOT NULL,
+                fired_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                action TEXT,
+                session_id TEXT,
+                detail TEXT,
+                trigger_kind TEXT NOT NULL DEFAULT 'schedule'
+            );
+            CREATE INDEX IF NOT EXISTS idx_workbench_schedule_runs_schedule
+                ON workbench_schedule_runs(schedule_id, fired_at);
+            CREATE INDEX IF NOT EXISTS idx_workbench_schedule_runs_task
+                ON workbench_schedule_runs(task_id);
+        ",
+    },
 ];

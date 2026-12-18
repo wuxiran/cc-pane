@@ -179,7 +179,7 @@ const RESUME_WAIT_MS = 20_000;
 const RESUME_POLL_MS = 200;
 
 /** 续接出来的会话：同一次启动，或同一个对话被放回桌面；旧会话 id 不算。 */
-function findResumedSession(launchId: string | null, resumeId: string | null, old: ReadonlySet<string>): string | null {
+export function findResumedSession(launchId: string | null, resumeId: string | null, old: ReadonlySet<string>): string | null {
   let found: string | null = null;
   eachLayoutTreeWithStarred(usePanesStore.getState(), (tree) => {
     for (const panel of collectPanels(tree)) {

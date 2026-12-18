@@ -218,6 +218,7 @@ impl WorkbenchService {
             }
             self.repo.move_sessions(source, target)?;
             self.repo.move_events(source, target)?;
+            self.repo.move_schedules(source, target)?;
             self.repo.delete_digests_of_task(source)?;
             // 子任务与接续关系改指向 target。
             for mut task in self.repo.list_tasks(true)? {
