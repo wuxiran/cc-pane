@@ -185,8 +185,8 @@ impl CodexAdapter {
         names.extend(ctx.shared_mcp_urls.keys().cloned());
         names.remove("ccpanes");
         for name in names {
-            let isolated = ctx.disable_unlisted_mcp_servers
-                && !ctx.allowed_mcp_server_ids.contains(&name);
+            let isolated =
+                ctx.disable_unlisted_mcp_servers && !ctx.allowed_mcp_server_ids.contains(&name);
             if isolated || ctx.hub_covered_mcp_servers.contains(&name) {
                 continue;
             }
