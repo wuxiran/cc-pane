@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Paperclip } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,18 @@ import { formatTerminalPathsForShell, type TerminalRuntimeKind } from "@/compone
 import { useSshMachinesStore, useWorkspacesStore } from "@/stores";
 import { useCliTools } from "@/hooks/useCliTools";
 import { insertAtCursor, useAttachmentDropPaste } from "./useAttachmentDropPaste";
-import { machinesOf, preferredSelection, workspaceOptions, type NewTaskLaunch } from "./newTaskWorkspaces";
+import {
+  INHERIT_ENV,
+  applyNewTaskEnv,
+  envIncomplete,
+  machinesOf,
+  preferredSelection,
+  workspaceOptions,
+  type NewTaskEnv,
+  type NewTaskLaunch,
+} from "./newTaskWorkspaces";
+import LauncherProviderRow from "@/components/launcher/LauncherProviderRow";
+import { createDefaultDraft, type LauncherDraft } from "@/components/launcher/launcherModel";
 import type { CreateWorkbenchTaskRequest, TaskThread } from "@/types/workbench";
 import type { SetWorkbenchScheduleRequest } from "@/types/workbenchSchedule";
 import { emptyScheduleDraft, requestFromDraft, type ScheduleDraft } from "@/lib/workbench/scheduleRules";
@@ -70,6 +81,8 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   const [workspaceId, setWorkspaceId] = useState("");
   const [cli, setCli] = useState(FALLBACK_CLI);
   const [submitting, setSubmitting] = useState(false);
+  // 启动环境（供应商 / 账号 / 启动档）：跨次打开保留上次的选择，和启动器一样默认跟随绑定
+  const [env, setEnv] = useState<NewTaskEnv>(INHERIT_ENV);
   const [scheduleOn, setScheduleOn] = useState(false);
   const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft>(() => emptyScheduleDraft());
   const [scheduleValid, setScheduleValid] = useState(false);
@@ -141,7 +154,14 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   }, [installedTools, cli]);
 
   const target = machineOptions.find((option) => option.id === workspaceId) ?? null;
-  const canSubmit = title.trim().length > 0 && target !== null && !submitting && (!scheduleOn || scheduleValid);
+  const envDraft = useMemo<LauncherDraft>(() => createDefaultDraft({ cliTool: cli, ...env }), [cli, env]);
+  const patchEnv = useCallback((patch: Partial<LauncherDraft>) => setEnv((prev) => ({
+    providerSelection: patch.providerSelection ?? prev.providerSelection,
+    providerId: "providerId" in patch ? patch.providerId : prev.providerId,
+    providerAccountId: "providerAccountId" in patch ? patch.providerAccountId : prev.providerAccountId,
+    launchProfileId: "launchProfileId" in patch ? patch.launchProfileId : prev.launchProfileId,
+  })), []);
+  const canSubmit = title.trim().length > 0 && target !== null && !submitting && (!scheduleOn || scheduleValid) && !envIncomplete(env);
   const attachedPaths = attachments.flatMap((item) => (item.path ? [item.path] : []));
   const initialPrompt = promptWithAttachments(prompt, attachedPaths, target?.runtimeKind ?? "local");
   const hasPrompt = initialPrompt !== null;
@@ -165,7 +185,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
           origin: "user",
         },
         initialPrompt,
-        launch: target.launch,
+        launch: applyNewTaskEnv(target.launch, env),
         schedule: scheduleOn ? requestFromDraft(scheduleDraft) : null,
       });
       onOpenChange(false);
@@ -268,6 +288,10 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
                 </SelectContent>
               </Select>
             </div>
+          </div>
+          <div className="flex flex-col gap-1.5" data-testid="workbench-new-task-env">
+            <Label>{t("dialog.environment")}</Label>
+            <LauncherProviderRow draft={envDraft} onChange={patchEnv} remote={target ? target.runtimeKind !== "local" : false} />
           </div>
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
