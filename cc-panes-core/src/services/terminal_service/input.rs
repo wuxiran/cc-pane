@@ -198,6 +198,11 @@ impl TerminalService {
                 if let Ok(mut status) = session.status.lock() {
                     if *status == SessionStatus::WaitingInput {
                         *status = SessionStatus::Active;
+                        status::note_status_source(
+                            &self.status_source_store,
+                            session_id,
+                            status::StatusSource::Pty,
+                        );
                         *session
                             .hook_updated_at
                             .lock()

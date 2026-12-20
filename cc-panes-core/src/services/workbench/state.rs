@@ -14,7 +14,7 @@ use crate::models::workbench::{
     NeedsYouKind, ThreadNeedsYou, WorkbenchLifecycle, WorkbenchSessionRole, WorkbenchState,
     WorkbenchTask, WorkbenchTaskSession,
 };
-use crate::services::terminal_service::SessionStatus;
+use crate::services::terminal_service::{SessionStatus, StatusSource};
 use chrono::{DateTime, Utc};
 
 /// 一条会话此刻的终端状态（来自 `TerminalBackend::get_all_status`）。
@@ -26,6 +26,8 @@ pub struct LiveSessionStatus {
     pub updated_at_ms: u64,
     /// 正在等授权的工具名（ToolRunning 卡在权限确认时 hook 会带）
     pub tool_name: Option<String>,
+    /// 状态是谁报的；`None` = 未知（旧 daemon / 还没有信号）
+    pub source: Option<StatusSource>,
 }
 
 /// 推导结果。
@@ -162,10 +164,16 @@ pub fn derive_own_state(
         .iter()
         .filter_map(|view| {
             let live = view.live?;
-            // 等回复只认「一轮跑到一半停下来等人」（signals 只在从忙进入等输入时记 needs_since）。
-            // 刚 resume 的会话停在输入框、回放出来的上一条回复以问号结尾，PTY 弱判据也会报
-            // 等输入：那不是在等你，别亮「需要你」。等授权有工具名，总是算。
-            let real = live.tool_name.is_some() || view.row.needs_since.is_some();
+            // 等授权（带工具名）、CLI 自报（hook）或画面强判据：真在等人。
+            // 画面弱判据（刚 resume 回放的回复以问号结尾、TUI 底栏的 `>`）不算。
+            // 来源未知（旧 daemon）时退回「一轮跑到一半停下来」——signals 只在从忙进入
+            // 等输入时记 needs_since。
+            let real = live.tool_name.is_some()
+                || match live.source {
+                    Some(StatusSource::Hook | StatusSource::Pty) => true,
+                    Some(_) => false,
+                    None => view.row.needs_since.is_some(),
+                };
             (live.status == SessionStatus::WaitingInput && real).then(|| {
                 needs(
                     waiting_kind(live),

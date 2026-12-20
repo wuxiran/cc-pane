@@ -58,6 +58,7 @@ impl TerminalBackend for FakeBackend {
         Ok(Some(SessionStatusInfo {
             session_id: session_id.to_string(),
             status: *self.status.lock().unwrap(),
+            status_source: None,
             last_output_at: 0,
             pid: Some(42),
             exit_code: None,

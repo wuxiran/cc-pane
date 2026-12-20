@@ -83,6 +83,7 @@ impl TerminalService {
         }
         // F5：kill 路径同步清徽章旁路条目（wait 线程只覆盖自然退出）
         self.osc_progress_store.write().remove(session_id);
+        self.status_source_store.write().remove(session_id);
         self.resource_policy_store.write().remove(session_id);
         self.job_memory_warning_store.write().remove(session_id);
         wsl_codex::cleanup_session_mcp_configs(self.app_paths.data_dir(), session_id);

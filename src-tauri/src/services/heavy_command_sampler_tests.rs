@@ -187,6 +187,7 @@ fn session_roots_mark_wsl_scope_only_when_policy_says_scope_exists() {
         |id: &str, runtime: &str, policy: Option<ResourcePolicyStatus>| SessionStatusInfo {
             session_id: id.to_string(),
             status: SessionStatus::Active,
+            status_source: None,
             last_output_at: 0,
             pid: Some(7),
             exit_code: None,

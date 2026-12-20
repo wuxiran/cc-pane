@@ -71,6 +71,7 @@ impl TerminalService {
                     Some(&self.job_memory_warning_store),
                     Some(runtime_kind.as_str()),
                     wsl_distro.as_deref(),
+                    Some(&self.status_source_store),
                 ))
                 .unwrap_or_default(),
             );
@@ -131,6 +132,7 @@ impl TerminalService {
                     Some(&self.job_memory_warning_store),
                     Some(runtime_kind.as_str()),
                     wsl_distro.as_deref(),
+                    Some(&self.status_source_store),
                 ))
                 .unwrap_or_default(),
             );
@@ -148,6 +150,7 @@ impl TerminalService {
         let memory_store = Arc::clone(&self.job_memory_warning_store);
         let osc_store = Arc::clone(&self.osc_progress_store);
         let policy_store = Arc::clone(&self.resource_policy_store);
+        let source_store = Arc::clone(&self.status_source_store);
         let emitter = self.emitter.read().clone();
         let state_machine = self
             .state_machine
@@ -185,6 +188,7 @@ impl TerminalService {
                     Some(&memory_store),
                     Some(ctx.runtime_kind.as_str()),
                     ctx.wsl_distro.as_deref(),
+                    Some(&source_store),
                 ))
                 .unwrap_or_default(),
             );

@@ -66,6 +66,7 @@ impl TerminalBackend for RecordingPty {
         Ok((id == SESSION).then(|| SessionStatusInfo {
             session_id: id.to_owned(),
             status: SessionStatus::Idle,
+            status_source: None,
             last_output_at: 0,
             pid: None,
             exit_code: None,

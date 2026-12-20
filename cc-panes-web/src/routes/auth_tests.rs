@@ -70,6 +70,7 @@ impl TerminalBackend for NoopTerminalBackend {
         Ok(vec![cc_panes_core::services::SessionStatusInfo {
             session_id: "session".to_string(),
             status: SessionStatus::Idle,
+            status_source: None,
             last_output_at: 0,
             pid: None,
             exit_code: None,

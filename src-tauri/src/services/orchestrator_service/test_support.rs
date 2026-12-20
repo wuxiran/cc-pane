@@ -8,6 +8,7 @@ pub(super) fn wait_test_status(session_id: &str, status: SessionStatus) -> Sessi
     SessionStatusInfo {
         session_id: session_id.to_string(),
         status,
+        status_source: None,
         last_output_at: 0,
         pid: Some(1),
         exit_code: None,

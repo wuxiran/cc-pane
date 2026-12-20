@@ -57,6 +57,7 @@ impl TerminalBackend for RunnerTerminalBackend {
         Ok(vec![cc_panes_core::services::SessionStatusInfo {
             session_id: self.session_id.clone(),
             status: SessionStatus::Idle,
+            status_source: None,
             last_output_at: 0,
             pid: self.pid,
             exit_code: None,

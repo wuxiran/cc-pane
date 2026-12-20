@@ -109,12 +109,46 @@ impl KillReason {
     }
 }
 
+/// 当前 `status` 是谁报的、有多可信。消费方据此决定要不要拉人：
+/// 弱判据只该改界面徽章，不该弹通知、亮「需要你」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusSource {
+    /// CLI 自己报的：HTTP hook 或 OSC 状态信号（权威）
+    Hook,
+    /// 读终端画面推断，强判据（审批文案、`[Y/n]`、明确的忙碌动画等）
+    Pty,
+    /// 读终端画面推断的「等输入」，弱判据（`?` 结尾、裸 `>`、shell 提示符）。
+    /// 刚 resume 回放的回复、TUI 底栏都会命中，不能当成在等人。
+    PtyWeak,
+    /// 忙碌太久没有新信号，查询侧兜底降成空闲
+    Decay,
+    /// 进程层面的事实（已退出）
+    Process,
+}
+
+/// 会话 → 当前状态来源。PTY 读线程 / hook 回写处写入，会话结束清除。
+pub(crate) type StatusSourceStore = Arc<parking_lot::RwLock<HashMap<String, StatusSource>>>;
+
+/// 记下状态来源。
+pub(crate) fn note_status_source(
+    store: &StatusSourceStore,
+    session_id: &str,
+    source: StatusSource,
+) {
+    store.write().insert(session_id.to_string(), source);
+}
+
 /// 终端会话状态信息
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStatusInfo {
     pub session_id: String,
     pub status: SessionStatus,
+    /// `status` 的来源（见 [`StatusSource`]）。`None` = 还没有任何信号 / 旧 daemon。
+    /// 参与 `same_status_payload` 与前端事件去重。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_source: Option<StatusSource>,
     pub last_output_at: u64, // 毫秒时间戳
     pub pid: Option<u32>,    // PTY 根进程 PID
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,6 +221,7 @@ pub(super) fn build_session_status_info(
     memory_store: Option<&parking_lot::RwLock<HashMap<String, JobMemoryWarning>>>,
     runtime_kind: Option<&str>,
     wsl_distro: Option<&str>,
+    source_store: Option<&StatusSourceStore>,
 ) -> SessionStatusInfo {
     let resource_policy = policy_store.and_then(|store| store.read().get(&session_id).cloned());
     let job_memory_warning = memory_store.and_then(|store| store.read().get(&session_id).copied());
@@ -195,12 +230,20 @@ pub(super) fn build_session_status_info(
         .map(|sm| sm.status_for_query(&session_id, status, last_output_at))
         .unwrap_or(status);
     let stale_busy_fallback = status.is_busy() && effective_status == SessionStatus::Idle;
+    let status_source = if effective_status == SessionStatus::Exited {
+        Some(StatusSource::Process)
+    } else if stale_busy_fallback {
+        Some(StatusSource::Decay)
+    } else {
+        source_store.and_then(|store| store.read().get(&session_id).copied())
+    };
     // F5：OSC 9;4 徽章注入（含 TTL 衰减）。独立于 effective_status，只叠加视觉。
     let osc_progress =
         osc_store.and_then(|store| resolve_osc_progress(store, &session_id, Instant::now()));
     SessionStatusInfo {
         session_id,
         status: effective_status,
+        status_source,
         last_output_at,
         pid,
         exit_code,
@@ -537,6 +580,7 @@ impl TerminalService {
                     Some(&self.job_memory_warning_store),
                     Some(session.runtime_kind.as_str()),
                     session.wsl_distro.as_deref(),
+                    Some(&self.status_source_store),
                 )
             })
             .collect())
@@ -576,6 +620,7 @@ impl TerminalService {
                     Some(&self.job_memory_warning_store),
                     Some(session.runtime_kind.as_str()),
                     session.wsl_distro.as_deref(),
+                    Some(&self.status_source_store),
                 )));
             }
         }
@@ -606,6 +651,7 @@ impl TerminalService {
                 Some(&self.job_memory_warning_store),
                 None,
                 None,
+                Some(&self.status_source_store),
             )
         }))
     }
@@ -626,6 +672,7 @@ impl TerminalService {
             // 写入 status Mutex（沿用 PTY read 线程的 lock 模式）
             if let Ok(mut s) = session.status.lock() {
                 *s = new_status;
+                note_status_source(&self.status_source_store, session_id, StatusSource::Hook);
                 *session
                     .hook_updated_at
                     .lock()
@@ -659,6 +706,7 @@ impl TerminalService {
                         Some(&self.job_memory_warning_store),
                         Some(runtime_kind.as_str()),
                         wsl_distro.as_deref(),
+                        Some(&self.status_source_store),
                     ))
                     .unwrap_or_default(),
                 );
@@ -666,3 +714,7 @@ impl TerminalService {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "status_source_tests.rs"]
+mod status_source_tests;

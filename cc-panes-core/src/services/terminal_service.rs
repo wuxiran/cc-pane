@@ -81,7 +81,7 @@ pub use osc_progress::{OscProgressBadge, OscProgressState};
 pub(crate) use replay::should_suppress_cold_replay;
 pub use replay::SessionOutput;
 pub use shells::{detect_shells, ShellInfo};
-pub use status::{HeavyQueueStatus, KillReason, SessionStatus, SessionStatusInfo};
+pub use status::{HeavyQueueStatus, KillReason, SessionStatus, SessionStatusInfo, StatusSource};
 
 mod agent_chat_launch;
 pub use agent_chat_launch::{codex_config_overrides_to_json, AgentChatLaunchOverlay};
@@ -288,6 +288,9 @@ pub struct TerminalService {
     /// Job 内存通知越线（W5）：完成端口监听线程写入、`clear_job_memory_warning` 清除并
     /// 重新武装水位；生命周期同上两个旁路存储。
     job_memory_warning_store: Arc<parking_lot::RwLock<HashMap<String, JobMemoryWarning>>>,
+    /// 当前状态的来源（hook / 画面强判据 / 画面弱判据），见 `status::StatusSource`。
+    /// 生命周期同上几个旁路存储。
+    status_source_store: status::StatusSourceStore,
 }
 
 /// Job 越线回调推状态时需要的会话上下文；spawn 之后才齐，故用 OnceLock 延迟填充。
@@ -390,6 +393,7 @@ impl TerminalService {
             osc_progress_store: Arc::new(parking_lot::RwLock::new(HashMap::new())),
             resource_policy_store: Arc::new(parking_lot::RwLock::new(HashMap::new())),
             job_memory_warning_store: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+            status_source_store: Arc::new(parking_lot::RwLock::new(HashMap::new())),
         }
     }
 

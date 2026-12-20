@@ -31,6 +31,7 @@ pub(super) struct OutputReader {
     pub(super) resource_policy_store:
         Arc<parking_lot::RwLock<HashMap<String, ResourcePolicyStatus>>>,
     pub(super) job_memory_store: Arc<parking_lot::RwLock<HashMap<String, JobMemoryWarning>>>,
+    pub(super) status_source_store: StatusSourceStore,
     pub(super) runtime_kind: String,
     pub(super) wsl_distro: Option<String>,
     #[cfg(windows)]
@@ -70,6 +71,7 @@ impl OutputReader {
             osc_progress_store: read_osc_store,
             resource_policy_store: read_policy_store,
             job_memory_store: read_memory_store,
+            status_source_store: read_source_store,
             runtime_kind: read_runtime_kind,
             wsl_distro: read_wsl_distro,
             #[cfg(windows)]
@@ -231,6 +233,8 @@ impl OutputReader {
                             &sid,
                             signal,
                         );
+                        // CLI 自报的状态信号与 HTTP hook 同样权威
+                        note_status_source(&read_source_store, &sid, StatusSource::Hook);
                     });
 
                     read_watch.processing("status-inference");
@@ -287,6 +291,16 @@ impl OutputReader {
                         inferred,
                         Instant::now(),
                     );
+                    if !hook_active {
+                        // 走了画面推断兜底：按判据强弱记来源（弱等待只该改徽章，不该拉人）
+                        let source =
+                            if new_status == SessionStatus::WaitingInput && !raw_strong_waiting {
+                                StatusSource::PtyWeak
+                            } else {
+                                StatusSource::Pty
+                            };
+                        note_status_source(&read_source_store, &sid, source);
+                    }
 
                     // 检测状态变更并触发通知
                     // 阶段 2.8：hook 主导时不再由 PTY 触发 WaitingInput 通知（hook 自己上报更准）。
@@ -420,6 +434,7 @@ impl OutputReader {
                                     Some(&read_memory_store),
                                     Some(read_runtime_kind.as_str()),
                                     read_wsl_distro.as_deref(),
+                                    Some(&read_source_store),
                                 ))
                                 .unwrap_or_default(),
                             );

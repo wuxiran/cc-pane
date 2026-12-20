@@ -411,10 +411,19 @@ export interface OscProgressBadge {
   progress: number;
 }
 
+/**
+ * `status` 是谁报的：hook = CLI 自报（权威）；pty / ptyWeak = 读终端画面推断的强 / 弱判据；
+ * decay = 忙碌太久没信号、兜底降成空闲；process = 进程已退出。
+ * ptyWeak 的「等输入」只该改徽章，不该弹通知或亮「需要你」。
+ */
+export type TerminalStatusSource = "hook" | "pty" | "ptyWeak" | "decay" | "process";
+
 /** 终端状态信息 */
 export interface TerminalStatusInfo {
   sessionId: string;
   status: TerminalStatusType;
+  /** 状态来源；旧后端 / 还没有信号时缺失。 */
+  statusSource?: TerminalStatusSource | null;
   lastOutputAt: number;
   pid?: number;
   exitCode?: number;

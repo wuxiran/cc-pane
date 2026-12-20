@@ -99,6 +99,7 @@ export const useTerminalStatusStore = create<TerminalStatusState>((set, get) => 
         if (
           current &&
           current.status === event.payload.status &&
+          current.statusSource === event.payload.statusSource &&
           current.updatedAt === event.payload.updatedAt &&
           current.currentToolName === event.payload.currentToolName &&
           current.currentToolUseId === event.payload.currentToolUseId &&
