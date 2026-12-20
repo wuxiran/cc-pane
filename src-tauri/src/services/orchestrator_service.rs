@@ -582,3 +582,21 @@ fn bridge_credentials(state: &AppState) -> crate::services::bridge_auth::BridgeC
 #[cfg(test)]
 #[path = "orchestrator_service_tests.rs"]
 mod tests;
+
+/// 远程会话解除登记（kill / 确认已结束）或设备移除时吊销对应访客令牌
+/// （docs/111「远程会话回连本机编排」）。应用重启不经过这里，令牌照常有效。
+impl cc_panes_core::services::remote_terminal::RemoteSessionReleaseHook for OrchestratorService {
+    fn launch_released(&self, launch_id: &str) {
+        match self.revoke_guest_launch(launch_id) {
+            Ok(revoked) => debug!(%launch_id, revoked, "[orchestrator] guest token released"),
+            Err(error) => warn!(%launch_id, %error, "[orchestrator] guest token revoke failed"),
+        }
+    }
+
+    fn device_forgotten(&self, device_id: &str) {
+        match self.revoke_guest_device(device_id) {
+            Ok(revoked) => debug!(%device_id, revoked, "[orchestrator] guest tokens released"),
+            Err(error) => warn!(%device_id, %error, "[orchestrator] guest tokens revoke failed"),
+        }
+    }
+}

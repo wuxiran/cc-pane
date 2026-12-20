@@ -41,6 +41,10 @@ pub(crate) fn create_services(boot: &mut BootLog) -> AppServices {
     let terminal = create_terminal_services(boot, &core, &tasks, &projects, &tools);
     let devices = create_device_services(&core, &repos, &tasks, &terminal);
     let runtime = create_runtime_services(boot, &core);
+    // 远程会话结束 / 设备移除时吊销编排访客令牌（core 不依赖编排，经回调接上）。
+    devices
+        .remote_session_router
+        .set_release_hook(runtime.orchestrator_service.clone());
     AppServices {
         core,
         repos,

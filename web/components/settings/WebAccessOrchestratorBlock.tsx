@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import McpYoloProfilesToggle from "./McpYoloProfilesToggle";
 import LeaderReviewsPermissionsToggle from "./LeaderReviewsPermissionsToggle";
 import FollowAgentLaunchToggle from "./FollowAgentLaunchToggle";
+import AllowRemoteCallersToggle from "./AllowRemoteCallersToggle";
 import OrchestratorTokenRotateRow from "./OrchestratorTokenRotateRow";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { isTauriRuntime } from "@/services/runtime";
@@ -64,6 +65,7 @@ export default function WebAccessOrchestratorBlock({
           </Select>
         )}
       />
+      <AllowRemoteCallersToggle orchestrator={orchestrator} onChange={onOrchestratorChange} />
       <SettingsRow
         title={t("orchestratorStatus.hostMode")}
         description={t("orchestratorStatus.hostHint")}

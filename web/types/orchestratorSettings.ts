@@ -34,7 +34,7 @@ export interface OrchestratorSettings {
   leaseEnforce?: boolean;
   /**
    * 允许别的电脑上由本机启动的会话回连本机编排 MCP（docs/111 direct 设备）。默认关；
-   * 开启后监听 0.0.0.0，原本只绑回环时非回环来源只认 `/mcp` 访客令牌。下次编排启动生效。暂无设置界面。
+   * 开启后监听 0.0.0.0，原本只绑回环时非回环来源只认 `/mcp` 访客令牌。下次编排启动生效。设置在「设备与访问 → 编排器」（AllowRemoteCallersToggle）。
    */
   allowRemoteCallers?: boolean;
 }

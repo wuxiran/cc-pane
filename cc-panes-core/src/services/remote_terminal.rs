@@ -8,12 +8,13 @@
 //! - `DeviceTerminalBackend`：某台设备的会话后端；每次调用解析设备端点，SSH 隧道重建
 //!   （本地端口变化）或令牌更新后自动换用新的 client。
 //! - `RemoteSessionRouter`：会话 id → 设备的登记表，落盘（`remote-sessions.json`），
-//!   应用重启后已打开的远程标签仍能重连。
+//!   应用重启后已打开的远程标签仍能重连。另记 launchId → 会话 id
+//!   （`remote-session-launches.json`），让远程会话经访客令牌回连本机编排时能认出自己的标签。
 //! - `RoutingTerminalBackend`：对调用方透明——登记过的会话走设备，其余走本地后端。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::models::{
     CreateSessionRequest, StoreCheckpointOutcome, TerminalCheckpoint, TerminalRecoverySnapshot,
@@ -32,6 +33,18 @@ use crate::utils::error::AppError;
 use crate::utils::AppResult;
 
 pub const REMOTE_SESSIONS_FILE: &str = "remote-sessions.json";
+/// launchId → 会话 id（与 [`REMOTE_SESSIONS_FILE`] 同目录；单独成文件，旧文件格式不变）。
+pub const REMOTE_SESSION_LAUNCHES_FILE: &str = "remote-session-launches.json";
+
+/// 远程会话登记解除时的回调。桌面用它吊销编排访客令牌（core 不依赖编排）。
+///
+/// 只在会话真正结束（kill / 确认已不在）或设备被移除时触发；应用重启不触发。
+pub trait RemoteSessionReleaseHook: Send + Sync {
+    /// 某个带 launchId 的远程会话解除登记。
+    fn launch_released(&self, launch_id: &str);
+    /// 设备被移除。
+    fn device_forgotten(&self, device_id: &str);
+}
 
 /// 某台设备上的会话后端。
 pub struct DeviceTerminalBackend {
@@ -230,23 +243,88 @@ impl TerminalBackend for DeviceTerminalBackend {
 /// 会话 id → 设备 id 登记表。
 pub struct RemoteSessionRouter {
     path: PathBuf,
+    launches_path: PathBuf,
     directory: Arc<DeviceDirectory>,
     sessions: RwLock<HashMap<String, String>>,
+    /// launchId → 会话 id（本机发起、带 launchId 的远程会话）。
+    launches: RwLock<HashMap<String, String>>,
     backends: Mutex<HashMap<String, Arc<DeviceTerminalBackend>>>,
+    release_hook: OnceLock<Arc<dyn RemoteSessionReleaseHook>>,
+}
+
+fn read_map(path: &std::path::Path) -> HashMap<String, String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn persist_map(path: &std::path::Path, map: &HashMap<String, String>) {
+    let result = serde_json::to_string_pretty(map)
+        .map_err(anyhow::Error::from)
+        .and_then(|json| write_atomic(path, json));
+    if let Err(error) = result {
+        tracing::warn!(%error, path = %path.display(), "failed to persist remote session registry");
+    }
 }
 
 impl RemoteSessionRouter {
     pub fn new(path: PathBuf, directory: Arc<DeviceDirectory>) -> Self {
-        let sessions = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
-            .unwrap_or_default();
+        let sessions = read_map(&path);
+        let launches_path = path.with_file_name(REMOTE_SESSION_LAUNCHES_FILE);
+        let launches = read_map(&launches_path);
         Self {
             path,
+            launches_path,
             directory,
             sessions: RwLock::new(sessions),
+            launches: RwLock::new(launches),
             backends: Mutex::new(HashMap::new()),
+            release_hook: OnceLock::new(),
         }
+    }
+
+    /// 装上解除登记回调（只能装一次，后装的忽略）。
+    pub fn set_release_hook(&self, hook: Arc<dyn RemoteSessionReleaseHook>) {
+        let _ = self.release_hook.set(hook);
+    }
+
+    /// 记下本机发起的远程会话的 launchId（会话须已 [`Self::register`]）。
+    pub fn register_launch(&self, launch_id: &str, session_id: &str) {
+        let mut launches = self.launches.write().unwrap_or_else(|err| err.into_inner());
+        launches.insert(launch_id.to_string(), session_id.to_string());
+        persist_map(&self.launches_path, &launches);
+    }
+
+    /// launchId 对应的、仍登记在本机的远程会话。
+    pub fn session_for_launch(&self, launch_id: &str) -> Option<String> {
+        let session_id = self
+            .launches
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(launch_id)
+            .cloned()?;
+        self.device_of(&session_id).map(|_| session_id)
+    }
+
+    /// 去掉指向这些会话的 launchId，返回被去掉的 launchId。
+    fn drop_launches_of(&self, session_ids: &[String]) -> Vec<String> {
+        if session_ids.is_empty() {
+            return Vec::new();
+        }
+        let mut launches = self.launches.write().unwrap_or_else(|err| err.into_inner());
+        let dropped: Vec<String> = launches
+            .iter()
+            .filter(|(_, session)| session_ids.contains(session))
+            .map(|(launch, _)| launch.clone())
+            .collect();
+        if !dropped.is_empty() {
+            for launch in &dropped {
+                launches.remove(launch);
+            }
+            persist_map(&self.launches_path, &launches);
+        }
+        dropped
     }
 
     pub fn devices(&self) -> &Arc<DeviceService> {
@@ -337,34 +415,49 @@ impl RemoteSessionRouter {
         self.persist(&sessions);
     }
 
+    /// 会话结束：解除登记，去掉它的 launchId 并逐个通知回调（吊销访客令牌）。
     pub fn unregister(&self, session_id: &str) {
-        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
-        if sessions.remove(session_id).is_some() {
-            self.persist(&sessions);
+        {
+            let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+            if sessions.remove(session_id).is_some() {
+                self.persist(&sessions);
+            }
+        }
+        let released = self.drop_launches_of(&[session_id.to_string()]);
+        if let Some(hook) = self.release_hook.get() {
+            for launch_id in &released {
+                hook.launch_released(launch_id);
+            }
         }
     }
 
-    /// 移除设备时一并清掉它的会话登记。
+    /// 移除设备时一并清掉它的会话登记与 launchId，并通知回调。
     pub fn forget_device(&self, device_id: &str) {
-        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
-        let before = sessions.len();
-        sessions.retain(|_, owner| owner != device_id);
-        if sessions.len() != before {
-            self.persist(&sessions);
-        }
+        let removed: Vec<String> = {
+            let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+            let removed: Vec<String> = sessions
+                .iter()
+                .filter(|(_, owner)| owner.as_str() == device_id)
+                .map(|(session, _)| session.clone())
+                .collect();
+            if !removed.is_empty() {
+                sessions.retain(|_, owner| owner != device_id);
+                self.persist(&sessions);
+            }
+            removed
+        };
+        self.drop_launches_of(&removed);
         self.backends
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .remove(device_id);
+        if let Some(hook) = self.release_hook.get() {
+            hook.device_forgotten(device_id);
+        }
     }
 
     fn persist(&self, sessions: &HashMap<String, String>) {
-        let result = serde_json::to_string_pretty(sessions)
-            .map_err(anyhow::Error::from)
-            .and_then(|json| write_atomic(&self.path, json));
-        if let Err(error) = result {
-            tracing::warn!(%error, "failed to persist remote session registry");
-        }
+        persist_map(&self.path, sessions);
     }
 }
 
@@ -517,7 +610,15 @@ impl TerminalBackend for RoutingTerminalBackend {
         self.local.apply_scrollback_setting(scrollback_rows)
     }
     fn find_session_id_by_launch_id(&self, launch_id: &str) -> AppResult<Option<String>> {
-        self.local.find_session_id_by_launch_id(launch_id)
+        // 本地优先；没有时看本机发起的远程会话（访客令牌调用方据此认出自己的标签）。
+        match self.local.find_session_id_by_launch_id(launch_id) {
+            Ok(Some(found)) => Ok(Some(found)),
+            Ok(None) => Ok(self.router.session_for_launch(launch_id)),
+            Err(error) => match self.router.session_for_launch(launch_id) {
+                Some(found) => Ok(Some(found)),
+                None => Err(error),
+            },
+        }
     }
     fn apply_hook_status(&self, session_id: &str, status: SessionStatus) -> AppResult<()> {
         self.route(session_id).apply_hook_status(session_id, status)

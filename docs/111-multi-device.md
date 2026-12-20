@@ -98,11 +98,17 @@
 
 ### 远程会话回连本机编排（访客令牌）
 
-本机在 direct 设备上起的 Claude 会话可以带一条指回本机编排的 MCP（`/mcp?token=ccp_guest_…`），例如 `message_tab` 本机标签。
+本机在 direct 设备上起的 Claude 会话可以带一条指回本机编排的 MCP（`/mcp?token=ccp_guest_…`），例如 `message_tab` 本机标签。访客令牌放 `Authorization: Bearer` 或 `?token=` 都认。
 
 - **访客令牌**（`cc-panes-orchestrator/src/guest_tokens.rs`）：一次启动一枚，绑定 `deviceId` + `launchId` + `label`；只存 SHA-256 摘要，落盘 `<data>/orchestrator-guest-tokens.json`（原子写 + 写锁），桌面重启后仍有效。桌面侧入口是 `OrchestratorService::issue_guest_token / revoke_guest_launch / revoke_guest_device`。
 - **作用面**：只在 `/mcp`（core 工具面）有效，`/mcp-full`、`/mcp-hub`、REST、桥子路由一律 403。调用方身份固定为授权里的 `launchId`，URL 上的 `launchId` / `acpChatId` 不认；`message_tab` 的来源头显示「<label> (remote) · launchId=…」。
 - **网络暴露**：设置 `orchestrator.allowRemoteCallers`（默认关，下次编排启动生效）。开启后总是绑 0.0.0.0；若不看该开关原本只绑回环（loopback，或 auto 无 WSL 信号），非回环来源只接受 `/mcp` 上的访客令牌，主令牌请求 403（判定见 `cc-panes-orchestrator/src/remote_access.rs`，来源地址取自 axum `ConnectInfo`）。bindMode=all 或 auto 命中 WSL 时保持旧行为。
+- **端到端流程**（设置 → 设备与访问 → 编排器 →「允许远程会话调用本机 ccpanes 工具」）：
+  1. `device_create_session`（`src-tauri/src/commands/device_commands.rs` + `device_commands/remote_caller.rs`）在开关开、且是 direct 设备时：沿用请求的 `launchId`（没有就新生成并写回请求），签一枚访客令牌（label = 本机名）。SSH 设备这一版跳过（只记 debug）。
+  2. 本机地址：解析设备实际访问的 base URL（direct 择优后）的主机 + 端口，优先 IPv4，用 UDP connect 取本机朝它的源地址（不发包）；设备是回环时用 127.0.0.1。编排只绑 IPv4，所以拿到 IPv6、或编排当前仍只绑回环（开关改了没重启）时跳过并 warn。端口取编排实际监听端口（本进程是宿主取状态，否则读 manifest）。
+  3. 往 `extraMcpServers` 加 `ccpanes-<slug>`（slug = 主机名第一段小写、非 `[a-z0-9]` 换 `-`、最长 31，兜底 `host`），URL `http://<ip>:<port>/mcp?token=ccp_guest_…`。令牌放 query、不带请求头：与本机 `ccpanes` 注入同口径，不支持 MCP headers 的 CLI / WSL 也能接上。
+  4. 创建失败即吊销该 launch 的令牌；成功后 `RemoteSessionRouter` 记下 launchId → 会话 id（`<data>/remote-session-launches.json`，与 `remote-sessions.json` 分开，旧格式不变）。`RoutingTerminalBackend::find_session_id_by_launch_id` 先查本地再查这张表，于是访客调用方的 `message_tab` 能对到打开这个远程会话的本机标签，来源头显示该标签（「标题 · tabId=…」）而不是「(remote)」。
+  5. 吊销：远程会话解除登记（kill / 恢复时确认已结束）时吊销它的 launch 令牌并删表项；移除设备（含 mesh 移除对端）时吊销该设备全部访客令牌。经 `RemoteSessionReleaseHook`（core）由 `OrchestratorService` 实现，core 不依赖编排。应用重启不吊销。
 
 ## 使用
 
