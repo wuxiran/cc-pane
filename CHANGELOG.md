@@ -4,6 +4,12 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.13.12 - 2026-12-20
+
+### Fixed
+
+- Tasks started from the Workbench (including parallel tasks and new sessions opened by scheduled runs) now open in that workspace's own layout; if the workspace has no layout yet, one named after it is created and bound, instead of the task landing in whichever other workspace's layout was open.
+
 ## 0.13.11 - 2026-12-20
 
 Main threads: **scheduled runs** on Workbench cards and **user-drawn links** between cards; **back / forward navigation** (mouse side buttons, ⌘[ ⌘]); more accurate card states, so "Needs you" no longer fires falsely; a new MCP tool `close_tab` closes tabs in any layout.
