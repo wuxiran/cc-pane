@@ -1,4 +1,4 @@
-//! UI 文件与面板：open_folder / open_file / close_file / list_open_files / list_panes / message_tab
+//! UI 文件与面板：open_folder / open_file / close_file / list_open_files / list_panes / close_tab / message_tab
 //! 工具（`ui_files_tool_router`），以及前端面板布局往返查询 `query_frontend_panes`、`apply_pane_locations`。
 use super::*;
 
@@ -26,6 +26,20 @@ pub(crate) struct McpCloseFileParams {
     /// 要关闭的文件路径
     #[serde(rename = "filePath")]
     file_path: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub(crate) struct McpCloseTabParams {
+    /// 要关闭的标签 id（list_panes 的 tabs[].id，形如 `tab-…`）
+    #[serde(rename = "tabId")]
+    tab_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OrchestratorCloseTabEvent {
+    request_id: String,
+    tab_id: String,
 }
 
 #[tool_router(router = ui_files_tool_router, vis = "pub")]
@@ -185,6 +199,21 @@ impl McpToolHandler {
         }
     }
 
+    /// 按 tabId 关闭任意布局里的一个标签（含非当前布局 / detached 的标签）。终端标签的会话一并结束。
+    /// 固定（pinned）的标签不关并报错。返回关掉的标签与所在布局。
+    #[tool]
+    pub(crate) async fn close_tab(
+        &self,
+        Parameters(params): Parameters<McpCloseTabParams>,
+    ) -> String {
+        let tab_id = params.tab_id.trim().to_string();
+        info!(tab_id = %tab_id, "mcp::close_tab");
+        if tab_id.is_empty() {
+            return "错误: close_tab 需要 tabId（list_panes 的 tabs[].id）".to_string();
+        }
+        close_tab_in_frontend(self.state.ui.as_ref(), tab_id).await
+    }
+
     /// 按 tabId 给另一个面板的 agent 发消息（tabId 跨重启/恢复不变，自动跟到当前会话；用户可按 F1 复制当前标签的 CCP ID 即 tabId；分屏只投 agent leaf，纯 shell 拒绝）。返回 directiveId；目标忙时 delivery=queued，空闲后补投——queued 不保证送达：目标会话终止会按 tabId 转投新会话，仍失败则向发送方标签回投「未送达」说明。
     #[tool]
     async fn message_tab(
@@ -198,6 +227,32 @@ impl McpToolHandler {
             "mcp::message_tab"
         );
         tab_messaging::message_tab(&self.state, params, &extensions).await
+    }
+}
+
+/// `close_tab` 的前端往返：前端在面板树里找到并关掉标签后回包（关了什么 / 为什么没关）。
+pub async fn close_tab_in_frontend(ui: &dyn ports::OrchestratorUi, tab_id: String) -> String {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let event = OrchestratorCloseTabEvent {
+        request_id: request_id.clone(),
+        tab_id,
+    };
+    let query = ports::FrontendQuery {
+        event: events::CLOSE_TAB,
+        target: None,
+        request_id,
+        timeout: FRONTEND_QUERY_TIMEOUT,
+        on_emit_error: ports::OnEmitError::Abort,
+    };
+    match ui.query_frontend(query, &event).await {
+        Ok(data) => data,
+        Err(ports::FrontendQueryError::Timeout) => {
+            "错误: 关闭标签超时（5秒），CC-Panes 桌面前端未响应".to_string()
+        }
+        Err(ports::FrontendQueryError::Emit(error)) => {
+            format!("错误: 关闭标签的请求发不出去（{error}），CC-Panes 桌面前端不在")
+        }
+        Err(_) => "错误: 前端响应通道已关闭".to_string(),
     }
 }
 

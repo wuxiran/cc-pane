@@ -330,6 +330,25 @@ export function findSessionInTab(tab: Tab, sessionId: string): TerminalPaneLeaf 
     : null;
 }
 
+/**
+ * 后端 kill 用的定位：除了已接上的 `sessionId`，也认只剩 `savedSessionId` 的 leaf。
+ *
+ * 非当前布局的标签在重启 / 水合后只保留 `savedSessionId`（会话在后台活着、标签还没接上，
+ * list_panes 报 detached）。只认 `sessionId` 时，kill 这种会话进程是死了，标签却留着，
+ * 下次启动又按 savedSessionId 把会话续起来——关掉的会话「复活」。
+ */
+export function findSessionOrSavedInTab(tab: Tab, sessionId: string): TerminalPaneLeaf | null {
+  const attached = findSessionInTab(tab, sessionId);
+  if (attached) return attached;
+  if (tab.contentType === "terminal" && tab.terminalRootPane) {
+    return collectTerminalLeaves(tab.terminalRootPane)
+      .find((leaf) => !leaf.sessionId && leaf.savedSessionId === sessionId) ?? null;
+  }
+  return !tab.sessionId && tab.savedSessionId === sessionId
+    ? { type: "leaf", id: tab.id, sessionId: null, savedSessionId: sessionId }
+    : null;
+}
+
 /** split 的 sizes 重归一化到 100（splice 后调用；全零时按 children 均分）。 */
 export function normalizeSplitSizes(node: { sizes: number[]; children: unknown[] }): void {
   const total = node.sizes.reduce((sum, size) => sum + size, 0);

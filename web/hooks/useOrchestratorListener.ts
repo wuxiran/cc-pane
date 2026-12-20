@@ -19,6 +19,7 @@ import { terminalService } from "@/services/terminalService";
 import { isTauriRuntime } from "@/services/runtime";
 import { buildPanesQueryPayload } from "./orchestratorPanesQuery";
 import { listenCanvasCommands } from "./orchestratorCanvasCommand";
+import { listenCloseTab } from "./orchestratorCloseTab";
 import { resolveWorkspaceLaunchLayout } from "@/utils/layoutWorkspace";
 import {
   notifyOpenedInOtherLayout,
@@ -452,6 +453,7 @@ export function useOrchestratorListener() {
       ));
 
     register(listenCanvasCommands(webview));
+    register(listenCloseTab(webview));
 
     return () => {
       disposed = true;

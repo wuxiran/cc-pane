@@ -524,6 +524,32 @@ describe("usePanesStore layouts", () => {
     expect(tabs.map((tab) => tab.id)).toEqual(["split-tab"]);
   });
 
+  it("closeTabBySessionId 关掉隐藏布局里只剩 savedSessionId 的 detached 标签（否则重启会把会话续回来）", () => {
+    const detached = makeTerminalTab("detached-tab", null);
+    const leaf = detached.terminalRootPane as TerminalPaneLeaf;
+    leaf.savedSessionId = "session-detached";
+    const sibling = makeTerminalTab("sibling-tab", "session-sibling");
+    const hidden = makeLayout("layout-hidden", "隐藏", detached);
+    panel(hidden.rootPane).tabs.push(sibling);
+    pushLayouts(hidden);
+
+    const result = usePanesStore.getState().closeTabBySessionId("session-detached");
+
+    expect(result).toEqual({ closed: 1 });
+    expect(panel(hiddenLayout().rootPane).tabs.map((tab) => tab.id)).toEqual(["sibling-tab"]);
+  });
+
+  it("closeTabBySessionId 不碰已接上别的会话、只是 savedSessionId 恰好相同的 leaf", () => {
+    const attached = makeTerminalTab("attached-tab", "session-new");
+    (attached.terminalRootPane as TerminalPaneLeaf).savedSessionId = "session-old";
+    pushLayouts(makeLayout("layout-hidden", "隐藏", attached));
+
+    const result = usePanesStore.getState().closeTabBySessionId("session-old");
+
+    expect(result).toEqual({ closed: 0 });
+    expect(panel(hiddenLayout().rootPane).tabs.map((tab) => tab.id)).toEqual(["attached-tab"]);
+  });
+
   it("closeTabBySessionId 对同一会话在普通布局和星标布局的镜像各关一次", () => {
     const normalTab = makeTerminalTab("normal-tab", "session-mirrored");
     const keepAlive = makeTerminalTab("keep-normal", "session-other");

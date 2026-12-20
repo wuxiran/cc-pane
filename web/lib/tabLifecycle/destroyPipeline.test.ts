@@ -68,6 +68,7 @@ const HANDWRITTEN_REASONS: DestroyReason[] = [
   "task-completed",
   "backend-close",
   "editor-path-close",
+  "mcp-close",
 ];
 
 /** KillReason 全集（types/terminal.ts 的联合）。回收类三值锁在下面的双向断言里。 */
@@ -147,6 +148,7 @@ describe("DESTROY_POLICY 矩阵穷举", () => {
       "task-completed": { vetoable: false, recordsClosedTabs: false, respectsPinned: true, kills: false, closesPopups: true },
       "backend-close": { vetoable: false, recordsClosedTabs: false, respectsPinned: false, kills: false, closesPopups: true },
       "editor-path-close": { vetoable: false, recordsClosedTabs: false, respectsPinned: false, kills: false, closesPopups: false },
+      "mcp-close": { vetoable: false, recordsClosedTabs: false, respectsPinned: true, kills: true, closesPopups: true },
     });
   });
 });

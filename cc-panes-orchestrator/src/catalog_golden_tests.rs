@@ -74,7 +74,7 @@ fn golden_names(surface: &str) -> Vec<String> {
 #[test]
 fn desktop_owned_tools_are_in_the_golden_catalog() {
     let full = golden_names("full");
-    assert_eq!(full.len(), 134);
+    assert_eq!(full.len(), 135);
     for tool in DESKTOP_OWNED_TOOLS {
         assert!(full.iter().any(|name| name == tool), "{tool} ∉ golden");
     }
