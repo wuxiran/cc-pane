@@ -32,6 +32,7 @@ pub mod account_dirs;
 pub mod boundary_events;
 pub mod chat_handoff;
 pub mod claude_account_migration;
+pub(crate) mod claude_rate_limits;
 pub mod claude_session_service;
 pub mod codex_app_server;
 pub mod codex_desktop;

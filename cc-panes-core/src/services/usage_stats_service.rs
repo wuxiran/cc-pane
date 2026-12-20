@@ -49,6 +49,8 @@ pub struct UsageStatsService {
     use_scan_environment_overrides: bool,
     /// 后台 flush / 扫描每个周期写库前问一次（docs/123 S2b）；桌面不设置，恒放行。
     background_write_gate: crate::services::BackgroundWriteGate,
+    /// 应用数据目录：Claude 额度交接文件在它下面（issue #62）。没设时不读 Claude 额度。
+    data_dir: std::sync::OnceLock<PathBuf>,
 }
 
 impl UsageStatsService {
@@ -103,6 +105,7 @@ impl UsageStatsService {
             session_cost_reads: Mutex::new(HashSet::new()),
             scan_failure_warned: Mutex::new(HashSet::new()),
             background_write_gate: Default::default(),
+            data_dir: std::sync::OnceLock::new(),
             settings,
             native_scan_home,
             allow_wsl_scan,

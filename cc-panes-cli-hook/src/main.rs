@@ -5,6 +5,7 @@ mod notify;
 mod permission_request;
 mod plan_archive;
 mod session_start;
+mod statusline;
 
 #[cfg(test)]
 mod permission_request_tests;
@@ -33,6 +34,8 @@ enum Commands {
     Notify(notify::NotifyArgs),
     /// Claude PermissionRequest hook - ask the local queue orchestrator for a decision
     PermissionRequest,
+    /// Claude statusLine command - record subscription usage, then run the user's own statusLine
+    Statusline,
 
     // ============ cc-pane 抽象事件子命令（阶段 1：alias，阶段 2 落地业务逻辑） ============
     //
@@ -78,6 +81,7 @@ fn main() {
         Commands::PlanArchive => plan_archive::run(),
         Commands::Notify(args) => notify::run(args),
         Commands::PermissionRequest => permission_request::run(),
+        Commands::Statusline => statusline::run(),
 
         // cc-pane 事件子命令：先一次性读 stdin → 上报状态机 → 调旧业务逻辑（如需）
         Commands::SessionInit => dispatch_with_business("session-init", DispatchKind::SessionStart),
@@ -131,7 +135,8 @@ impl Commands {
             Commands::SessionStart
             | Commands::PlanArchive
             | Commands::Notify(_)
-            | Commands::PermissionRequest => return None,
+            | Commands::PermissionRequest
+            | Commands::Statusline => return None,
         })
     }
 }

@@ -5,6 +5,7 @@ mod executable;
 mod hooks;
 mod mcp_config;
 mod provider_settings;
+mod statusline;
 
 pub use self::descriptor::CLAUDE_ACP_PACKAGE;
 pub(crate) use self::descriptor::DESCRIPTOR;
