@@ -4,6 +4,33 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.13.11 - 2026-12-20
+
+Main threads: **scheduled runs** on Workbench cards and **user-drawn links** between cards; **back / forward navigation** (mouse side buttons, ⌘[ ⌘]); more accurate card states, so "Needs you" no longer fires falsely; a new MCP tool `close_tab` closes tabs in any layout.
+
+### Added
+
+- **Scheduled runs on cards**: every N minutes / hours, daily, weekdays, weekly, monthly, once, or a custom cron (validated live, with the next 3 runs previewed). Options for active hours, start / end dates, a run limit, catch-up or skip for missed runs, what to do if the last run is still going, and pause / resume. When due, the prompt goes to an idle session on the card, otherwise a new session opens with the card's CLI in its workspace; every run is recorded in the run history and timeline. Set it from the new-task dialog, the card's "Set schedule…" menu or the detail panel; cards show "next 10:30". New MCP tool `workbench_set_schedule`.
+- **Links between cards**: cards have ports on both sides; drag from right to left to link and pick flow / parent / related; select a link to delete it or change its kind. `canvas_get` / `canvas_edit` read and write links too.
+- **Back / forward navigation**: mouse side buttons, ⌘[ / ⌘] on macOS, Alt+← / → on Windows / Linux, across views, split-pane tabs and the selected Workbench card.
+- **New parallel task in this workspace**: from a card's context menu, the "+" on a workspace zone's title bar, or the zone's context menu.
+- The new-task dialog now picks a workspace and launches the same way as the sidebar's "Open in Claude / Codex".
+- Task cards show the icons of the CLIs they use; cards whose sessions are all closed are dimmed.
+- **New MCP tool `close_tab`**: closes a tab by the ID from `list_panes`, including tabs in layouts that aren't open; pinned tabs are left alone. Tabs closed this way don't go into "Reopen closed tab".
+- Session status now carries its source (hook / inferred from terminal output / timeout fallback / process exit), which the Workbench uses to decide whether "Needs you" can be trusted.
+
+### Changed
+
+- The default shortcut for focusing panes moves from Alt+arrows to Ctrl+Alt+arrows (⌘⌥arrows on macOS); bindings still on the old default migrate automatically, custom ones are untouched.
+
+### Fixed
+
+- Workbench card states match what sessions are actually doing: idle sessions are no longer marked "Needs you"; cards whose sessions have ended no longer sit in "To review"; archived tasks come back when they get a new message; summaries no longer go stale or show session IDs or Codex image tags.
+- Ending a session in a layout that isn't open now closes its tab as well, so it no longer comes back after a restart.
+- Tasks created from the Workbench now send their first message instead of sitting at an empty prompt.
+- ⌘V in the task panel and new-task input pastes copied files and screenshots; messages sent from the panel show up in the timeline right away (Codex too).
+- Pressing Enter to pick an IME candidate in the notification panel no longer sends the reply.
+
 ## 0.13.10 - 2026-12-17
 
 Main threads: a new **Workbench** that organizes sessions into tasks on one canvas, so you can see what each piece of work is doing and where you're needed; **keep working after the desktop app closes** — paired Web, task queues and the services you opt into can keep running in the background service, with optional windowless start at login; the notification panel now collects "Needs you" and "Finished"; manual layout-bar groups; remote workspaces per device in the sidebar; much fuller Antigravity CLI support.
