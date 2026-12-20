@@ -48,7 +48,7 @@ describe("runScheduleFire", () => {
     const open = vi.fn((opts: OpenTerminalOptions) => opts.onLaunchId?.("launch-1"));
     expect(await runScheduleFire(fire(), open, value)).toBe("launched");
     expect(open).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "/repo/a", workspaceName: "ws", cliTool: "codex", initialPrompt: "检查一下有没有新报错" }),
+      expect.objectContaining({ path: "/repo/a", workspaceName: "ws", cliTool: "codex", initialPrompt: "检查一下有没有新报错", layoutPlacement: "workspace" }),
     );
     expect(bound).toEqual(["wt-1:launch-1"]);
     expect(value.report).toHaveBeenNthCalledWith(1, "run-1", "launched", undefined, undefined);

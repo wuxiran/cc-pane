@@ -21,6 +21,12 @@ export interface OpenTerminalOptions {
   machineName?: string;
   /** 显式指定落位布局；缺省时由 workspaceName 经 findLayoutForWorkspace 推导 */
   targetLayoutId?: string;
+  /**
+   * 落位策略（未给 targetLayoutId 时生效）：
+   * - 缺省 `"current"`：当前布局未绑定或已匹配就用当前布局（用户正看着它），否则找绑定该工作空间的布局，再不行留在当前布局。
+   * - `"workspace"`：只认绑定该工作空间的布局，没有就新建一个以工作空间命名并绑定。工作台这类看不到布局的入口用它。
+   */
+  layoutPlacement?: "current" | "workspace";
   skipMcp?: boolean;
   appendSystemPrompt?: string;
   initialPrompt?: string;

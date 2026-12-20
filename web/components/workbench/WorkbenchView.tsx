@@ -174,6 +174,8 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
         ...launch,
         cliTool: request.pendingCli,
         initialPrompt,
+        // 工作台看不到布局：落到这个工作空间自己的布局（没有就建一个），不跟着当前布局走
+        layoutPlacement: "workspace",
         onLaunchId: bindLaunchToTask(created.id),
       });
     }
