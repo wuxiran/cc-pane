@@ -119,6 +119,8 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 cc-panes-orchestrator = { path = "../cc-panes-orchestrator", features = ["guard-scan", "test-support"] }
 
 [target.'cfg(windows)'.dependencies]
+# crash.log 记录每帧模块与偏移（发布包不带 PDB，std 的栈全是 <unknown>）
+backtrace = "0.3"
 webview2-com = "=0.38.2"
 # webview2-com 的 COM 接口实现的是 0.61 的 Interface trait（cast 要用）。
 windows-core-061 = { package = "windows-core", version = "0.61" }
