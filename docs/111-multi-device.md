@@ -96,6 +96,14 @@
   - 这个标签走的是重连本机会话的同一条恢复路径（`get_terminal_recovery_snapshot` 会启动事件桥）。
 - **兜底**：恢复时如果期待复用的是远程会话，后端只在对端把它接回；对端会话已结束就报错，**绝不**在本机用对端路径新建。
 
+### 远程会话回连本机编排（访客令牌）
+
+本机在 direct 设备上起的 Claude 会话可以带一条指回本机编排的 MCP（`/mcp?token=ccp_guest_…`），例如 `message_tab` 本机标签。
+
+- **访客令牌**（`cc-panes-orchestrator/src/guest_tokens.rs`）：一次启动一枚，绑定 `deviceId` + `launchId` + `label`；只存 SHA-256 摘要，落盘 `<data>/orchestrator-guest-tokens.json`（原子写 + 写锁），桌面重启后仍有效。桌面侧入口是 `OrchestratorService::issue_guest_token / revoke_guest_launch / revoke_guest_device`。
+- **作用面**：只在 `/mcp`（core 工具面）有效，`/mcp-full`、`/mcp-hub`、REST、桥子路由一律 403。调用方身份固定为授权里的 `launchId`，URL 上的 `launchId` / `acpChatId` 不认；`message_tab` 的来源头显示「<label> (remote) · launchId=…」。
+- **网络暴露**：设置 `orchestrator.allowRemoteCallers`（默认关，下次编排启动生效）。开启后总是绑 0.0.0.0；若不看该开关原本只绑回环（loopback，或 auto 无 WSL 信号），非回环来源只接受 `/mcp` 上的访客令牌，主令牌请求 403（判定见 `cc-panes-orchestrator/src/remote_access.rs`，来源地址取自 axum `ConnectInfo`）。bindMode=all 或 auto 命中 WSL 时保持旧行为。
+
 ## 使用
 
 活动栏只有一个「设备」入口（0.12.23 起，原「SSH 机器」与「设备」合并；内部视图 / 模块 id 仍是 `ssh`，持久化的旧 `devices` 视图与模块偏好在加载时迁移过来）。视图里一台 SSH 主机一个条目：主机本身的开终端、远程文件、连通性、编辑等操作都在条目上；这台主机部署了 CC-Panes 时，它的卡片（CLI 状态、会话、工作空间、部署 / 令牌 / 移除）直接挂在条目下方。配对码或地址直连的电脑、以及主机已被删掉的旧 SSH 设备列在「其他电脑」段。顶栏的 `+` 先选类型：SSH 主机 / 在 SSH 主机上部署 CC-Panes / 连接其他电脑上的 CC-Panes。

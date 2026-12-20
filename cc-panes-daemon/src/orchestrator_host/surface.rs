@@ -483,6 +483,13 @@ fn assemble(
         retry_gate: Arc::new(RetryGate::default()),
         token: OrchestratorToken::new(identity.token),
         bridge_token: OrchestratorToken::new(identity.bridge_token),
+        // 桌面签发、daemon 只读：同一份文件，按 mtime 热重载。daemon 监听不看来源地址。
+        guest_tokens: Arc::new(
+            cc_panes_orchestrator::guest_tokens::GuestTokenRegistry::in_data_dir(
+                app_paths.data_dir(),
+            ),
+        ),
+        remote_peers: Default::default(),
         started_at: identity.started_at,
         local_terminal_service: seed.terminal_service.clone(),
         terminal_backend: Arc::new(sessions),

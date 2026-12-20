@@ -295,7 +295,23 @@ impl StartLocks {
     }
 }
 
+/// 访客令牌调用方（`mcp_auth_middleware` 校验后插进 HTTP 请求扩展，rmcp 把 `Parts` 交给工具）。
+pub fn caller_guest_from_extensions(
+    extensions: &Extensions,
+) -> Option<crate::remote_access::GuestCaller> {
+    extensions
+        .get::<http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<crate::remote_access::GuestCaller>())
+        .or_else(|| extensions.get::<crate::remote_access::GuestCaller>())
+        .cloned()
+}
+
+/// 调用方 launchId：访客令牌调用方固定取授权里的值（URL 上的 `launchId` 不认，防冒充）；
+/// 否则取 MCP URL 上的 `launchId=`。
 pub fn caller_launch_id_from_extensions(extensions: &Extensions) -> Option<String> {
+    if let Some(guest) = caller_guest_from_extensions(extensions) {
+        return Some(guest.launch_id);
+    }
     extensions
         .get::<http::request::Parts>()
         .and_then(|parts| parts.uri.query())
@@ -310,6 +326,9 @@ pub fn caller_launch_id_from_extensions(extensions: &Extensions) -> Option<Strin
 
 /// MCP URL 上的 `acpChatId=bot-<id>` → 调用方 Bot id（调用方是 Bot 时）。
 pub fn caller_bot_from_extensions(extensions: &Extensions) -> Option<String> {
+    if caller_guest_from_extensions(extensions).is_some() {
+        return None;
+    }
     extensions
         .get::<http::request::Parts>()
         .and_then(|parts| parts.uri.query())
@@ -471,3 +490,7 @@ pub fn mark_project_path_seen(seen: &mut HashSet<String>, path: &str) -> bool {
 pub fn is_project_registered(state: &AppState, path: &str) -> bool {
     project_path_is_registered(&state.project_service, &state.workspace_service, path)
 }
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

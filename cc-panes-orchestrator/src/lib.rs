@@ -23,6 +23,7 @@ pub mod dsh_workspace_sync;
 pub mod guard_scan;
 #[cfg(test)]
 mod guard_scan_tests;
+pub mod guest_tokens;
 pub mod heavy_jobs;
 pub mod host_ports;
 pub mod launch_spec;
@@ -31,6 +32,7 @@ pub mod mcp_hub_handler;
 pub mod mesh_routes;
 pub mod notification;
 pub mod pending_approval;
+pub mod remote_access;
 pub mod rest_rate_limit;
 pub mod service;
 pub mod session_prompt;

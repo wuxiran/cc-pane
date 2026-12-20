@@ -1156,6 +1156,7 @@ dependencies = [
  "chrono",
  "dirs",
  "proc-macro2",
+ "rand 0.8.5",
  "reqwest",
  "rmcp",
  "schemars 1.2.1",

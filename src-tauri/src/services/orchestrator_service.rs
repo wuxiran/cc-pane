@@ -158,6 +158,9 @@ mod transition_listeners;
 #[path = "orchestrator_service/hooks/transition_listeners_tests.rs"]
 mod transition_listeners_tests;
 #[cfg(test)]
+#[path = "orchestrator_service/transport/guest_auth_tests.rs"]
+mod transport_guest_auth_tests;
+#[cfg(test)]
 #[path = "orchestrator_service/transport/rest_tests.rs"]
 mod transport_rest_tests;
 #[cfg(test)]
@@ -211,6 +214,8 @@ pub struct OrchestratorService {
     /// 桥令牌：每次启动新生成，只写进 manifest 的 `bridge.token`（cc-panes-web 读），
     /// 不进任何 CLI 会话的环境或 MCP 配置。
     bridge_token: crate::services::OrchestratorToken,
+    /// 远程调用方的访客令牌（`<data>/orchestrator-guest-tokens.json`，跨编排重启共用一份）。
+    guest_tokens: Arc<cc_panes_orchestrator::guest_tokens::GuestTokenRegistry>,
     /// 串行化「更换令牌」（写 manifest + 换内存值）。
     rotate_lock: Mutex<()>,
     started_at: u64,
@@ -267,6 +272,11 @@ impl OrchestratorService {
             status: Arc::new(Mutex::new(OrchestratorStatus::default())),
             token: crate::services::OrchestratorToken::new(token),
             bridge_token: crate::services::OrchestratorToken::new(generate_token()),
+            guest_tokens: Arc::new(
+                cc_panes_orchestrator::guest_tokens::GuestTokenRegistry::in_data_dir(
+                    app_paths.data_dir(),
+                ),
+            ),
             rotate_lock: Mutex::new(()),
             started_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -466,6 +476,44 @@ impl OrchestratorService {
         self.token.replace(next.clone());
         info!("[orchestrator] bearer token rotated");
         Ok(next)
+    }
+
+    /// 给远程电脑上由本机启动的会话签一枚访客令牌（只对 `/mcp` 有效，调用方身份固定为
+    /// `launch_id`）。返回明文令牌，仅此一次可见；同一 `launch_id` 的旧令牌作废。
+    pub fn issue_guest_token(
+        &self,
+        device_id: &str,
+        launch_id: &str,
+        label: &str,
+    ) -> crate::utils::AppResult<String> {
+        self.guest_tokens
+            .issue(cc_panes_orchestrator::guest_tokens::GuestGrantRequest {
+                device_id: device_id.to_string(),
+                launch_id: launch_id.to_string(),
+                label: label.to_string(),
+            })
+            .map_err(|error| {
+                crate::utils::AppError::from(format!("failed to issue guest token: {error:#}"))
+            })
+    }
+
+    /// 吊销某次启动的访客令牌，返回吊销条数。
+    pub fn revoke_guest_launch(&self, launch_id: &str) -> crate::utils::AppResult<usize> {
+        self.guest_tokens.revoke_launch(launch_id).map_err(|error| {
+            crate::utils::AppError::from(format!("failed to revoke guest token: {error:#}"))
+        })
+    }
+
+    /// 吊销某台设备的全部访客令牌，返回吊销条数。
+    pub fn revoke_guest_device(&self, device_id: &str) -> crate::utils::AppResult<usize> {
+        self.guest_tokens.revoke_device(device_id).map_err(|error| {
+            crate::utils::AppError::from(format!("failed to revoke guest tokens: {error:#}"))
+        })
+    }
+
+    /// 访客令牌登记簿（与 `AppState::guest_tokens` 同一份）。
+    pub fn guest_tokens(&self) -> Arc<cc_panes_orchestrator::guest_tokens::GuestTokenRegistry> {
+        self.guest_tokens.clone()
     }
 
     /// 获取 SessionStateMachine 共享引用（terminal_service::set_state_machine 用）
