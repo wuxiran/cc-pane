@@ -138,6 +138,7 @@ fn test_request() -> CreateSessionRequest {
         extra_env: None,
         ssh: None,
         wsl: None,
+        extra_mcp_servers: Vec::new(),
     }
 }
 

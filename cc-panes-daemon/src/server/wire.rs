@@ -114,6 +114,9 @@ pub struct PartialCreateSessionRequest {
     pub ssh: Option<SshConnectionInfo>,
     #[serde(default)]
     pub wsl: Option<WslLaunchInfo>,
+    /// 调用方附加的 HTTP MCP（只作用于这一次启动；校验在 core 创建会话时做）。
+    #[serde(default)]
+    pub extra_mcp_servers: Vec<cc_panes_core::models::ExtraMcpServer>,
 }
 
 #[derive(Serialize, Deserialize)]

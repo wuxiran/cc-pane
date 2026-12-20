@@ -157,9 +157,9 @@ pub use task_queue::{
     TaskQueueRuntime, TaskQueueSnapshot, TaskQueueState,
 };
 pub use terminal::{
-    deserialize_live_cli_tool, CliTool, CreateSessionRequest, ResizeRequest,
-    StoreCheckpointOutcome, TerminalBufferMode, TerminalCheckpoint, TerminalDeltaResize,
-    TerminalExit, TerminalGeometry, TerminalOutput, TerminalOutputFlowStat,
+    deserialize_live_cli_tool, redact_url_query, CliTool, CreateSessionRequest, ExtraMcpServer,
+    ResizeRequest, StoreCheckpointOutcome, TerminalBufferMode, TerminalCheckpoint,
+    TerminalDeltaResize, TerminalExit, TerminalGeometry, TerminalOutput, TerminalOutputFlowStat,
     TerminalRecoverySnapshot, TerminalReplaySnapshot, WslLaunchInfo,
 };
 pub use terminal_recovery_dto::{CheckpointDto, RecoverySnapshotDto};

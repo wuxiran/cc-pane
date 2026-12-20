@@ -35,6 +35,8 @@ pub(super) struct LaunchInputs<'a> {
     pub(super) allowed_mcp_server_ids: &'a Vec<String>,
     pub(super) disable_unlisted_mcp_servers: bool,
     pub(super) selected_mcp_config_toml: &'a str,
+    /// 调用方附加的 HTTP MCP：在 Hub 收拢之后并进共享远程映射，不经 Hub。
+    pub(super) extra_mcp: &'a ExtraMcpInjection,
 }
 
 /// 交给 PTY 的命令，以及启动后还要用到的解析结果。
@@ -205,6 +207,7 @@ impl TerminalService {
             allowed_mcp_server_ids,
             disable_unlisted_mcp_servers,
             selected_mcp_config_toml,
+            extra_mcp,
             ..
         } = inputs;
         let LaunchScope {
@@ -218,6 +221,23 @@ impl TerminalService {
             workspace_skill_name,
             ..
         } = scope;
+        // 调用方附加的 HTTP MCP：WSL 只接无请求头的 HTTP 条目（resolve 时已按运行时过滤），
+        // 和共享 MCP 一样走 URL 映射。
+        let mut wsl_allowed_mcp_server_ids = allowed_mcp_server_ids.clone();
+        let wsl_shared_mcp_urls = if extra_mcp.is_empty() {
+            effective_shared_mcp_urls.clone()
+        } else {
+            let mut urls = effective_shared_mcp_urls.clone();
+            let mut remote = BTreeMap::new();
+            extra_mcp.merge_into(
+                &mut urls,
+                &mut remote,
+                disable_unlisted_mcp_servers.then_some(&mut wsl_allowed_mcp_server_ids),
+            );
+            urls
+        };
+        let effective_shared_mcp_urls = &wsl_shared_mcp_urls;
+        let allowed_mcp_server_ids = &wsl_allowed_mcp_server_ids;
         let mut outcome = WslLaunchOutcome::default();
         let cwd = match workspace_path {
             Some(ws_path) => PathBuf::from(ws_path),
@@ -494,6 +514,7 @@ impl TerminalService {
             workspace_mcp_servers,
             allowed_mcp_server_ids,
             disable_unlisted_mcp_servers,
+            extra_mcp,
             ..
         } = inputs;
         let LaunchScope {
@@ -652,10 +673,18 @@ impl TerminalService {
                 }
                 None => (effective_shared_mcp_urls.clone(), Vec::new()),
             };
+            let mut shared_mcp_urls = shared_mcp_urls;
             let mut shared_mcp_stdio = shared_mcp_stdio.clone();
             let mut shared_mcp_remote = shared_mcp_remote.clone();
             shared_mcp_stdio.retain(|name, _| shared_mcp_urls.contains_key(name));
             shared_mcp_remote.retain(|name, _| shared_mcp_urls.contains_key(name));
+            // 调用方附加的 HTTP MCP 在 Hub 收拢之后再并进来：它们不是共享库里的 server，不走 Hub。
+            let mut allowed_mcp_server_ids = allowed_mcp_server_ids.clone();
+            extra_mcp.merge_into(
+                &mut shared_mcp_urls,
+                &mut shared_mcp_remote,
+                disable_unlisted_mcp_servers.then_some(&mut allowed_mcp_server_ids),
+            );
 
             let ctx = CliAdapterContext {
                 session_id: session_id.clone(),
@@ -686,7 +715,7 @@ impl TerminalService {
                 shared_mcp_stdio,
                 shared_mcp_remote,
                 hub_covered_mcp_servers,
-                allowed_mcp_server_ids: allowed_mcp_server_ids.clone(),
+                allowed_mcp_server_ids,
                 disable_unlisted_mcp_servers,
                 skill_mount_paths: {
                     let mut paths = skill_mount_paths_for_profile(

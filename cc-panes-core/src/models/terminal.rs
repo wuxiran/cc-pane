@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +107,10 @@ mod cli_tool_id_tests;
 #[path = "terminal_live_cli_tool_tests.rs"]
 mod live_cli_tool_tests;
 
+#[cfg(test)]
+#[path = "terminal_extra_mcp_tests.rs"]
+mod extra_mcp_tests;
+
 /// WSL 启动信息
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +120,37 @@ pub struct WslLaunchInfo {
     pub workspace_remote_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distro: Option<String>,
+}
+
+/// 调用方为这一次启动额外加的 HTTP MCP server（如远程设备回连本机 orchestrator 的
+/// `ccpanes-mac`）。只作用于这一次启动：不进启动历史 / 会话快照，只写进 CLI 需要的
+/// 每会话 MCP 配置。校验见 `terminal_service::extra_mcp`。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraMcpServer {
+    pub name: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// 手写 Debug：请求头的值常带 token，URL 的 query 也可能带，一律不打出来。
+impl std::fmt::Debug for ExtraMcpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtraMcpServer")
+            .field("name", &self.name)
+            .field("url", &redact_url_query(&self.url))
+            .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+/// 去掉 URL 的 query / fragment（日志与 Debug 用）。
+pub fn redact_url_query(url: &str) -> String {
+    match url.find(['?', '#']) {
+        Some(index) => format!("{}?<redacted>", &url[..index]),
+        None => url.to_string(),
+    }
 }
 
 /// 创建终端会话请求
@@ -177,6 +212,9 @@ pub struct CreateSessionRequest {
     pub ssh: Option<crate::models::workspace::SshConnectionInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl: Option<WslLaunchInfo>,
+    /// 调用方附加的 HTTP MCP server（只作用于这一次启动，见 [`ExtraMcpServer`]）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_mcp_servers: Vec<ExtraMcpServer>,
 }
 
 impl CreateSessionRequest {

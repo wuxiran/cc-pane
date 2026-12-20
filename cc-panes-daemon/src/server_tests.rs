@@ -486,6 +486,43 @@ async fn slow_creation_does_not_block_existing_session_operations() {
     assert_eq!(backend.created.lock().unwrap().len(), 1);
 }
 
+/// app → daemon 的创建请求里 `extraMcpServers` 必须原样进 core 请求（不能被 wire 类型丢掉）。
+#[tokio::test]
+async fn create_session_passes_extra_mcp_servers_to_core_backend() {
+    let backend = Arc::new(MockTerminalBackend::default());
+    let config = test_config("test-token", "127.0.0.1:12345", backend.clone());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/sessions")
+        .header(header::AUTHORIZATION, "Bearer test-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "projectPath": "/test",
+                "cols": 80,
+                "rows": 24,
+                "extraMcpServers": [{
+                    "name": "ccpanes-mac",
+                    "url": "http://192.168.1.2:4000/mcp",
+                    "headers": { "Authorization": "Bearer mac-token" }
+                }]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let created = router(config).oneshot(request).await.unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = backend.created.lock().unwrap();
+    assert_eq!(created.len(), 1);
+    let extra = &created[0].extra_mcp_servers;
+    assert_eq!(extra.len(), 1);
+    assert_eq!(extra[0].name, "ccpanes-mac");
+    assert_eq!(
+        extra[0].headers.get("Authorization").map(String::as_str),
+        Some("Bearer mac-token")
+    );
+}
+
 #[tokio::test]
 async fn temporary_provider_secrets_route_requires_auth_and_updates_daemon_memory() {
     let backend = Arc::new(MockTerminalBackend::default());

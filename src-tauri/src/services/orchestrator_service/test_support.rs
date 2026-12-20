@@ -492,6 +492,7 @@ pub(super) fn launch_prompt_test_request() -> CoreCreateSessionRequest {
         extra_env: None,
         ssh: None,
         wsl: None,
+        extra_mcp_servers: Vec::new(),
     }
 }
 

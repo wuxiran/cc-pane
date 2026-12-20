@@ -241,6 +241,7 @@ fn resolve_launch_request(
         extra_env: req.core.extra_env,
         ssh: req.core.ssh,
         wsl: req.core.wsl,
+        extra_mcp_servers: req.core.extra_mcp_servers,
     });
     let birth = BirthEvidence {
         project_path: provenance_project_path,
