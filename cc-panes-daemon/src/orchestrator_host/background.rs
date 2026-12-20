@@ -94,7 +94,7 @@ impl Listeners {
                     workbench.note_transition(&t.pty_session_id, t.from, t.to),
                     Ok(true)
                 ) {
-                    let _ = workbench.refresh_digest(&t.pty_session_id, false);
+                    let _ = workbench.refresh_digest_settled(&t.pty_session_id);
                 }
             });
         }

@@ -3,7 +3,7 @@ use super::state::parse_time;
 use super::{
     digest, new_task_id, now_string, project_name, same_project, title_from_prompt, SessionContext,
     WorkbenchService, AUTO_TITLE_CHARS, CLAIM_WINDOW_MINUTES, DIGEST_DEBOUNCE_SECONDS,
-    NOISE_MIN_TURNS,
+    DIGEST_SETTLE_MILLIS, NOISE_MIN_TURNS,
 };
 use crate::models::workbench::{
     TaskSplit, TaskThread, WorkbenchDigest, WorkbenchLifecycle, WorkbenchSessionRole,
@@ -307,8 +307,8 @@ impl WorkbenchService {
             task.pending_cli = None;
             task.last_touched_at = now_string(now);
             task.updated_at = now_string(now);
-            if task.lifecycle == WorkbenchLifecycle::Archived && task.origin == "auto" {
-                // 被防噪音规则归档的任务又有人用了：拉回来。
+            if task.lifecycle == WorkbenchLifecycle::Archived {
+                // 归档的任务（防噪音规则或手动）又有人在用：拉回来，不然活着的会话在工作台上看不到。
                 task.lifecycle = WorkbenchLifecycle::Active;
             }
             self.repo.upsert_task(&task)?;
@@ -402,11 +402,15 @@ impl WorkbenchService {
                     segment.needs_since = None;
                     digest_due = true;
                 }
-                SessionStatus::WaitingInput => {
+                // 从忙进入等输入 = 一轮跑到一半在等人（授权 / 提问对话框）。从空闲 / 启动中
+                // 进入的多半是 PTY 弱判据（刚 resume、回放的回复以问号结尾），不记卡点。
+                // 启动中（Initializing）也不算忙：resume 起来就是从它直接跳到等输入。
+                SessionStatus::WaitingInput if from.is_busy() => {
                     segment.needs_since.get_or_insert_with(|| now_string(now));
                     event = Some(("blocker", "waiting_input"));
                     digest_due = true;
                 }
+                SessionStatus::WaitingInput => {}
                 SessionStatus::Error => {
                     segment.needs_since.get_or_insert_with(|| now_string(now));
                     event = Some(("blocker", "error"));
@@ -482,20 +486,11 @@ impl WorkbenchService {
     // ============ 摘要 ============
 
     /// 刷新会话所在任务的 fallback 摘要。`force` = 用户手动刷新（不吃防抖）。
+    ///
+    /// 防抖只跳过「60 秒内、输入（会话记录大小 + 是否在等输入）没变」的刷新：
+    /// 一轮刚结束又来一轮时，后一轮的结果不能被吞掉。
     pub fn refresh_digest(&self, session_id: &str, force: bool) -> AppResult<bool> {
         let now = Utc::now();
-        if !force {
-            let mut map = self
-                .digest_at
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(last) = map.get(session_id) {
-                if now - *last < Duration::seconds(DIGEST_DEBOUNCE_SECONDS) {
-                    return Ok(false);
-                }
-            }
-            map.insert(session_id.to_string(), now);
-        }
         let Some(segment) = self.repo.current_segment(session_id)? else {
             return Ok(false);
         };
@@ -504,6 +499,29 @@ impl WorkbenchService {
             .live_statuses()
             .get(session_id)
             .is_some_and(|live| live.status == SessionStatus::WaitingInput);
+        let cursor = segment
+            .transcript_path
+            .as_deref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| format!("bytes:{}", meta.len()))
+            .unwrap_or_else(|| format!("turn:{}", segment.absolute_turn()));
+        let fingerprint = format!("{cursor}|{waiting}");
+        {
+            let mut map = self
+                .digest_at
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !force {
+                if let Some((last, seen)) = map.get(session_id) {
+                    if now - *last < Duration::seconds(DIGEST_DEBOUNCE_SECONDS)
+                        && *seen == fingerprint
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+            map.insert(session_id.to_string(), (now, fingerprint));
+        }
         let last_assistant = segment
             .transcript_path
             .as_deref()
@@ -513,17 +531,12 @@ impl WorkbenchService {
             last_assistant.as_deref(),
             waiting,
         );
-        let cursor = segment
-            .transcript_path
-            .as_deref()
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|meta| format!("bytes:{}", meta.len()))
-            .unwrap_or_else(|| format!("turn:{}", segment.absolute_turn()));
         let stopped_at = fields.stopped_at.or_else(|| {
             segment
                 .last_prompt
                 .as_deref()
-                .map(|text| digest::truncate_chars(text, digest::FIELD_MAX_CHARS))
+                .and_then(super::title::user_text)
+                .map(|text| digest::truncate_chars(&text, digest::FIELD_MAX_CHARS))
         });
         let record = WorkbenchDigest {
             task_id: segment.task_id.clone(),
@@ -541,6 +554,18 @@ impl WorkbenchService {
         self.repo.upsert_digest(&record)?;
         self.emit_changed(Some(&segment.task_id));
         Ok(true)
+    }
+
+    /// 一轮结束后的摘要刷新：先刷一次，再等会话记录落盘后补刷一次。
+    ///
+    /// Stop hook 常比 CLI 把最后一条回复写进会话记录还早几十毫秒，只刷一次会读到上一条
+    /// 中途进度（「还在补查…」），把它当成「停在哪」一直挂着。补刷时记录没变就被防抖跳过。
+    /// 会阻塞 [`DIGEST_SETTLE_MILLIS`]，调用方须在独立线程 / blocking 池里调用。
+    pub fn refresh_digest_settled(&self, session_id: &str) -> AppResult<bool> {
+        let first = self.refresh_digest(session_id, false)?;
+        std::thread::sleep(std::time::Duration::from_millis(DIGEST_SETTLE_MILLIS));
+        let second = self.refresh_digest(session_id, false)?;
+        Ok(first || second)
     }
 
     /// 刷新一个任务里全部当前段会话的摘要（手动「刷新摘要」）。

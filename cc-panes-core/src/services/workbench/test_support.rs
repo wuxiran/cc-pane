@@ -46,6 +46,17 @@ impl FakeEnv {
             .insert(session.to_string(), history);
     }
 
+    pub(super) fn with_resume(&self, session: &str, resume: &str) {
+        let mut map = self.contexts.lock().unwrap();
+        let entry = map.get_mut(session).expect("context first");
+        entry.resume_id = Some(resume.to_string());
+    }
+
+    /// 会话没了（标签关了 / kill / 重启后没恢复）。
+    pub(super) fn remove_status(&self, session: &str) {
+        self.live.lock().unwrap().remove(session);
+    }
+
     pub(super) fn status(&self, session: &str, status: SessionStatus) {
         self.status_full(session, status, None, None);
     }

@@ -135,3 +135,29 @@ fn stored_titles_starting_with_system_wrappers_are_rederived() {
         None
     );
 }
+
+#[test]
+fn codex_image_tag_and_session_ids_are_not_titles() {
+    assert_eq!(
+        title_from_prompt("<image name=[Image #1] path=\"/var/folders/tp/x/codex-clipboard-0Ys.png\">\n</image>\n[Image #1]  看下我们kling的问题").as_deref(),
+        Some("看下我们kling的问题")
+    );
+    assert_eq!(
+        title_from_prompt("2236b786-f4d1-4fd5-bc7f-f1a67803d5ae 这个ccpid崩了 你继续他的工作")
+            .as_deref(),
+        Some("这个ccpid崩了 你继续他的工作")
+    );
+    assert_eq!(
+        title_from_prompt("tab-68768c89-4726-43fe-b71a-fb6d8803ef10\n看下这个会话的月报")
+            .as_deref(),
+        Some("看下这个会话的月报")
+    );
+    // 旧版本存下的这类标题按噪音重挑
+    assert_eq!(
+        display_title(
+            "<image name= path=\"/var/folders/tp/j8f6…",
+            ["<image name=[Image #1] path=\"/a.png\">\n</image>\n看下kling"].into_iter()
+        ),
+        "看下kling"
+    );
+}

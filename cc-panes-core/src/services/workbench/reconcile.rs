@@ -6,6 +6,7 @@
 //! 归组规则（binding → resume → 认领手建卡 → 自动建卡）落地。
 use super::state::LiveSessionStatus;
 use super::*;
+use crate::models::workbench::WorkbenchLifecycle;
 use crate::services::terminal_service::SessionStatus;
 
 /// 接入时在脉络里记一笔（前端按 code 本地化）。
@@ -88,6 +89,10 @@ impl WorkbenchService {
             }
         }
         task.pending_cli = None;
+        if task.lifecycle == WorkbenchLifecycle::Archived {
+            // resume 续上的会话挂回了已归档的卡：会话活着，卡得回到工作台上。
+            task.lifecycle = WorkbenchLifecycle::Active;
+        }
         task.last_touched_at = now_string(now);
         task.updated_at = now_string(now);
         self.repo.upsert_task(&task)?;

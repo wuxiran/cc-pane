@@ -64,6 +64,8 @@ pub const AUTO_TITLE_CHARS: usize = 40;
 pub const CLAIM_WINDOW_MINUTES: i64 = 10;
 /// 同一会话两次 fallback 摘要的最小间隔（docs/118 §6.1 的 60 秒防抖）。
 pub const DIGEST_DEBOUNCE_SECONDS: i64 = 60;
+/// 一轮结束后等会话记录落盘再补刷摘要的时间。
+pub const DIGEST_SETTLE_MILLIS: u64 = 1500;
 /// 防噪音：会话退出时总轮数低于它的自动任务直接归档（docs/118 §4）。
 pub const NOISE_MIN_TURNS: i64 = 2;
 
@@ -120,8 +122,8 @@ pub struct WorkbenchService {
     emitter: RwLock<Arc<dyn EventEmitter>>,
     /// 串行化「查当前段 → 建任务 / 切段」，避免同一会话两条 hook 并发建出两张卡。
     write_lock: Mutex<()>,
-    /// 会话 → 上次 fallback 摘要时间（60 秒防抖）
-    digest_at: Mutex<HashMap<String, DateTime<Utc>>>,
+    /// 会话 → 上次 fallback 摘要（时间, 输入指纹）。60 秒内输入没变才跳过。
+    digest_at: Mutex<HashMap<String, (DateTime<Utc>, String)>>,
     /// 从卡上开的终端：launch id → (任务, 登记时间)。新会话按它精确归位。
     expected_launches: Mutex<HashMap<String, (String, DateTime<Utc>)>>,
 }

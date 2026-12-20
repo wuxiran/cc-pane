@@ -104,12 +104,14 @@ fn awaiting_review(view: &SessionView<'_>) -> bool {
     if view.row.role != WorkbenchSessionRole::Main {
         return false;
     }
+    // 会话已经不在了（关了标签 / kill / 重启后没恢复）：窗格没了，结果留在摘要里，
+    // 不再拿「待验收」拉人——否则关掉的会话会一直挂着「需要你」。
     let idle = match view.live {
         Some(live) => {
             matches!(live.status, SessionStatus::Idle)
                 || (live.status == SessionStatus::Exited && !is_error_exit(live.exit_code))
         }
-        None => !is_error_exit(view.row.exit_code),
+        None => false,
     };
     idle && later(
         view.row.last_turn_end_at.as_deref(),
@@ -160,7 +162,11 @@ pub fn derive_own_state(
         .iter()
         .filter_map(|view| {
             let live = view.live?;
-            (live.status == SessionStatus::WaitingInput).then(|| {
+            // 等回复只认「一轮跑到一半停下来等人」（signals 只在从忙进入等输入时记 needs_since）。
+            // 刚 resume 的会话停在输入框、回放出来的上一条回复以问号结尾，PTY 弱判据也会报
+            // 等输入：那不是在等你，别亮「需要你」。等授权有工具名，总是算。
+            let real = live.tool_name.is_some() || view.row.needs_since.is_some();
+            (live.status == SessionStatus::WaitingInput && real).then(|| {
                 needs(
                     waiting_kind(live),
                     needs_since(view),

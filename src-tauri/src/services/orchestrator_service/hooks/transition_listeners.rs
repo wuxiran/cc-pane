@@ -31,7 +31,7 @@ pub(super) fn subscribe_workbench_listener(state: &AppState) {
                     let spawned = std::thread::Builder::new()
                         .name("workbench-digest".to_string())
                         .spawn(move || {
-                            if let Err(error) = service.refresh_digest(&session_id, false) {
+                            if let Err(error) = service.refresh_digest_settled(&session_id) {
                                 tracing::debug!(%error, session_id, "[workbench] digest refresh failed");
                             }
                         });
