@@ -28,7 +28,7 @@ fn golden_names(surface: &str) -> BTreeSet<String> {
 #[test]
 fn daemon_policy_covers_every_tool_and_route() {
     let full = golden_names("full");
-    assert_eq!(full.len(), 134);
+    assert_eq!(full.len(), 135);
     let mut seen = BTreeSet::new();
     let tables: [(&str, &[&str]); 4] = [
         ("read", &S8B1_READ_TOOLS),

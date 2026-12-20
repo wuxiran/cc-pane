@@ -440,9 +440,9 @@ fn mount_or_route(matched: &str) -> &str {
 
 // ============ UiToolHost（规格名 DesktopToolHost） ============
 
-/// 「桌面执行」工具（§8.4.2 的 D，41 个）：(b) 26 个 + (c1) 12 个。daemon 宿主把它们
+/// 「桌面执行」工具（§8.4.2 的 D，42 个）：(b) 27 个 + (c1) 12 个。daemon 宿主把它们
 /// 经握手转发给桌面；桌面执行转发来的调用时只认这个集合。
-pub const DESKTOP_OWNED_TOOLS: [&str; 41] = [
+pub const DESKTOP_OWNED_TOOLS: [&str; 42] = [
     // (b) 内置浏览器
     "open_browser_tab",
     "browser_navigate",
@@ -462,6 +462,7 @@ pub const DESKTOP_OWNED_TOOLS: [&str; 41] = [
     "close_file",
     "list_open_files",
     "list_panes",
+    "close_tab",
     // (b) 工作台画布（状态只在前端）
     "canvas_get",
     "canvas_edit",
@@ -515,6 +516,7 @@ pub fn is_desktop_owned(name: &str) -> bool {
             | "close_file"
             | "list_open_files"
             | "list_panes"
+            | "close_tab"
             | "canvas_get"
             | "canvas_edit"
             | "open_ai_panel"
@@ -543,7 +545,7 @@ pub fn is_desktop_owned(name: &str) -> bool {
 }
 
 /// D 里函数体只在桌面进程有的 17 个（Bot 3、Mesh 2、浏览器 12）：crate 里只有声明，
-/// 函数体**总是**经 [`UiToolHost`]（桌面 `LocalDesktopTools`）。其余 24 个的函数体在
+/// 函数体**总是**经 [`UiToolHost`]（桌面 `LocalDesktopTools`）。其余 25 个的函数体在
 /// crate 里，经 `OrchestratorUi` 等端口；daemon 上由策略 [`ToolDisposition::ForwardToDesktop`]
 /// 整体转发。
 pub const DESKTOP_HOSTED_TOOLS: [&str; 17] = [
@@ -587,7 +589,7 @@ const fn secs(value: u64) -> std::time::Duration {
 }
 
 /// D 里每个工具的转发期限。守卫测试：键集合与 [`DESKTOP_OWNED_TOOLS`] 逐一相等。
-pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 41] = [
+pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 42] = [
     // 浏览器：CDP 10 s + 前端宽限 1.5 s + 2 s，取整
     ("open_browser_tab", ForwardDeadline::Fixed(secs(14))),
     ("browser_navigate", ForwardDeadline::Fixed(secs(14))),
@@ -607,6 +609,7 @@ pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 41] = [
     ("close_file", ForwardDeadline::Fixed(secs(7))),
     ("list_open_files", ForwardDeadline::Fixed(secs(7))),
     ("list_panes", ForwardDeadline::Fixed(secs(7))),
+    ("close_tab", ForwardDeadline::Fixed(secs(7))),
     // 画布：前端执行 5 s + 2 s
     ("canvas_get", ForwardDeadline::Fixed(secs(7))),
     ("canvas_edit", ForwardDeadline::Fixed(secs(7))),
@@ -850,15 +853,16 @@ pub fn check_forwarded_call(tool: &str, surface: McpSurface) -> std::result::Res
     Ok(())
 }
 
-/// D 里函数体在本 crate 的 24 个（D 减去 [`DESKTOP_HOSTED_TOOLS`]）。本地调用时它们照旧在
+/// D 里函数体在本 crate 的 25 个（D 减去 [`DESKTOP_HOSTED_TOOLS`]）。本地调用时它们照旧在
 /// 路由里执行；转发来的调用经 [`McpToolHandler::run_crate_bodied_desktop_tool`] 按名执行
 /// **同一个方法**。守卫测试：与 `DESKTOP_HOSTED_TOOLS` 不相交、并集恰好是 D。
-pub const CRATE_BODIED_DESKTOP_TOOLS: [&str; 24] = [
+pub const CRATE_BODIED_DESKTOP_TOOLS: [&str; 25] = [
     "open_folder",
     "open_file",
     "close_file",
     "list_open_files",
     "list_panes",
+    "close_tab",
     "canvas_get",
     "canvas_edit",
     "open_ai_panel",
@@ -908,8 +912,8 @@ impl McpToolHandler {
     }
 
     /// 按名执行 [`CRATE_BODIED_DESKTOP_TOOLS`] 里的一个：调的就是 `#[tool]` 方法本身，
-    /// 结果与本地经路由调用逐字相同（这 24 个都回 `String`，即都不是 `isError`）；调用方
-    /// 身份取 `call.caller_launch_id`。不是这 24 个时回 `None`。
+    /// 结果与本地经路由调用逐字相同（这 25 个都回 `String`，即都不是 `isError`）；调用方
+    /// 身份取 `call.caller_launch_id`。不是这 25 个时回 `None`。
     pub async fn run_crate_bodied_desktop_tool(&self, call: UiToolCall) -> Option<UiToolOutcome> {
         if !CRATE_BODIED_DESKTOP_TOOLS.contains(&call.tool.as_str()) {
             return None;
@@ -933,6 +937,7 @@ impl McpToolHandler {
             "close_file" => self.close_file(forwarded_params(args)?).await,
             "list_open_files" => self.list_open_files().await,
             "list_panes" => self.list_panes().await,
+            "close_tab" => self.close_tab(forwarded_params(args)?).await,
             // 工作台画布（2）
             "canvas_get" => self.canvas_get(forwarded_params(args)?).await,
             "canvas_edit" => self.canvas_edit(forwarded_params(args)?).await,

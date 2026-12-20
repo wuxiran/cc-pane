@@ -9,7 +9,7 @@ import { commitResourceDestroy, sweepOwnerState } from "@/lib/tabLifecycle/destr
 import type { Tab } from "@/types";
 import type { CloseTabBySessionIdResult, PanesDraft } from "./panesStoreTypes";
 import { assignTreeAndConvergeActive, closeTabInTree, collectPanels } from "@/lib/paneTree";
-import { closeTerminalLeafInTab, findSessionInTab } from "@/lib/paneTree";
+import { closeTerminalLeafInTab, findSessionOrSavedInTab } from "@/lib/paneTree";
 
 export interface BackendCloseActions {
   closeTabBySessionId: (sessionId: string) => CloseTabBySessionIdResult;
@@ -36,7 +36,9 @@ export function createBackendCloseActions(
         const tree = isCurrent ? state.rootPane : layout.rootPane;
         if (!tree) continue;
         for (const panel of collectPanels(tree)) {
-          const tab = panel.tabs.find((item) => Boolean(findSessionInTab(item, sessionId)));
+          // 也认只剩 savedSessionId 的 leaf（非当前布局的 detached 标签），否则 kill 后标签留着、
+          // 下次启动按 savedSessionId 把会话续回来。
+          const tab = panel.tabs.find((item) => Boolean(findSessionOrSavedInTab(item, sessionId)));
           if (!tab) continue;
           // 这是唯一由后端事件驱动的关标签路径，必须留痕便于排障
           console.info("[panes] closeTabBySessionId", {
@@ -46,7 +48,7 @@ export function createBackendCloseActions(
             tabId: tab.id,
             tabTitle: tab.title,
           });
-          const leaf = findSessionInTab(tab, sessionId);
+          const leaf = findSessionOrSavedInTab(tab, sessionId);
           if (leaf && closeTerminalLeafInTab(tab, leaf.id)) {
             closed += 1;
             break;

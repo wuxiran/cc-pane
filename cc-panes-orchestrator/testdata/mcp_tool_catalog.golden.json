@@ -534,6 +534,24 @@
       "name": "close_ai_panel"
     },
     {
+      "description": "按 tabId 关闭任意布局里的一个标签（含非当前布局 / detached 的标签）。终端标签的会话一并结束。\n固定（pinned）的标签不关并报错。返回关掉的标签与所在布局。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tabId": {
+            "description": "要关闭的标签 id（list_panes 的 tabs[].id，形如 `tab-…`）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tabId"
+        ],
+        "title": "McpCloseTabParams",
+        "type": "object"
+      },
+      "name": "close_tab"
+    },
+    {
       "description": "创建 TaskBinding（编排任务记录）。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3947,6 +3965,24 @@
         "type": "object"
       },
       "name": "close_file"
+    },
+    {
+      "description": "按 tabId 关闭任意布局里的一个标签（含非当前布局 / detached 的标签）。终端标签的会话一并结束。\n固定（pinned）的标签不关并报错。返回关掉的标签与所在布局。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tabId": {
+            "description": "要关闭的标签 id（list_panes 的 tabs[].id，形如 `tab-…`）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tabId"
+        ],
+        "title": "McpCloseTabParams",
+        "type": "object"
+      },
+      "name": "close_tab"
     },
     {
       "description": "新建本机 Bot（常驻 ACP 对话：名字 + 引擎 + 人设 + 可选工作目录）。返回 botId / chatId。\n新建的 Bot 不共享给其他设备、不自动放行工具；远程权限 / 自动放行只能在桌面 UI 改。",

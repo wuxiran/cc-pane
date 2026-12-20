@@ -37,7 +37,8 @@ export type DestroyReason =
   | "snapshot-apply"
   | "task-completed"
   | "backend-close"
-  | "editor-path-close";
+  | "editor-path-close"
+  | "mcp-close";
 
 /** DestroyReason 全集（穷举测试与消费方遍历用）。 */
 export const ALL_DESTROY_REASONS: readonly DestroyReason[] = [
@@ -49,6 +50,7 @@ export const ALL_DESTROY_REASONS: readonly DestroyReason[] = [
   "task-completed",
   "backend-close",
   "editor-path-close",
+  "mcp-close",
 ] as const;
 
 export interface DestroyPolicy {
@@ -70,6 +72,8 @@ export interface DestroyPolicy {
  * - editor-path-close：closeEditorTabsByPath 只针对 editor tab，无 PTY 可杀，
  *   也不关弹窗（editor 不弹出）→ 两者皆 false。
  * - snapshot-apply/backend-close/editor-path-close 不可否决但**绝不跳过回收**。
+ * - mcp-close：MCP `close_tab` 按 tabId 关标签。无人值守 → 不可否决；自动化路径不进用户的
+ *   撤销栈；pinned 不关（工具回报原因）；要 kill PTY。
  */
 export const DESTROY_POLICY: Record<DestroyReason, DestroyPolicy> = {
   "user-close": {
@@ -128,6 +132,13 @@ export const DESTROY_POLICY: Record<DestroyReason, DestroyPolicy> = {
     kills: false,
     closesPopups: false,
   },
+  "mcp-close": {
+    vetoable: false,
+    recordsClosedTabs: false,
+    respectsPinned: true,
+    kills: true,
+    closesPopups: true,
+  },
 };
 
 /**
@@ -148,6 +159,7 @@ export const DESTROY_KILL_REASON: Record<DestroyReason, KillReason | null> = {
   "task-completed": null,
   "backend-close": null,
   "editor-path-close": null,
+  "mcp-close": "mcp",
 };
 
 export interface DestroyPlan {

@@ -199,12 +199,12 @@ describe("useOrchestratorListener layout placement", () => {
     );
 
     const { unmount } = renderHook(() => useOrchestratorListener());
-    await waitFor(() => expect(pendingResolvers).toHaveLength(9));
+    await waitFor(() => expect(pendingResolvers).toHaveLength(10));
 
     unmount();
     pendingResolvers.forEach((resolve) => resolve(unlisten));
 
-    await waitFor(() => expect(unlisten).toHaveBeenCalledTimes(9));
+    await waitFor(() => expect(unlisten).toHaveBeenCalledTimes(10));
   });
 
   it("launch-task 把显式 launchProfileId 和 modelId 保存在前端 tab 元数据", async () => {
