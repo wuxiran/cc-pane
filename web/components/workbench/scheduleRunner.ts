@@ -69,6 +69,7 @@ export async function runScheduleFire(
       workspaceName: fire.workspaceName ?? undefined,
       cliTool: fire.cli ?? undefined,
       initialPrompt: fire.prompt,
+      layoutPlacement: "workspace",
       onLaunchId: (id) => {
         launchId = id;
         deps.bindLaunch(fire.taskId)(id);

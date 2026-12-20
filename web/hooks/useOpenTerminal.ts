@@ -4,7 +4,7 @@ import { useCallback, useEffect } from "react";
 import { usePanesStore, useDialogStore, useSettingsStore, useWorkspacesStore } from "@/stores";
 import { historyService, localHistoryService } from "@/services";
 import { resolveRuntimeKind } from "@/utils/desktopRuntime";
-import { resolveWorkspaceLaunchLayout } from "@/utils/layoutWorkspace";
+import { findLayoutForWorkspace, resolveWorkspaceLaunchLayout } from "@/utils/layoutWorkspace";
 import { resolveLayoutScope, sshMachineLayoutScope } from "@/utils/layoutScope";
 import { switchLayoutScope } from "@/hooks/useLayoutScopeSync";
 import { classifyTerminalLaunchPath, translateError } from "@/utils";
@@ -38,6 +38,21 @@ function resolveWorkspaceLaunchScope(workspaceName?: string) {
     ))
     : store.selectedWorkspace();
   return resolveLayoutScope({ workspaceId: workspace?.id });
+}
+
+/**
+ * 工作空间自己的布局：绑定了该工作空间的布局，没有就新建一个（以工作空间别名 / 名字命名）并绑定。
+ * 新建会切到这个布局——openProject 落到非当前布局时本来也会切过去。
+ */
+export function workspaceOwnLayoutId(workspaceName: string): string {
+  const name = workspaceName.trim();
+  const panes = usePanesStore.getState();
+  const existing = findLayoutForWorkspace(panes.listLayouts(), name);
+  if (existing) return existing.id;
+  const workspace = useWorkspacesStore.getState().workspaces.find((item) => item.name === name || item.alias === name);
+  const layoutId = panes.createLayout(workspace?.alias?.trim() || workspace?.name || name);
+  usePanesStore.getState().bindLayoutWorkspace(layoutId, workspace?.name ?? name);
+  return layoutId;
 }
 
 export function useOpenTerminal(): (opts: OpenTerminalOptions) => void {
@@ -87,14 +102,14 @@ export function useOpenTerminal(): (opts: OpenTerminalOptions) => void {
         // 显式目标优先。当前普通布局未绑定时，用户刚新建/选中它就是更强的落位意图；
         // 已绑定到其他工作空间（或当前为星标）时，才按 workspaceName 自动路由。
         let targetLayoutId = opts.targetLayoutId;
-        if (!targetLayoutId && workspaceName) {
-          const panes = usePanesStore.getState();
-          const layouts = panes.listLayouts();
-          targetLayoutId = resolveWorkspaceLaunchLayout(
-            layouts,
-            panes.currentLayoutId,
-            workspaceName,
-          )?.id;
+        if (!targetLayoutId && workspaceName?.trim()) {
+          targetLayoutId = opts.layoutPlacement === "workspace"
+            ? workspaceOwnLayoutId(workspaceName)
+            : resolveWorkspaceLaunchLayout(
+              usePanesStore.getState().listLayouts(),
+              usePanesStore.getState().currentLayoutId,
+              workspaceName,
+            )?.id;
         }
         openProject({ projectId, launchId, projectPath: path, resumeId, workspaceName, providerId, providerAccountId, modelId, providerSelection, launchProfileId, workspacePath, cliTool: effectiveCliTool, ssh, wsl, machineName, workspaceSnapshotId, targetLayoutId, launchExtras: buildLaunchExtras(opts) });
         const name = path.split(/[/\\]/).pop() || path;

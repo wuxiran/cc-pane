@@ -202,6 +202,74 @@ describe("useOpenTerminal host path guard", () => {
     }));
   });
 
+  function workspacePlacementSetup(currentWorkspace?: string) {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    vi.spyOn(historyService, "add").mockResolvedValue(1);
+    vi.spyOn(localHistoryService, "initProjectHistory").mockResolvedValue(undefined);
+    const openProject = vi.fn();
+    const currentRoot = createPanel();
+    const layouts: Array<Record<string, unknown>> = [
+      { id: "layout-cur", name: "当前", kind: "normal", workspaceName: currentWorkspace, rootPane: currentRoot, activePaneId: currentRoot.id },
+    ];
+    const createLayout = vi.fn((name: string) => {
+      const root = createPanel();
+      layouts.push({ id: "layout-created", name, kind: "normal", rootPane: root, activePaneId: root.id });
+      return "layout-created";
+    });
+    const bindLayoutWorkspace = vi.fn((id: string, workspaceName: string) => {
+      const layout = layouts.find((item) => item.id === id);
+      if (layout) layout.workspaceName = workspaceName;
+    });
+    usePanesStore.setState({
+      openProject,
+      createLayout,
+      bindLayoutWorkspace,
+      layouts,
+      currentLayoutId: "layout-cur",
+      rootPane: currentRoot,
+      activePaneId: currentRoot.id,
+      listLayouts: () => layouts,
+    } as never);
+    useWorkspacesStore.setState({
+      workspaces: [{ id: "ws-h", name: "hseip-enterprise", alias: "HSE 企业版", path: "/w/h", projects: [] }] as never,
+    });
+    return { openProject, createLayout, bindLayoutWorkspace, layouts };
+  }
+
+  it("layoutPlacement=workspace：工作空间没有布局时新建一个、以别名命名并绑定，不落到当前布局", () => {
+    const { openProject, createLayout, bindLayoutWorkspace } = workspacePlacementSetup("freight-platform");
+    const { result } = renderHook(() => useOpenTerminal());
+    act(() => result.current({ path: "/w/h", workspaceName: "hseip-enterprise", cliTool: "none", layoutPlacement: "workspace" }));
+    expect(createLayout).toHaveBeenCalledWith("HSE 企业版");
+    expect(bindLayoutWorkspace).toHaveBeenCalledWith("layout-created", "hseip-enterprise");
+    expect(openProject).toHaveBeenCalledWith(expect.objectContaining({ targetLayoutId: "layout-created" }));
+  });
+
+  it("layoutPlacement=workspace：当前布局未绑定也不占用，仍给工作空间建自己的布局", () => {
+    const { openProject, createLayout } = workspacePlacementSetup(undefined);
+    const { result } = renderHook(() => useOpenTerminal());
+    act(() => result.current({ path: "/w/h", workspaceName: "hseip-enterprise", cliTool: "none", layoutPlacement: "workspace" }));
+    expect(createLayout).toHaveBeenCalledTimes(1);
+    expect(openProject).toHaveBeenCalledWith(expect.objectContaining({ targetLayoutId: "layout-created" }));
+  });
+
+  it("layoutPlacement=workspace：已有绑定的布局就用它，第二次也不再新建", () => {
+    const { openProject, createLayout } = workspacePlacementSetup("hseip-enterprise");
+    const { result } = renderHook(() => useOpenTerminal());
+    act(() => result.current({ path: "/w/h", workspaceName: "hseip-enterprise", cliTool: "none", layoutPlacement: "workspace" }));
+    act(() => result.current({ path: "/w/h", workspaceName: "hseip-enterprise", cliTool: "none", layoutPlacement: "workspace" }));
+    expect(createLayout).not.toHaveBeenCalled();
+    expect(openProject).toHaveBeenLastCalledWith(expect.objectContaining({ targetLayoutId: "layout-cur" }));
+  });
+
+  it("默认落位不变：工作空间没有布局时留在当前布局，不新建", () => {
+    const { openProject, createLayout } = workspacePlacementSetup("freight-platform");
+    const { result } = renderHook(() => useOpenTerminal());
+    act(() => result.current({ path: "/w/h", workspaceName: "hseip-enterprise", cliTool: "none" }));
+    expect(createLayout).not.toHaveBeenCalled();
+    expect(openProject).toHaveBeenCalledWith(expect.objectContaining({ targetLayoutId: "layout-cur" }));
+  });
+
   it("缺少 machineId 的 SSH 启动不会创建终端", () => {
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
     const openProject = vi.fn();
