@@ -367,6 +367,7 @@ pub fn open_terminal_create_request(
         extra_env: None,
         ssh: runtime.ssh.clone(),
         wsl: runtime.wsl.clone(),
+        extra_mcp_servers: Vec::new(),
     };
     apply_project_launch_context_to_request(&mut request, context);
     // A plain shell takes no launch profile (frontend "terminal only" ignores it too).

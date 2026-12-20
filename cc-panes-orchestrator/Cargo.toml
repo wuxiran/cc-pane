@@ -27,6 +27,8 @@ dirs = "6"
 urlencoding = "2"
 anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
+# 访客令牌（`guest_tokens`）的随机源。
+rand = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "socks"] }
 # 拆分护栏扫描器（`guard_scan`）只在测试里用：src-tauri 以 dev-dependency 打开 `guard-scan`。

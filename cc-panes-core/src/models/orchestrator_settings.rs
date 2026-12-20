@@ -37,6 +37,11 @@ pub struct OrchestratorSettings {
     /// `"auto"`：桌面经 control WS 注册成 UI 提供者，由选举决定宿主。
     #[serde(default = "default_orchestrator_host")]
     pub host: String,
+    /// 允许别的电脑上由本机启动的 Claude 会话回连本机编排 MCP（docs/111 direct 设备）。
+    /// 开启后监听总是 0.0.0.0；但若原本（不看本开关）只会绑回环，非回环来源的请求
+    /// 只接受 `/mcp` 上的访客令牌（`ccp_guest_…`），主令牌一律拒绝。下次编排启动时生效。
+    #[serde(default)]
+    pub allow_remote_callers: bool,
     /// Each background capability is opt-in. Deserializing an older settings
     /// file must not enable unattended access or register a login item.
     #[serde(default, skip_serializing_if = "BackgroundSettings::is_default")]
@@ -175,6 +180,7 @@ impl Default for OrchestratorSettings {
             leader_reviews_worker_permissions: false,
             lease_enforce: false,
             host: default_orchestrator_host(),
+            allow_remote_callers: false,
             background: BackgroundSettings::default(),
         }
     }

@@ -426,4 +426,28 @@ describe("WebAccessSection", () => {
       followAgentLaunch: true,
     });
   });
+
+  it("toggles allow-remote-callers through its switch, off by default", async () => {
+    const user = userEvent.setup();
+    const onOrchestratorChange = vi.fn();
+    render(
+      <WebAccessSection
+        value={createValue()}
+        onChange={vi.fn()}
+        orchestrator={{ bindMode: "auto", allowMcpYoloProfiles: false, followAgentLaunch: false }}
+        onOrchestratorChange={onOrchestratorChange}
+      />,
+    );
+    await act(async () => {});
+
+    const toggle = screen.getByRole("switch", { name: i18n.t("settings:allowRemoteCallers") });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    expect(onOrchestratorChange).toHaveBeenCalledWith({
+      bindMode: "auto",
+      allowMcpYoloProfiles: false,
+      followAgentLaunch: false,
+      allowRemoteCallers: true,
+    });
+  });
 });

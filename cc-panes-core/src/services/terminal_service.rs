@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 mod create_session;
 mod exit_waiter;
+mod extra_mcp;
 mod input;
 mod launch_command;
 mod launch_lifecycle;
@@ -60,6 +61,7 @@ mod status_inference;
 mod termination;
 
 // 子模块之间经由这里互相引用。
+use extra_mcp::*;
 use input::*;
 use launch_command::*;
 use launch_lifecycle::*;

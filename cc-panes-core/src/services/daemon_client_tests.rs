@@ -353,6 +353,7 @@ fn test_create_request() -> CreateSessionRequest {
         extra_env: None,
         ssh: None,
         wsl: None,
+        extra_mcp_servers: Vec::new(),
     }
 }
 
@@ -1002,6 +1003,31 @@ fn create_session_body_carries_app_resource_dir_only_when_known() {
         "/Applications/CC-Panes.app/Contents/Resources"
     );
     assert_eq!(value["projectPath"], "/repo");
+}
+
+/// device / daemon 客户端发出的创建请求体带上 `extraMcpServers`（Mac → 远程设备）。
+#[test]
+fn create_session_body_carries_extra_mcp_servers() {
+    let mut request = test_create_request();
+    request
+        .extra_mcp_servers
+        .push(crate::models::ExtraMcpServer {
+            name: "ccpanes-mac".to_string(),
+            url: "http://192.168.1.2:4000/mcp".to_string(),
+            headers: std::collections::BTreeMap::from([(
+                "Authorization".to_string(),
+                "Bearer mac-token".to_string(),
+            )]),
+        });
+    let body = create_session_body(&request, None).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["extraMcpServers"][0]["name"], "ccpanes-mac");
+    assert_eq!(
+        value["extraMcpServers"][0]["headers"]["Authorization"],
+        "Bearer mac-token"
+    );
+    let without = create_session_body(&test_create_request(), None).unwrap();
+    assert!(!without.contains("extraMcpServers"));
 }
 
 #[test]

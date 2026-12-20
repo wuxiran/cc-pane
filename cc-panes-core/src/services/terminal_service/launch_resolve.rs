@@ -75,6 +75,8 @@ pub(super) struct LaunchMcp {
     pub(super) allowed_mcp_server_ids: Vec<String>,
     pub(super) disable_unlisted_mcp_servers: bool,
     pub(super) selected_mcp_config_toml: String,
+    /// 调用方附加的 HTTP MCP（已校验、已按 CLI 能力过滤），本机 / WSL 分支各自并进去。
+    pub(super) extra_mcp: ExtraMcpInjection,
 }
 
 pub(super) struct LaunchSkills {
@@ -319,6 +321,7 @@ impl TerminalService {
         scope: &LaunchScope<'_>,
         launch_profile_id: Option<&str>,
         skip_mcp: bool,
+        extra_mcp_servers: &[crate::models::ExtraMcpServer],
         adapter_options: &mut HashMap<String, serde_json::Value>,
     ) -> Result<LaunchMcp> {
         let LaunchScope {
@@ -437,6 +440,19 @@ impl TerminalService {
         let disable_unlisted_mcp_servers = launch_profile_isolates_mcp(resolved_profile.as_ref());
         let selected_mcp_config_toml =
             selected_shared_mcp_config_toml_for_codex(&allowed_mcp_server_ids, &shared_mcp_config);
+        let extra_mcp = ExtraMcpInjection::resolve(
+            extra_mcp_servers,
+            ExtraMcpScope {
+                skip_mcp: effective_skip_mcp,
+                cli_tool: cli_tool.as_id(),
+                runtime_kind,
+                injection_profile: &injection_profile,
+                existing_names: already_injected_mcp_names(
+                    &effective_shared_mcp_urls,
+                    &workspace_mcp_servers,
+                ),
+            },
+        );
         Ok(LaunchMcp {
             effective_skip_mcp,
             effective_skip_ccpanes_mcp,
@@ -451,6 +467,7 @@ impl TerminalService {
             allowed_mcp_server_ids,
             disable_unlisted_mcp_servers,
             selected_mcp_config_toml,
+            extra_mcp,
         })
     }
 

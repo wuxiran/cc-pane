@@ -346,6 +346,7 @@ fn runner_request(
         extra_env: Some(profile.env.clone()),
         ssh: runtime.ssh.clone(),
         wsl: runtime.wsl.clone(),
+        extra_mcp_servers: Vec::new(),
     }
 }
 

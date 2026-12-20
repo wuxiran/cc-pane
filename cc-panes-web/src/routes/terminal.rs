@@ -215,6 +215,9 @@ pub struct PartialCreateSessionRequest {
     pub ssh: Option<SshConnectionInfo>,
     #[serde(default)]
     pub wsl: Option<cc_panes_core::models::WslLaunchInfo>,
+    /// 调用方附加的 HTTP MCP（只作用于这一次启动；校验在 core 创建会话时做）。
+    #[serde(default)]
+    pub extra_mcp_servers: Vec<cc_panes_core::models::ExtraMcpServer>,
 }
 
 #[derive(Serialize)]
@@ -307,6 +310,7 @@ pub async fn create_session(
         extra_env: req.core.extra_env,
         ssh: req.core.ssh,
         wsl: req.core.wsl,
+        extra_mcp_servers: req.core.extra_mcp_servers,
     });
 
     // 同一个对话只跑一份：检查 → 创建 → 绑定启动记录全程持有该对话的锁，

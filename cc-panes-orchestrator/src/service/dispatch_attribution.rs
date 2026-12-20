@@ -32,6 +32,10 @@ impl DispatchCaller {
 
 /// MCP 地址上的 `acpChatId=`（URL 编码）→ 调用方对话 id。
 pub fn caller_chat_id_from_extensions(extensions: &Extensions) -> Option<String> {
+    // 访客调用方的身份只有授权里的 launchId，URL 上的对话 id 不认。
+    if caller_guest_from_extensions(extensions).is_some() {
+        return None;
+    }
     extensions
         .get::<http::request::Parts>()
         .and_then(|parts| parts.uri.query())

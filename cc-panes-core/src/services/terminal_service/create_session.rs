@@ -53,6 +53,7 @@ impl TerminalService {
             ssh,
             wsl,
             None,
+            &[],
             None,
         )
         .map(|outcome| outcome.session_id)
@@ -84,6 +85,7 @@ impl TerminalService {
         ssh: Option<&SshConnectionInfo>,
         wsl: Option<&WslLaunchInfo>,
         launch_cwd: Option<&str>,
+        extra_mcp_servers: &[crate::models::ExtraMcpServer],
         publisher: Option<&crate::services::terminal_backend::SessionPublisher>,
     ) -> Result<CreateSessionOutcome> {
         // 归一化前端遗留哨兵："new"/空串都视为「新会话」（避免 `--resume new`，
@@ -211,8 +213,13 @@ impl TerminalService {
             mut redact_route,
         } = self.resolve_launch_credentials(&scope, &provider_plan, extra_env)?;
         scope.stage(None, "launch.provider.resolved", "ok");
-        let mcp =
-            self.resolve_launch_mcp(&scope, launch_profile_id, skip_mcp, &mut adapter_options)?;
+        let mcp = self.resolve_launch_mcp(
+            &scope,
+            launch_profile_id,
+            skip_mcp,
+            extra_mcp_servers,
+            &mut adapter_options,
+        )?;
         let sync_project_hooks =
             LaunchProfileService::should_sync_project_hooks_for_profile(resolved_profile.as_ref());
         // per-launch YOLO 覆盖：Some = 请求显式指定，None = 跟随 profile 解析值
@@ -323,6 +330,7 @@ impl TerminalService {
             allowed_mcp_server_ids: &mcp.allowed_mcp_server_ids,
             disable_unlisted_mcp_servers: mcp.disable_unlisted_mcp_servers,
             selected_mcp_config_toml: &mcp.selected_mcp_config_toml,
+            extra_mcp: &mcp.extra_mcp,
         };
         let LaunchCommand {
             cwd,

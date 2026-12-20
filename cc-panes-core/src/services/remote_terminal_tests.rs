@@ -192,3 +192,153 @@ fn registry_persists_and_drops_sessions_of_removed_devices() {
     assert!(reloaded.is_empty());
     assert!(RemoteSessionRouter::new(path, directory(&devices)).is_empty());
 }
+
+#[derive(Default)]
+struct RecordingHook {
+    events: Mutex<Vec<String>>,
+}
+
+impl RemoteSessionReleaseHook for RecordingHook {
+    fn launch_released(&self, launch_id: &str) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("launch:{launch_id}"));
+    }
+    fn device_forgotten(&self, device_id: &str) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("device:{device_id}"));
+    }
+}
+
+/// 只认一个本地 launchId 的本地后端（反查用）。
+struct LocalLaunches;
+
+impl TerminalBackend for LocalLaunches {
+    fn create_session(&self, _request: CreateSessionRequest) -> AppResult<String> {
+        Ok("unused".to_string())
+    }
+    fn write(&self, _session_id: &str, _data: &str) -> AppResult<()> {
+        Ok(())
+    }
+    fn submit_text_to_session(&self, _session_id: &str, _text: &str) -> AppResult<()> {
+        Ok(())
+    }
+    fn resize(&self, _session_id: &str, _cols: u16, _rows: u16) -> AppResult<()> {
+        Ok(())
+    }
+    fn kill(&self, _session_id: &str) -> AppResult<()> {
+        Ok(())
+    }
+    fn get_all_status(&self) -> AppResult<Vec<SessionStatusInfo>> {
+        Ok(Vec::new())
+    }
+    fn get_session_status(&self, _session_id: &str) -> AppResult<Option<SessionStatusInfo>> {
+        Ok(None)
+    }
+    fn get_session_output(&self, session_id: &str, _lines: usize) -> AppResult<SessionOutput> {
+        Ok(SessionOutput {
+            session_id: session_id.to_string(),
+            lines: Vec::new(),
+            exited: None,
+            retained: None,
+        })
+    }
+    fn get_session_replay_snapshot(
+        &self,
+        _session_id: &str,
+    ) -> AppResult<Option<TerminalReplaySnapshot>> {
+        Ok(None)
+    }
+    fn find_session_id_by_launch_id(&self, launch_id: &str) -> AppResult<Option<String>> {
+        Ok((launch_id == "local-launch").then(|| "local-session".to_string()))
+    }
+}
+
+fn direct_device(devices: &Arc<DeviceService>, name: &str) -> String {
+    devices
+        .add(DeviceAddRequest {
+            name: name.into(),
+            connection: DeviceConnection::Direct {
+                base_url: "http://100.64.0.2:18765".into(),
+            },
+            token: Some("ccp_dev_x".into()),
+        })
+        .expect("device")
+        .id
+}
+
+#[test]
+fn launch_map_persists_separately_and_resolves_through_routing_backend() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let devices = devices(dir.path());
+    let device = direct_device(&devices, "box");
+    let path = dir.path().join(REMOTE_SESSIONS_FILE);
+    let router = RemoteSessionRouter::new(path.clone(), directory(&devices));
+    router.register("remote-session", &device);
+    router.register_launch("remote-launch", "remote-session");
+
+    // 旧文件格式不变：仍是 会话 id → 设备 id
+    let sessions: HashMap<String, String> =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(dir.path().join(REMOTE_SESSION_LAUNCHES_FILE).exists());
+
+    // 重启后仍能反查；本地优先
+    let router = Arc::new(RemoteSessionRouter::new(path, directory(&devices)));
+    let routing = RoutingTerminalBackend::new(Arc::new(LocalLaunches), router.clone());
+    assert_eq!(
+        routing
+            .find_session_id_by_launch_id("remote-launch")
+            .unwrap()
+            .as_deref(),
+        Some("remote-session")
+    );
+    assert_eq!(
+        routing
+            .find_session_id_by_launch_id("local-launch")
+            .unwrap()
+            .as_deref(),
+        Some("local-session")
+    );
+    assert_eq!(routing.find_session_id_by_launch_id("nope").unwrap(), None);
+
+    // 会话解除登记后 launchId 不再命中
+    router.unregister("remote-session");
+    assert_eq!(router.session_for_launch("remote-launch"), None);
+}
+
+#[test]
+fn unregister_and_forget_device_notify_release_hook() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let devices = devices(dir.path());
+    let device = direct_device(&devices, "box");
+    let router =
+        RemoteSessionRouter::new(dir.path().join(REMOTE_SESSIONS_FILE), directory(&devices));
+    let hook = Arc::new(RecordingHook::default());
+    router.set_release_hook(hook.clone());
+
+    router.register("s1", &device);
+    router.register_launch("l1", "s1");
+    router.register("s2", &device);
+    router.register_launch("l2", "s2");
+    router.register("s3", &device); // 没有 launchId（如 attach 来的）
+
+    router.unregister("s3");
+    router.unregister("s1");
+    assert_eq!(*hook.events.lock().unwrap(), ["launch:l1"]);
+
+    router.forget_device(&device);
+    assert_eq!(
+        *hook.events.lock().unwrap(),
+        ["launch:l1".to_string(), format!("device:{device}")]
+    );
+    assert_eq!(router.session_for_launch("l2"), None);
+    let launches: HashMap<String, String> = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join(REMOTE_SESSION_LAUNCHES_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert!(launches.is_empty());
+}

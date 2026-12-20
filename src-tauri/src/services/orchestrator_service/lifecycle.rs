@@ -20,7 +20,31 @@ pub fn resolve_bind_decision(
     workspace_service: &WorkspaceService,
     launch_history_service: &LaunchHistoryService,
 ) -> OrchestratorBindDecision {
-    let mode = settings_service.get_settings().orchestrator.bind_mode;
+    resolve_bind_exposure(settings_service, workspace_service, launch_history_service).decision
+}
+
+/// [`resolve_bind_decision`] 再叠加 `orchestrator.allowRemoteCallers`：开且原本只绑回环时改绑
+/// 0.0.0.0，并给出来源地址策略（非回环只认 `/mcp` 访客令牌）。开关关时决策与旧行为相同。
+pub fn resolve_bind_exposure(
+    settings_service: &SettingsService,
+    workspace_service: &WorkspaceService,
+    launch_history_service: &LaunchHistoryService,
+) -> orchestrator_bind::RemoteCallerExposure {
+    let orchestrator = settings_service.get_settings().orchestrator;
+    let base = resolve_base_bind_decision(
+        &orchestrator.bind_mode,
+        workspace_service,
+        launch_history_service,
+    );
+    orchestrator_bind::expose_for_remote_callers(base, orchestrator.allow_remote_callers)
+}
+
+fn resolve_base_bind_decision(
+    mode: &str,
+    workspace_service: &WorkspaceService,
+    launch_history_service: &LaunchHistoryService,
+) -> OrchestratorBindDecision {
+    let mode = mode.to_string();
     let mirrored = wsl_networking_mirrored();
     let wsl_signal = if mode == "auto" {
         Some(wsl_usage_detected(
@@ -334,14 +358,18 @@ impl OrchestratorService {
             .unwrap_or_else(|error| error.into_inner()) = Some(cancel_tx);
         let app_paths_for_config = inputs.app_paths.clone();
 
-        let bind = resolve_bind_decision(
+        let exposure = resolve_bind_exposure(
             &inputs.settings_service,
             &inputs.workspace_service,
             &inputs.launch_history_service,
         );
+        let remote_peers = cc_panes_orchestrator::remote_access::RemotePeerPolicy {
+            guest_only_remote: exposure.guest_only_remote,
+        };
+        let bind = exposure.decision;
         info!(
-            "[orchestrator] bind decision: host={} mode={} ({})",
-            bind.host, bind.mode, bind.reason
+            "[orchestrator] bind decision: host={} mode={} ({}) guest_only_remote={}",
+            bind.host, bind.mode, bind.reason, remote_peers.guest_only_remote
         );
         let (ui, notifier) = self.tauri_ui_ports(&inputs);
         update_orchestrator_status(&self.status, ui.as_ref(), |status| {
@@ -354,7 +382,8 @@ impl OrchestratorService {
         });
         let bind_host = bind.host;
         let desktop_late = ports::DesktopLateServices::from_tauri(&inputs.app_handle);
-        let state = self.assemble_state(&inputs, ui, notifier, &desktop_late);
+        let mut state = self.assemble_state(&inputs, ui, notifier, &desktop_late);
+        state.remote_peers = remote_peers;
 
         // 状态机 listener：状态回写 + 通知，然后 worker report 补投（顺序见
         // `install_transition_listeners`）。
@@ -666,7 +695,12 @@ impl OrchestratorService {
                     };
                     let serve_result = host_coordinator::serve_term(
                         std::future::IntoFuture::into_future(
-                            axum::serve(listener, app).with_graceful_shutdown(stop_signal),
+                            // 来源地址（`ConnectInfo`）供 `mcp_auth_middleware` 判定远程调用方。
+                            axum::serve(
+                                listener,
+                                app.into_make_service_with_connect_info::<SocketAddr>(),
+                            )
+                            .with_graceful_shutdown(stop_signal),
                         ),
                         term_lost.clone(),
                         on_lost,
@@ -775,6 +809,9 @@ impl OrchestratorService {
             retry_gate: self.retry_gate.clone(),
             token: self.token.clone(),
             bridge_token: self.bridge_token.clone(),
+            guest_tokens: self.guest_tokens.clone(),
+            // 只有 `start()` 按绑定决策收紧；UI 提供者状态不监听端口。
+            remote_peers: Default::default(),
             started_at: self.started_at,
             local_terminal_service: inputs.local_terminal_service.clone(),
             terminal_backend: Arc::new(DesktopSessionBackend::new(

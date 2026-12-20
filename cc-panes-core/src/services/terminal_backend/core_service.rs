@@ -32,6 +32,7 @@ fn create_core_session(
         request.ssh.as_ref(),
         request.wsl.as_ref(),
         request.launch_cwd.as_deref(),
+        &request.extra_mcp_servers,
         publisher,
     )
     .map_err(|error| {

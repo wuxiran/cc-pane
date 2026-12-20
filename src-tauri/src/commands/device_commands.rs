@@ -6,6 +6,7 @@
 //! - 直连设备：访问用户填写的地址（局域网 / Tailscale）
 
 mod approvals;
+mod remote_caller;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use cc_panes_core::utils::AppPaths;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::services::{OrchestratorService, SettingsService};
 use crate::utils::{AppError, AppResult};
 
 pub const DEVICE_DEPLOY_PROGRESS_EVENT: &str = "device-deploy-progress";
@@ -101,19 +103,49 @@ pub async fn device_remove(
 ///
 /// 只负责创建和登记路由；前端随后用 `adoptSession` 打开标签，经现有恢复路径
 /// （`get_terminal_recovery_snapshot`）接上输出流，与重连本机会话走同一条路。
+///
+/// 开了 `orchestrator.allowRemoteCallers` 且是 direct 设备时，顺带给会话加一条回连本机
+/// 编排的 MCP（访客令牌，见 `remote_caller`）；创建失败即吊销该令牌。
 #[tauri::command]
 pub async fn device_create_session(
     id: String,
-    request: CreateSessionRequest,
+    mut request: CreateSessionRequest,
     router: State<'_, Arc<RemoteSessionRouter>>,
+    settings: State<'_, Arc<SettingsService>>,
+    orchestrator: State<'_, Arc<OrchestratorService>>,
+    app_paths: State<'_, Arc<AppPaths>>,
 ) -> AppResult<String> {
     let router = router.inner().clone();
+    let orchestrator = orchestrator.inner().clone();
+    let app_paths = app_paths.inner().clone();
+    let allow_remote_callers = settings.get_settings().orchestrator.allow_remote_callers;
     let backend = router.device_backend(&id);
-    let session_id = tauri::async_runtime::spawn_blocking(move || backend.create_session(request))
-        .await
-        .map_err(|error| AppError::from(error.to_string()))??;
-    router.register(&session_id, &id);
-    Ok(session_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let ctx = remote_caller::RemoteCallerContext::resolve(
+            &router,
+            &orchestrator,
+            app_paths.data_dir(),
+            &id,
+            allow_remote_callers,
+        );
+        let launch_id = remote_caller::attach(&ctx, &id, &mut request);
+        let session_id = match backend.create_session(request) {
+            Ok(session_id) => session_id,
+            Err(error) => {
+                if let Some(launch_id) = &launch_id {
+                    remote_caller::revoke(&orchestrator, launch_id);
+                }
+                return Err(error);
+            }
+        };
+        router.register(&session_id, &id);
+        if let Some(launch_id) = &launch_id {
+            router.register_launch(launch_id, &session_id);
+        }
+        Ok(session_id)
+    })
+    .await
+    .map_err(|error| AppError::from(error.to_string()))?
 }
 
 /// 把设备上已在运行的会话登记到本机，随后由前端 `adoptSession` 打开。
@@ -339,13 +371,23 @@ fn friendly_computer_name() -> Option<String> {
     None
 }
 
+/// 给人看的本机名（同 [`LocalDeviceInfo::hostname`]）。
+fn local_display_name_opt() -> Option<String> {
+    friendly_computer_name()
+        .or_else(sysinfo::System::host_name)
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// 同上，取不到时用 [`local_hostname`] 的兜底名。
+fn local_display_name() -> String {
+    local_display_name_opt().unwrap_or_else(local_hostname)
+}
+
 #[tauri::command]
 pub async fn get_local_device_info() -> AppResult<LocalDeviceInfo> {
     blocking(|| {
-        let hostname = friendly_computer_name()
-            .or_else(sysinfo::System::host_name)
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty());
+        let hostname = local_display_name_opt();
         let os = sysinfo::System::long_os_version()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| std::env::consts::OS.to_string());

@@ -36,6 +36,7 @@ fn missing_fields_fall_back_to_defaults() {
     assert!(!parsed.allow_mcp_yolo_profiles);
     assert!(!parsed.follow_agent_launch);
     assert!(!parsed.lease_enforce);
+    assert!(!parsed.allow_remote_callers);
     assert_eq!(parsed.host, "desktop");
     assert_eq!(
         parsed.host_mode_with_env(None),
@@ -113,4 +114,20 @@ fn invalid_bind_mode_is_repaired() {
     };
     settings.merge_missing_defaults();
     assert_eq!(settings.bind_mode, "auto");
+}
+
+#[test]
+fn allow_remote_callers_is_camel_case_and_off_by_default() {
+    assert!(!OrchestratorSettings::default().allow_remote_callers);
+    let parsed: OrchestratorSettings =
+        serde_json::from_value(serde_json::json!({ "allowRemoteCallers": true })).unwrap();
+    assert!(parsed.allow_remote_callers);
+    let json = serde_json::to_string(&parsed).unwrap();
+    assert!(json.contains("\"allowRemoteCallers\":true"));
+    let stored = toml::to_string(&parsed).unwrap();
+    assert!(
+        toml::from_str::<OrchestratorSettings>(&stored)
+            .unwrap()
+            .allow_remote_callers
+    );
 }
