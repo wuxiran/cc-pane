@@ -335,6 +335,7 @@
     "noWorkspaces": "No workspaces yet — add one in the sidebar first",
     "attachRemote": "SSH machines cannot read local files; attachments will not be sent",
     "attach": "Add files",
+    "environment": "Launch environment",
     "machine": "Machine",
     "machineLocal": "This computer"
   },

@@ -335,6 +335,7 @@
     "noWorkspaces": "还没有工作空间，先在侧栏添加一个",
     "attachRemote": "SSH 机器读不到本机文件，附件不会发过去",
     "attach": "添加文件",
+    "environment": "启动环境",
     "machine": "机器",
     "machineLocal": "本机"
   },

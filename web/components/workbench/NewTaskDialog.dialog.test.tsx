@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { useCallback, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useSshMachinesStore, useWorkspacesStore } from "@/stores";
+import { useLaunchProfilesStore, useProvidersStore, useSshMachinesStore, useWorkspacesStore } from "@/stores";
 import type { Workspace } from "@/types";
 import type { TaskThread } from "@/types/workbench";
 
@@ -27,7 +27,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 vi.mock("@/components/panes/terminalClipboard", () => ({ resolveTerminalPastePayload: hoisted.resolvePaste }));
 vi.mock("@/components/panes/terminalDrop", () => ({ isDropInsideTerminalHost: () => true }));
-vi.mock("@/hooks/useCliTools", () => ({ useCliTools: () => ({ installedTools: [{ id: "claude", displayName: "Claude" }] }) }));
+vi.mock("@/hooks/useCliTools", () => ({ useCliTools: () => ({ installedTools: [{ id: "claude", displayName: "Claude" }], tools: [] }) }));
 // 附件状态换成最小桩：只关心拖放 / 粘贴把哪些路径交给了附件摄取。
 vi.mock("@/components/agentchat/useComposerAttachments", () => ({
   useComposerAttachments: () => {
@@ -72,6 +72,40 @@ describe("NewTaskDialog 机器与附件", () => {
     hoisted.attachPaths.mockReset();
     useWorkspacesStore.setState({ workspaces, expandedWorkspaceId: null });
     useSshMachinesStore.setState({ machines: [] });
+    useProvidersStore.setState({ providers: [{ id: "prov-a", name: "公司 API", providerType: "anthropic", accounts: [] }] } as never);
+    useLaunchProfilesStore.setState({ profiles: [{ id: "lp-1", name: "严格模式", targetTools: [] }] } as never);
+  });
+
+  it("启动环境：默认跟随绑定，不改工作空间解析出的供应商", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderDialog();
+    expect(screen.getByLabelText("Provider 模式")).toHaveValue("inherit");
+    fireEvent.change(screen.getByLabelText("标题"), { target: { value: "t" } });
+    fireEvent.change(screen.getByLabelText("第一句话（可选）"), { target: { value: "开始" } });
+    await user.click(screen.getByRole("button", { name: "创建并开始" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    const launch = onSubmit.mock.calls[0][0].launch;
+    expect(launch.providerSelection).toBe("inherit");
+    expect(launch.launchProfileId).toBeUndefined();
+  });
+
+  it("启动环境：指定供应商和启动档后带进启动参数；没选具体供应商不能创建", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderDialog();
+    fireEvent.change(screen.getByLabelText("标题"), { target: { value: "t" } });
+    fireEvent.change(screen.getByLabelText("第一句话（可选）"), { target: { value: "开始" } });
+    fireEvent.change(screen.getByLabelText("Provider 模式"), { target: { value: "explicit" } });
+    expect(screen.getByRole("button", { name: "创建并开始" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "prov-a" } });
+    fireEvent.change(screen.getByLabelText("启动配置"), { target: { value: "lp-1" } });
+    await user.click(screen.getByRole("button", { name: "创建并开始" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].launch).toEqual(expect.objectContaining({
+      providerSelection: "explicit",
+      providerId: "prov-a",
+      launchProfileId: "lp-1",
+      path: "/ws/mac",
+    }));
   });
 
   it("选的是工作空间：本机启动在工作空间根目录，任务按工作空间归组", async () => {

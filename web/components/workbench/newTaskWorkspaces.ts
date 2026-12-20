@@ -2,7 +2,7 @@
  * 新建任务弹窗选的是「工作空间」：会话在工作空间根目录起，和侧栏工作空间右键「在 Claude / Codex 中打开」
  * 是同一条启动链（`resolveWorkspaceLaunchOptions`），这里只是把它按机器摊开给弹窗用。
  */
-import type { CliTool, OpenTerminalOptions, SshMachine, Workspace, WorkspaceLaunchEnvironment } from "@/types";
+import type { CliTool, LaunchProviderSelection, OpenTerminalOptions, SshMachine, Workspace, WorkspaceLaunchEnvironment } from "@/types";
 import type { TerminalRuntimeKind } from "@/components/panes/terminalDropPaths";
 import { machineOf, machineOfPath, type MachineRef } from "@/lib/workbench/machine";
 import {
@@ -108,4 +108,39 @@ export function preferredSelection(
     ?? own.find((option) => option.isDefault)
     ?? own[0];
   return { workspaceId, machineKey: pick.machine.key };
+}
+
+/** 新建任务弹窗里选的启动环境：与启动器同一组字段（供应商模式 / 供应商 / 账号 / 启动档）。 */
+export interface NewTaskEnv {
+  providerSelection: LaunchProviderSelection;
+  providerId?: string;
+  providerAccountId?: string;
+  launchProfileId?: string;
+}
+
+export const INHERIT_ENV: NewTaskEnv = { providerSelection: "inherit" };
+
+/** 选了「指定供应商」却没选具体哪个：不能启动。 */
+export function envIncomplete(env: NewTaskEnv): boolean {
+  return env.providerSelection === "explicit" && !env.providerId?.trim();
+}
+
+/**
+ * 把选的环境叠到工作空间解析出的启动参数上：
+ * - 跟随绑定：供应商沿用工作空间 / 项目绑定（launch 里原有的）；
+ * - 指定供应商：换成选的供应商和账号；
+ * - 不用供应商：清掉供应商和账号；
+ * 启动档选了就覆盖，空着跟随绑定。
+ */
+export function applyNewTaskEnv(launch: NewTaskLaunch, env: NewTaskEnv): NewTaskLaunch {
+  const next: NewTaskLaunch = { ...launch, providerSelection: env.providerSelection };
+  if (env.providerSelection === "explicit") {
+    next.providerId = env.providerId;
+    next.providerAccountId = env.providerAccountId;
+  } else if (env.providerSelection === "none") {
+    next.providerId = undefined;
+    next.providerAccountId = undefined;
+  }
+  if (env.launchProfileId) next.launchProfileId = env.launchProfileId;
+  return next;
 }
