@@ -32,6 +32,11 @@ export interface OrchestratorSettings {
   leaderReviewsWorkerPermissions?: boolean;
   /** 编排宿主租约强制（docs/123 S1）：默认关；S1 开关都只记日志、不拦截。暂无设置界面。 */
   leaseEnforce?: boolean;
+  /**
+   * 允许别的电脑上由本机启动的会话回连本机编排 MCP（docs/111 direct 设备）。默认关；
+   * 开启后监听 0.0.0.0，原本只绑回环时非回环来源只认 `/mcp` 访客令牌。下次编排启动生效。暂无设置界面。
+   */
+  allowRemoteCallers?: boolean;
 }
 
 /** Orchestrator 运行状态（get_orchestrator_status） */

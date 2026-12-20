@@ -582,6 +582,33 @@ pub fn sender_label(
     }
 }
 
+/// 访客调用方（远程电脑上的会话，见 `crate::guest_tokens`）的来源头：本机面板树里找得到
+/// 它的标签时仍按 [`sender_label`]，否则显示「<授权名> (remote) · launchId=…」。
+pub fn caller_sender_label(
+    locations: Option<&[TabLocation]>,
+    caller_launch_id: Option<&str>,
+    caller_session_id: Option<&str>,
+    guest: Option<&crate::remote_access::GuestCaller>,
+) -> String {
+    match guest {
+        Some(guest)
+            if caller_tab_location(locations, caller_launch_id, caller_session_id).is_none() =>
+        {
+            let label = sanitize_sender_title(&guest.label);
+            let label = if label.is_empty() {
+                sanitize_sender_title(&guest.device_id)
+            } else {
+                label
+            };
+            format!(
+                "{label} (remote) · launchId={}",
+                sanitize_header_field(&guest.launch_id, None)
+            )
+        }
+        _ => sender_label(locations, caller_launch_id, caller_session_id),
+    }
+}
+
 /// 与 `[leader-directive] …` 同形：来源头和正文同一行开头，纯 shell 目标也不会把
 /// 来源头当成一条独立命令执行。正文须先经 [`sanitize_message_body`]。
 pub fn compose_tab_message(sender: &str, body: &str) -> String {
@@ -759,10 +786,12 @@ pub async fn message_tab(
     if caller_session.as_deref() == Some(target.session_id.as_str()) {
         return format!("错误: tab '{tab_id}' 就是调用方自己的会话，不能给自己发消息");
     }
-    let sender = sender_label(
+    let guest = caller_guest_from_extensions(extensions);
+    let sender = caller_sender_label(
         locations.as_deref(),
         caller_launch_id.as_deref(),
         caller_session.as_deref(),
+        guest.as_ref(),
     );
     let route = TabMessageRoute {
         tab_id: tab_id.to_string(),

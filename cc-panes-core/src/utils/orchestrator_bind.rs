@@ -107,6 +107,47 @@ pub fn decide_bind(
     }
 }
 
+/// 回环地址（[`OrchestratorBindDecision::host`] 的取值之一）。
+pub const LOOPBACK_HOST: &str = "127.0.0.1";
+/// 全网卡地址（[`OrchestratorBindDecision::host`] 的取值之一）。
+pub const ALL_INTERFACES_HOST: &str = "0.0.0.0";
+
+/// 「允许远程调用方」（`orchestrator.allowRemoteCallers`）叠加到基础决策之后的结果。
+#[derive(Debug, Clone)]
+pub struct RemoteCallerExposure {
+    /// 实际要用的绑定决策。
+    pub decision: OrchestratorBindDecision,
+    /// 端口**只因**本开关才对外开放：非回环来源只接受 `/mcp` 上的访客令牌。
+    /// bindMode=all、auto 命中 WSL 等原本就绑 0.0.0.0 的情况为 false，保持旧行为。
+    pub guest_only_remote: bool,
+}
+
+/// 纯函数：开关关 → 决策原样（与旧行为逐字相同）；开且原决策是回环 → 改绑 0.0.0.0，
+/// 并要求非回环来源只能用访客令牌；开但原决策已是 0.0.0.0 → 决策原样、不加限制。
+pub fn expose_for_remote_callers(
+    base: OrchestratorBindDecision,
+    allow_remote_callers: bool,
+) -> RemoteCallerExposure {
+    if !allow_remote_callers || base.host != LOOPBACK_HOST {
+        return RemoteCallerExposure {
+            decision: base,
+            guest_only_remote: false,
+        };
+    }
+    let reason = format!(
+        "{}; allowRemoteCallers: all interfaces, remote peers limited to guest tokens on /mcp",
+        base.reason
+    );
+    RemoteCallerExposure {
+        decision: OrchestratorBindDecision {
+            host: ALL_INTERFACES_HOST.to_string(),
+            reason,
+            ..base
+        },
+        guest_only_remote: true,
+    }
+}
+
 /// WSL 使用信号的启动历史一半只看最近这么多次启动（桌面与 daemon 宿主同一条规则）。
 pub const WSL_SIGNAL_RECENT_LAUNCHES: usize = 500;
 

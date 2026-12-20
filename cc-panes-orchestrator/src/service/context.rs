@@ -70,6 +70,10 @@ pub struct AppState {
     pub token: crate::token::OrchestratorToken,
     /// cc-panes-web 代理专用的桥令牌（不注入任何会话，见 `bridge_auth`）。
     pub bridge_token: crate::token::OrchestratorToken,
+    /// 远程调用方的访客令牌（只对 `/mcp` 有效，身份固定为授权里的 launchId）。
+    pub guest_tokens: Arc<crate::guest_tokens::GuestTokenRegistry>,
+    /// 来源地址策略：端口只因 `allowRemoteCallers` 对外开放时，非回环来源只认访客令牌。
+    pub remote_peers: crate::remote_access::RemotePeerPolicy,
     pub started_at: u64,
     pub local_terminal_service: Arc<TerminalService>,
     /// 终端后端 + 建会话边界（docs/123 S6 第二片，复用 S5 的 `LaunchSessionBackend` 端口）：

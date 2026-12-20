@@ -111,6 +111,10 @@ impl AppStateTestExt for AppState {
             retry_gate: Arc::new(dispatch_retry::RetryGate::default()),
             token: crate::services::OrchestratorToken::new("test-token".to_string()),
             bridge_token: crate::services::OrchestratorToken::new("test-bridge".to_string()),
+            guest_tokens: Arc::new(
+                cc_panes_orchestrator::guest_tokens::GuestTokenRegistry::in_memory(),
+            ),
+            remote_peers: Default::default(),
             started_at: 0,
             local_terminal_service,
             terminal_backend: Arc::new(DesktopSessionBackend::new(
