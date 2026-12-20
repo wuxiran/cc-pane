@@ -2,6 +2,9 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Folder, Loader2, Plus, SquareTerminal } from "lucide-react";
 import {
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { toast } from "@/components/ui/toast";
@@ -58,33 +61,50 @@ export function RemoteProjectRow({ workspace, project, tools, actions }: {
 }) {
   const { t } = useTranslation("sidebar");
   const name = remoteProjectName(project.path, project.alias);
+  const idle = actions.busy === null;
+  // 右键与 + 下拉同一份菜单：本机项目靠右键启动，远程项目不给右键会被当成坏了。
   return (
-    <div className="group/project flex min-w-0 items-center gap-1.5 rounded px-2 py-1 hover:bg-[var(--app-hover)]" title={project.path}>
-      {actions.busy === `new:${project.id}`
-        ? <Loader2 className="size-3 shrink-0 animate-spin" />
-        : <Folder className="size-3 shrink-0 text-[var(--app-text-tertiary)]" />}
-      <span className="truncate text-[var(--app-text-secondary)]">{name}</span>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button type="button" title={t("devices.newSession")} aria-label={t("devices.launchProject", { name })}
-            disabled={actions.busy !== null}
-            className="ml-auto flex size-5 shrink-0 items-center justify-center rounded text-[var(--app-text-secondary)] hover:bg-[var(--app-active)] disabled:opacity-50">
-            <Plus className="size-3.5" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          {tools.map((tool) => (
-            <DropdownMenuItem key={tool.id} onSelect={() => void actions.launch(workspace, project, tool.id)}>
-              {tool.displayName ?? tool.id}
-            </DropdownMenuItem>
-          ))}
-          {tools.length > 0 && <DropdownMenuSeparator />}
-          <DropdownMenuItem onSelect={() => void actions.launch(workspace, project, "none")}>
-            {t("devices.shell")}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div className="group/project flex min-w-0 items-center gap-1.5 rounded px-2 py-1 hover:bg-[var(--app-hover)]" title={project.path}>
+          {actions.busy === `new:${project.id}`
+            ? <Loader2 className="size-3 shrink-0 animate-spin" />
+            : <Folder className="size-3 shrink-0 text-[var(--app-text-tertiary)]" />}
+          <span className="truncate text-[var(--app-text-secondary)]">{name}</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" title={t("devices.newSession")} aria-label={t("devices.launchProject", { name })}
+                disabled={actions.busy !== null}
+                className="ml-auto flex size-5 shrink-0 items-center justify-center rounded text-[var(--app-text-secondary)] hover:bg-[var(--app-active)] disabled:opacity-50">
+                <Plus className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {tools.map((tool) => (
+                <DropdownMenuItem key={tool.id} onSelect={() => void actions.launch(workspace, project, tool.id)}>
+                  {tool.displayName ?? tool.id}
+                </DropdownMenuItem>
+              ))}
+              {tools.length > 0 && <DropdownMenuSeparator />}
+              <DropdownMenuItem onSelect={() => void actions.launch(workspace, project, "none")}>
+                {t("devices.shell")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        {tools.map((tool) => (
+          <ContextMenuItem key={tool.id} disabled={!idle} onSelect={() => void actions.launch(workspace, project, tool.id)}>
+            {tool.displayName ?? tool.id}
+          </ContextMenuItem>
+        ))}
+        {tools.length > 0 && <ContextMenuSeparator />}
+        <ContextMenuItem disabled={!idle} onSelect={() => void actions.launch(workspace, project, "none")}>
+          {t("devices.shell")}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
