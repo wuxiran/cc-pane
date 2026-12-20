@@ -961,6 +961,7 @@ pub(super) fn pi_rpc_request(project_path: &std::path::Path) -> CreateSessionReq
         extra_env: None,
         ssh: None,
         wsl: None,
+        extra_mcp_servers: Vec::new(),
     }
 }
 

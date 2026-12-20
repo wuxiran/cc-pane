@@ -407,6 +407,7 @@ impl LaunchService {
             ),
             ssh: plan.runtime.ssh.clone(),
             wsl: plan.runtime.wsl.clone(),
+            extra_mcp_servers: Vec::new(),
         };
         apply_project_launch_context_to_request(&mut create_request, &plan.context);
         create_request.launch_profile_id = plan.launch_profile_id.clone();

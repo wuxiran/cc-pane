@@ -401,6 +401,41 @@ async fn create_session_maps_web_request_to_core_backend() {
     );
     assert!(created[0].skip_mcp);
     assert_eq!(created[0].initial_prompt.as_deref(), Some("inspect"));
+    assert!(created[0].extra_mcp_servers.is_empty());
+}
+
+#[tokio::test]
+async fn create_session_passes_extra_mcp_servers_to_core_backend() {
+    let backend = Arc::new(MockTerminalBackend::default());
+    let state = test_state(backend.clone());
+
+    // 走真实的 JSON 线格式（camelCase `extraMcpServers`），与 Mac 端 device client 发的一致。
+    let request: CreateSessionRequest = serde_json::from_value(serde_json::json!({
+        "projectPath": "/repo",
+        "cliTool": "claude",
+        "extraMcpServers": [{
+            "name": "ccpanes-mac",
+            "url": "http://192.168.1.2:4000/mcp",
+            "headers": { "Authorization": "Bearer mac-token" }
+        }]
+    }))
+    .expect("parse web request");
+
+    let (status, _) = create_session(State(state), Json(request))
+        .await
+        .expect("create session");
+
+    assert_eq!(status, StatusCode::CREATED);
+    let created = backend.created.lock().unwrap();
+    assert_eq!(created.len(), 1);
+    let extra = &created[0].extra_mcp_servers;
+    assert_eq!(extra.len(), 1);
+    assert_eq!(extra[0].name, "ccpanes-mac");
+    assert_eq!(extra[0].url, "http://192.168.1.2:4000/mcp");
+    assert_eq!(
+        extra[0].headers.get("Authorization").map(String::as_str),
+        Some("Bearer mac-token")
+    );
 }
 
 #[tokio::test]

@@ -433,6 +433,7 @@ fn create_request() -> CreateSessionRequest {
         )])),
         ssh: None,
         wsl: None,
+        extra_mcp_servers: Vec::new(),
     }
 }
 
