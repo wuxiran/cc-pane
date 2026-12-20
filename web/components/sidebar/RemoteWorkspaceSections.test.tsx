@@ -68,6 +68,17 @@ describe("remote workspaces in Explorer", () => {
     });
   });
 
+  it("launches a remote project from the right-click menu like a local one", async () => {
+    const user = userEvent.setup();
+    render(<RemoteWorkspaceSections active />);
+    await user.click(await screen.findByText(win.name));
+    await user.click(await screen.findByText("ERP Team"));
+    fireEvent.contextMenu(screen.getByTitle(project));
+    await user.click(await screen.findByRole("menuitem", { name: "Claude Code" }));
+    expect(startRemoteSession).toHaveBeenCalledWith(win, { path: project, name: "server" },
+      { name: "erp", path: root }, "claude");
+  });
+
   it("keeps duplicate names on different devices separate and hides stale projects when offline", async () => {
     const user = userEvent.setup();
     const other = { ...win, name: "Second", id: "other" };
