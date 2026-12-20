@@ -12,9 +12,15 @@ static PASTE_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PASTE_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"</?pasted_content\b[^>]*>").expect("valid regex"));
-/// 图片占位 `[Image #1]` / `[Image: source: …]`，以及 CC-Panes 自己的截图路径（存过的标题里可能只剩半截）。
+/// 图片占位 `[Image #1]` / `[Image: source: …]`、Codex 的 `<image name=… path="…">` 标签，
+/// 以及 CC-Panes 自己的截图路径（存过的标题里可能只剩半截）。
 static ATTACHMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[Image(?: #\d+|:[^\]]*)\]|\S*[/\\]\.cc-panes(?:-dev)?[/\\]screenshots[/\\]\S*")
+    Regex::new(r#"\[Image(?: #\d+|:[^\]]*)\]|</?image\b(?:[^>"]|"[^"]*"?)*>?|\S*[/\\]\.cc-panes(?:-dev)?[/\\]screenshots[/\\]\S*"#)
+        .expect("valid regex")
+});
+/// 会话 / 标签 / 窗格 ID（`2236b786-…`、`tab-68768c89-…`）：用户贴来指代别的会话，认不出这件事。
+static SESSION_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:(?:tab|pane|layout|launch)-)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
         .expect("valid regex")
 });
 
@@ -63,7 +69,10 @@ pub fn user_text(prompt: &str) -> Option<String> {
 fn first_line(text: &str) -> Option<String> {
     text.lines()
         .filter(|line| !line.trim_start().starts_with("```"))
-        .map(|line| ATTACHMENT.replace_all(line, "").trim().to_string())
+        .map(|line| {
+            let line = ATTACHMENT.replace_all(line, "");
+            SESSION_ID.replace_all(&line, "").trim().to_string()
+        })
         .find(|line| !line.is_empty())
 }
 
@@ -99,6 +108,7 @@ fn is_noise(title: &str) -> bool {
         || is_truncated_preamble(title)
         || PASTE_TAG.is_match(title)
         || ATTACHMENT.is_match(title)
+        || SESSION_ID.is_match(title)
 }
 
 /// 展示用标题：存下的自动标题是噪音时，从会话的 prompt 里重新挑一个；挑不出来就保持原样。

@@ -369,10 +369,85 @@ fn review_of_a_dead_session_is_dropped_once_its_conversation_is_resumed() {
     assert_eq!(state_of(None, &resumed), WorkbenchState::Parked);
     // 旧会话还活着：照常提醒
     assert_eq!(state_of(Some(&idle), &resumed), WorkbenchState::NeedsYou);
-    // 不是同一段对话：旧会话没看过的结果仍要提醒
+    // 不是同一段对话、但旧会话已经不在了：窗格没了，也不再拿「待验收」拉人
     let mut other = resumed.clone();
     other.resume_id = Some("another".into());
-    assert_eq!(state_of(None, &other), WorkbenchState::NeedsYou);
+    assert_eq!(state_of(None, &other), WorkbenchState::Parked);
+}
+
+/// 关掉的会话（标签关了 / kill / 重启后没恢复）不再挂着「需要你 · 待验收」。
+#[test]
+fn closed_session_does_not_keep_asking_for_review() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    svc.note_prompt("s1", Some("做个官网")).unwrap();
+    env.status("s1", SessionStatus::Idle);
+    svc.note_transition("s1", SessionStatus::Thinking, SessionStatus::Idle)
+        .unwrap();
+    assert_eq!(thread_of(&svc, "s1").state, WorkbenchState::NeedsYou);
+    env.remove_status("s1");
+    assert_eq!(thread_of(&svc, "s1").state, WorkbenchState::Parked);
+}
+
+/// 刚 resume 的会话停在输入框，PTY 弱判据报「等输入」（回放的回复以问号结尾）：不是在等你。
+#[test]
+fn waiting_input_without_a_busy_turn_is_not_needs_you() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    svc.note_prompt("s1", Some("迁移到东方通有风险吗")).unwrap();
+    env.status("s1", SessionStatus::WaitingInput);
+    svc.note_transition(
+        "s1",
+        SessionStatus::Initializing,
+        SessionStatus::WaitingInput,
+    )
+    .unwrap();
+    assert_eq!(thread_of(&svc, "s1").state, WorkbenchState::Parked);
+    // 一轮跑到一半停下来等人：照常亮
+    svc.note_transition("s1", SessionStatus::Thinking, SessionStatus::WaitingInput)
+        .unwrap();
+    assert_eq!(thread_of(&svc, "s1").state, WorkbenchState::NeedsYou);
+}
+
+/// 等授权（带工具名）不看是从哪儿进来的，总是算。
+#[test]
+fn permission_wait_counts_even_without_transition() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    svc.note_prompt("s1", Some("a")).unwrap();
+    env.status_full("s1", SessionStatus::WaitingInput, None, Some("Bash"));
+    assert_eq!(thread_of(&svc, "s1").state, WorkbenchState::NeedsYou);
+}
+
+/// resume 续上的会话挂回已归档的卡：卡回到工作台上。
+#[test]
+fn resumed_session_reactivates_archived_task() {
+    let (svc, env) = service();
+    env.agent("old", "claude", "/repo/a");
+    env.with_resume("old", "conv");
+    let id = svc.note_prompt("old", Some("做吧")).unwrap().unwrap();
+    let mut task = svc.repo.get_task(&id).unwrap().unwrap();
+    task.lifecycle = crate::models::workbench::WorkbenchLifecycle::Archived;
+    svc.repo.upsert_task(&task).unwrap();
+    env.remove_status("old");
+
+    env.agent("new", "claude", "/repo/a");
+    env.with_resume("new", "conv");
+    env.history(
+        "new",
+        SessionHistory {
+            first_prompt: Some("做吧".into()),
+            last_prompt: Some("做吧".into()),
+            user_turns: 59,
+        },
+    );
+    env.status("new", SessionStatus::Idle);
+    assert_eq!(svc.reconcile_live().unwrap(), vec![id.clone()]);
+    let task = svc.repo.get_task(&id).unwrap().unwrap();
+    assert_eq!(
+        task.lifecycle,
+        crate::models::workbench::WorkbenchLifecycle::Active
+    );
 }
 
 #[test]
@@ -554,6 +629,8 @@ fn parent_child_two_levels_and_aggregation() {
     env.agent("c1", "claude", "/repo/a");
     svc.attach_session(&child.id, "c1").unwrap();
     env.status("c1", SessionStatus::WaitingInput);
+    svc.note_transition("c1", SessionStatus::Thinking, SessionStatus::WaitingInput)
+        .unwrap();
     let lifted = svc.get_thread(&parent.id).unwrap().unwrap();
     assert_eq!(lifted.state, WorkbenchState::NeedsYou);
     assert_eq!(
@@ -677,6 +754,8 @@ fn thread_serializes_with_contract_field_names() {
     env.agent("s1", "claude", "/repo/a");
     svc.note_prompt("s1", Some("a")).unwrap();
     env.status("s1", SessionStatus::WaitingInput);
+    svc.note_transition("s1", SessionStatus::Thinking, SessionStatus::WaitingInput)
+        .unwrap();
     let json = serde_json::to_value(thread_of(&svc, "s1")).unwrap();
     assert_eq!(json["schema"], "ccpanes.task-thread/1");
     assert_eq!(json["state"], "needs_you");
@@ -750,6 +829,18 @@ fn digest_debounce_skips_second_refresh() {
     let thread = thread_of(&svc, "s1");
     // 没有会话记录时，停在哪退回到最后一条 prompt
     assert_eq!(thread.progress.now.as_deref(), Some("a"));
+}
+
+/// 一轮刚结束又来一轮（或会话记录刚落盘）：输入变了，防抖不能吞掉这次刷新。
+#[test]
+fn digest_debounce_does_not_swallow_changed_input() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    svc.note_prompt("s1", Some("a")).unwrap();
+    assert!(svc.refresh_digest("s1", false).unwrap());
+    svc.note_prompt("s1", Some("b")).unwrap();
+    assert!(svc.refresh_digest("s1", false).unwrap());
+    assert_eq!(thread_of(&svc, "s1").progress.now.as_deref(), Some("b"));
 }
 
 #[test]
