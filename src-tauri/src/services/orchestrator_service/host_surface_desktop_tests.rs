@@ -232,7 +232,7 @@ async fn desktop_owned_tools_go_through_the_port_with_the_caller_launch_id() {
     assert_eq!(host.calls().len(), before);
 }
 
-/// 桌面的 `LocalDesktopTools` 执行的恰好是 `DESKTOP_OWNED_TOOLS`（S8b-3a 起从 17 个扩到 39 个）：
+/// 桌面的 `LocalDesktopTools` 执行的恰好是 `DESKTOP_OWNED_TOOLS`（S8b-3a 起从 17 个扩到 41 个）：
 /// 全量目录里每个名字，不在集合里的回「不是本端口的工具」，在集合里的都有分支（空参数时
 /// 解析失败或照常执行；前端往返查询由假前端立即应答）。
 #[tokio::test]

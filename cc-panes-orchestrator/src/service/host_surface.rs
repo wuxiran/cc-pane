@@ -440,9 +440,9 @@ fn mount_or_route(matched: &str) -> &str {
 
 // ============ UiToolHost（规格名 DesktopToolHost） ============
 
-/// 「桌面执行」工具（§8.4.2 的 D，39 个）：(b) 24 个 + (c1) 12 个。daemon 宿主把它们
+/// 「桌面执行」工具（§8.4.2 的 D，41 个）：(b) 26 个 + (c1) 12 个。daemon 宿主把它们
 /// 经握手转发给桌面；桌面执行转发来的调用时只认这个集合。
-pub const DESKTOP_OWNED_TOOLS: [&str; 39] = [
+pub const DESKTOP_OWNED_TOOLS: [&str; 41] = [
     // (b) 内置浏览器
     "open_browser_tab",
     "browser_navigate",
@@ -462,6 +462,9 @@ pub const DESKTOP_OWNED_TOOLS: [&str; 39] = [
     "close_file",
     "list_open_files",
     "list_panes",
+    // (b) 工作台画布（状态只在前端）
+    "canvas_get",
+    "canvas_edit",
     // (b) AI 面板
     "open_ai_panel",
     "update_ai_panel",
@@ -512,6 +515,8 @@ pub fn is_desktop_owned(name: &str) -> bool {
             | "close_file"
             | "list_open_files"
             | "list_panes"
+            | "canvas_get"
+            | "canvas_edit"
             | "open_ai_panel"
             | "update_ai_panel"
             | "close_ai_panel"
@@ -538,7 +543,7 @@ pub fn is_desktop_owned(name: &str) -> bool {
 }
 
 /// D 里函数体只在桌面进程有的 17 个（Bot 3、Mesh 2、浏览器 12）：crate 里只有声明，
-/// 函数体**总是**经 [`UiToolHost`]（桌面 `LocalDesktopTools`）。其余 22 个的函数体在
+/// 函数体**总是**经 [`UiToolHost`]（桌面 `LocalDesktopTools`）。其余 24 个的函数体在
 /// crate 里，经 `OrchestratorUi` 等端口；daemon 上由策略 [`ToolDisposition::ForwardToDesktop`]
 /// 整体转发。
 pub const DESKTOP_HOSTED_TOOLS: [&str; 17] = [
@@ -582,7 +587,7 @@ const fn secs(value: u64) -> std::time::Duration {
 }
 
 /// D 里每个工具的转发期限。守卫测试：键集合与 [`DESKTOP_OWNED_TOOLS`] 逐一相等。
-pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 39] = [
+pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 41] = [
     // 浏览器：CDP 10 s + 前端宽限 1.5 s + 2 s，取整
     ("open_browser_tab", ForwardDeadline::Fixed(secs(14))),
     ("browser_navigate", ForwardDeadline::Fixed(secs(14))),
@@ -602,6 +607,9 @@ pub const FORWARD_DEADLINES: [(&str, ForwardDeadline); 39] = [
     ("close_file", ForwardDeadline::Fixed(secs(7))),
     ("list_open_files", ForwardDeadline::Fixed(secs(7))),
     ("list_panes", ForwardDeadline::Fixed(secs(7))),
+    // 画布：前端执行 5 s + 2 s
+    ("canvas_get", ForwardDeadline::Fixed(secs(7))),
+    ("canvas_edit", ForwardDeadline::Fixed(secs(7))),
     // AI 面板：投递 1.5 s + 2 s，取整
     ("open_ai_panel", ForwardDeadline::Fixed(secs(4))),
     ("update_ai_panel", ForwardDeadline::Fixed(secs(4))),
@@ -842,15 +850,17 @@ pub fn check_forwarded_call(tool: &str, surface: McpSurface) -> std::result::Res
     Ok(())
 }
 
-/// D 里函数体在本 crate 的 22 个（D 减去 [`DESKTOP_HOSTED_TOOLS`]）。本地调用时它们照旧在
+/// D 里函数体在本 crate 的 24 个（D 减去 [`DESKTOP_HOSTED_TOOLS`]）。本地调用时它们照旧在
 /// 路由里执行；转发来的调用经 [`McpToolHandler::run_crate_bodied_desktop_tool`] 按名执行
 /// **同一个方法**。守卫测试：与 `DESKTOP_HOSTED_TOOLS` 不相交、并集恰好是 D。
-pub const CRATE_BODIED_DESKTOP_TOOLS: [&str; 22] = [
+pub const CRATE_BODIED_DESKTOP_TOOLS: [&str; 24] = [
     "open_folder",
     "open_file",
     "close_file",
     "list_open_files",
     "list_panes",
+    "canvas_get",
+    "canvas_edit",
     "open_ai_panel",
     "update_ai_panel",
     "close_ai_panel",
@@ -887,7 +897,7 @@ pub fn forwarded_params<T: serde::de::DeserializeOwned>(
 }
 
 impl McpToolHandler {
-    /// 只为按名执行某个工具方法构造的 handler：路由是空的（不为 131 个工具生成 schema），
+    /// 只为按名执行某个工具方法构造的 handler：路由是空的（不为 133 个工具生成 schema），
     /// 方法体只用 `state` 与 `surface`。不要拿它服务 `tools/list`。
     pub fn for_direct_call(state: AppState, surface: McpSurface) -> Self {
         Self {
@@ -898,8 +908,8 @@ impl McpToolHandler {
     }
 
     /// 按名执行 [`CRATE_BODIED_DESKTOP_TOOLS`] 里的一个：调的就是 `#[tool]` 方法本身，
-    /// 结果与本地经路由调用逐字相同（这 22 个都回 `String`，即都不是 `isError`）；调用方
-    /// 身份取 `call.caller_launch_id`。不是这 22 个时回 `None`。
+    /// 结果与本地经路由调用逐字相同（这 24 个都回 `String`，即都不是 `isError`）；调用方
+    /// 身份取 `call.caller_launch_id`。不是这 24 个时回 `None`。
     pub async fn run_crate_bodied_desktop_tool(&self, call: UiToolCall) -> Option<UiToolOutcome> {
         if !CRATE_BODIED_DESKTOP_TOOLS.contains(&call.tool.as_str()) {
             return None;
@@ -923,6 +933,9 @@ impl McpToolHandler {
             "close_file" => self.close_file(forwarded_params(args)?).await,
             "list_open_files" => self.list_open_files().await,
             "list_panes" => self.list_panes().await,
+            // 工作台画布（2）
+            "canvas_get" => self.canvas_get(forwarded_params(args)?).await,
+            "canvas_edit" => self.canvas_edit(forwarded_params(args)?).await,
             // AI 面板（5）
             "open_ai_panel" => self.open_ai_panel(forwarded_params(args)?, caller).await,
             "update_ai_panel" => self.update_ai_panel(forwarded_params(args)?, caller).await,

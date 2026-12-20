@@ -8,11 +8,14 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import ChatAttachmentList from "@/components/agentchat/ChatAttachmentList";
-import { useStartPageAttachments } from "@/components/agentchat/useStartPageAttachments";
+import { useComposerAttachments } from "@/components/agentchat/useComposerAttachments";
 import { formatTerminalPathsForShell, type TerminalRuntimeKind } from "@/components/panes/terminalDropPaths";
 import { useWorkspacesStore } from "@/stores";
 import { useCliTools } from "@/hooks/useCliTools";
 import { projectName } from "@/lib/workbench/threads";
+import { machineOf, projectLaunch, type MachineRef } from "@/lib/workbench/machine";
+import { insertAtCursor, useAttachmentDropPaste } from "./useAttachmentDropPaste";
+import type { OpenTerminalOptions } from "@/types";
 import type { CreateWorkbenchTaskRequest, TaskThread } from "@/types/workbench";
 
 export interface NewTaskDraft {
@@ -26,6 +29,8 @@ export interface NewTaskSubmit {
   request: CreateWorkbenchTaskRequest;
   /** 填了第一句话 = 立刻开会话发出去 */
   initialPrompt: string | null;
+  /** 开会话用的运行环境（选的机器：本机 / WSL / SSH），原样交给 openTerminal */
+  launch: Pick<OpenTerminalOptions, "ssh" | "wsl" | "workspacePath" | "launchProfileId">;
 }
 
 interface ProjectOption {
@@ -33,6 +38,8 @@ interface ProjectOption {
   label: string;
   workspaceName: string;
   runtimeKind: TerminalRuntimeKind;
+  machine: MachineRef;
+  launch: NewTaskSubmit["launch"];
 }
 
 interface NewTaskDialogProps {
@@ -69,10 +76,23 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   const [submitting, setSubmitting] = useState(false);
 
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const dropZoneRef = useRef<HTMLDivElement | null>(null);
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
-  const { attachments, clearAttachments, removeAttachment, attachFromDialog, handlePaste } =
-    useStartPageAttachments(DRAFT_ID, promptRef, setPrompt, setAttachNotice);
+  const { attachments, clearAttachments, removeAttachment, attachFromDialog, attachPaths } =
+    useComposerAttachments(DRAFT_ID, false, { nativeDrop: false, onNotice: setAttachNotice });
   useEffect(() => setAttachNotice(null), [attachments]);
+  const attachedRef = useRef<string[]>([]);
+  attachedRef.current = attachments.flatMap((item) => (item.path ? [item.path] : []));
+  // 拖放 / 粘贴与详情面板输入框同一套：整个弹窗都能接，复制的文件先于位图（避免贴进文件图标）。
+  const { dragActive, onPaste } = useAttachmentDropPaste({
+    hostRef: dropZoneRef,
+    enabled: open,
+    onPaths: (paths) => {
+      const fresh = paths.filter((path) => !attachedRef.current.includes(path));
+      if (fresh.length > 0) void attachPaths(fresh);
+    },
+    insertText: (text) => insertAtCursor(promptRef.current, setPrompt, text),
+  });
 
   const projects = useMemo<ProjectOption[]>(() => {
     const out: ProjectOption[] = [];
@@ -82,19 +102,40 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
       for (const project of workspace.projects) {
         if (project.archivedAt || seen.has(project.path)) continue;
         seen.add(project.path);
+        const { wsl } = projectLaunch(workspace, project);
         out.push({
           path: project.path,
           label: project.alias || projectName(project.path),
           workspaceName: workspace.name,
-          runtimeKind: project.ssh ? "ssh" : project.wslRemotePath ? "wsl" : "local",
+          runtimeKind: project.ssh ? "ssh" : wsl ? "wsl" : "local",
+          machine: machineOf({ ssh: project.ssh, wsl }),
+          launch: {
+            ssh: project.ssh,
+            wsl,
+            workspacePath: workspace.path,
+            launchProfileId: project.launchProfileId ?? workspace.launchProfileId,
+          },
         });
       }
     }
     return out;
   }, [workspaces]);
 
+  // 有项目的机器（本机排第一）。选了机器，项目列表只列这台机器上的。
+  const machines = useMemo<MachineRef[]>(() => {
+    const byKey = new Map<string, MachineRef>();
+    for (const project of projects) if (!byKey.has(project.machine.key)) byKey.set(project.machine.key, project.machine);
+    return [...byKey.values()].sort((a, b) => (a.kind === "local" ? -1 : b.kind === "local" ? 1 : a.label.localeCompare(b.label)));
+  }, [projects]);
+  const [machineKey, setMachineKey] = useState("");
+  const machineProjects = useMemo(
+    () => projects.filter((project) => project.machine.key === machineKey),
+    [projects, machineKey],
+  );
+
   useEffect(() => {
     if (!open) return;
+    setMachineKey("");
     setTitle("");
     setGoal("");
     setPrompt("");
@@ -106,10 +147,17 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
 
   // 单独一个 effect：弹窗开着时项目列表会刷新，不能把填到一半的内容一起清掉
   useEffect(() => {
-    if (!open || projects.some((project) => project.path === projectPath)) return;
+    if (!open || machines.some((machine) => machine.key === machineKey)) return;
+    const preferredPath = draft?.parent?.project.path ?? draft?.projectPath;
+    const preferred = projects.find((project) => project.path === preferredPath);
+    setMachineKey(preferred?.machine.key ?? machines[0]?.key ?? "");
+  }, [open, draft, projects, machines, machineKey]);
+
+  useEffect(() => {
+    if (!open || machineProjects.some((project) => project.path === projectPath)) return;
     const preferred = draft?.parent?.project.path ?? draft?.projectPath;
-    setProjectPath(projects.find((project) => project.path === preferred)?.path ?? projects[0]?.path ?? "");
-  }, [open, draft, projects, projectPath]);
+    setProjectPath(machineProjects.find((project) => project.path === preferred)?.path ?? machineProjects[0]?.path ?? "");
+  }, [open, draft, machineProjects, projectPath]);
 
   useEffect(() => {
     if (installedTools.length > 0 && !installedTools.some((tool) => tool.id === cli)) {
@@ -117,7 +165,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
     }
   }, [installedTools, cli]);
 
-  const project = projects.find((item) => item.path === projectPath) ?? null;
+  const project = machineProjects.find((item) => item.path === projectPath) ?? null;
   const canSubmit = title.trim().length > 0 && project !== null && !submitting;
   const attachedPaths = attachments.flatMap((item) => (item.path ? [item.path] : []));
   const initialPrompt = promptWithAttachments(prompt, attachedPaths, project?.runtimeKind ?? "local");
@@ -141,6 +189,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
           origin: "user",
         },
         initialPrompt,
+        launch: project.launch,
       });
       onOpenChange(false);
     } finally {
@@ -151,8 +200,10 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="w-[min(560px,calc(100vw-2rem))] sm:max-w-none"
-        data-agent-chat-drop-zone="" data-testid="workbench-new-task-dialog">
+        ref={dropZoneRef}
+        className="w-[min(560px,calc(100vw-2rem))] sm:max-w-none data-[drop-active]:ring-2 data-[drop-active]:ring-[var(--app-accent)]"
+        data-drop-active={dragActive || undefined}
+        data-testid="workbench-new-task-dialog">
         <DialogHeader>
           <DialogTitle className="line-clamp-2 pr-6 leading-snug">
             {draft?.parent ? t("dialog.childTitle", { parent: draft.parent.title }) : t("dialog.title")}
@@ -186,6 +237,23 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
             />
           </div>
           <div className="flex gap-3">
+            {machines.length > 0 && (
+              <div className="flex w-36 flex-col gap-1.5">
+                <Label>{t("dialog.machine")}</Label>
+                <Select value={machineKey} onValueChange={setMachineKey}>
+                  <SelectTrigger aria-label={t("dialog.machine")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {machines.map((machine) => (
+                      <SelectItem key={machine.key} value={machine.key}>
+                        {machine.kind === "local" ? t("dialog.machineLocal") : machine.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
               <Label>{t("dialog.project")}</Label>
               {projects.length === 0 ? (
@@ -196,7 +264,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
                     <SelectValue placeholder={t("dialog.projectPlaceholder")} />
                   </SelectTrigger>
                   <SelectContent>
-                    {projects.map((option) => (
+                    {machineProjects.map((option) => (
                       <SelectItem key={option.path} value={option.path}>
                         {option.label}
                         <span className="ml-1 text-[var(--app-text-tertiary)]">· {option.workspaceName}</span>
@@ -241,7 +309,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
               id="wb-new-prompt"
               ref={promptRef}
               rows={4}
-              onPaste={handlePaste}
+              onPaste={onPaste}
               value={prompt}
               placeholder={t("dialog.promptPlaceholder")}
               onChange={(event) => setPrompt(event.target.value)}

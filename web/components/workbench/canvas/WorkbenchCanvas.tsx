@@ -16,7 +16,7 @@ import "../workbench.css";
 import { useTranslation } from "react-i18next";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { cardSize, childSlot, nextFarMode, translate, type XY } from "@/lib/workbench/canvasLayout";
-import { boundTasks, commonZone, moveZone, rebindAfterMove, resizeZone, zoneAt, type CanvasSheet } from "@/lib/workbench/canvasBook";
+import { commonZone, moveZone, rebindAfterMove, resizeZone, zoneAt, type CanvasSheet } from "@/lib/workbench/canvasBook";
 import type { TaskThread } from "@/types/workbench";
 import { TaskCardNode } from "./TaskCardNode";
 import { ZoneNode } from "./ZoneNode";
@@ -28,6 +28,7 @@ import { CanvasContextMenu, type CanvasMenuHandlers, type MenuTarget } from "./C
 import { SelectionToolbar } from "./SelectionToolbar";
 import type { CanvasActions } from "./useCanvasActions";
 import type { CanvasModel } from "./useCanvasModel";
+import { useAutoTidy } from "./useAutoTidy";
 import { stateColor } from "../stateStyle";
 
 const NODE_TYPES: NodeTypes = { task: TaskCardNode, zone: ZoneNode, worker: WorkerNode, frame: FrameNode };
@@ -82,7 +83,6 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
   const latest = useRef(sheet);
   latest.current = sheet;
   const movedCards = useRef(new Set<string>());
-  const draggedFrame = useRef<string | null>(null);
   const byId = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
 
   useOnViewportChange({
@@ -101,7 +101,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
       onResizeEnd: () => {
         const before = resizeBase.current;
         resizeBase.current = null;
-        if (before && before !== latest.current) model.commitSheet(before, latest.current, t("history.resizeZone"));
+        if (before && before !== latest.current) model.commitSheet(before, latest.current);
       },
     }),
     [actions, model, t],
@@ -179,7 +179,6 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
               const origin = base.zones.find((zone) => zone.id === frameId);
               if (origin) {
                 next = moveZone(base, frameId, { x: change.position.x - origin.x, y: change.position.y - origin.y });
-                draggedFrame.current = frameId;
               }
             }
           } else if (change.id.startsWith(ZONE_PREFIX)) {
@@ -220,6 +219,10 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
           }
           return next;
         });
+        // 详情面板跟着选中走：框选 / Shift 多选时显示最后选中的那张。
+        const added = selectChanges.filter((change) => change.selected).map((change) => change.id);
+        const last = added[added.length - 1];
+        if (last && last !== props.selectedTaskId) props.onSelectTask(last);
       }
       // 拖卡时高亮放下会绑定的区域框
       const first = movedCards.current.values().next().value as string | undefined;
@@ -230,13 +233,12 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         setDropZoneId(hit?.id ?? null);
       }
     },
-    [byId, graph, model],
+    [byId, graph, model, props.selectedTaskId, props.onSelectTask],
   );
 
   const onDragStart = useCallback(() => {
     dragBase.current = latest.current;
     movedCards.current = new Set();
-    draggedFrame.current = null;
   }, []);
 
   const onDragStop = useCallback(() => {
@@ -245,33 +247,18 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     setDropZoneId(null);
     if (!before) return;
     const moved = [...movedCards.current];
-    const frameId = draggedFrame.current;
     movedCards.current = new Set();
-    draggedFrame.current = null;
     let after = latest.current;
     if (after === before) return;
     if (moved.length > 0) after = rebindAfterMove(after, moved, model.autoBind, model.sizeOf);
-    const zoneName = frameId ? before.zones.find((zone) => zone.id === frameId)?.name ?? "" : "";
-    const label = frameId
-      ? t("history.moveZone", { name: zoneName, count: boundTasks(before, frameId).length })
-      : moved.length === 1
-        ? t("history.move", { title: byId.get(moved[0])?.title ?? "" })
-        : moved.length > 1
-          ? t("history.moveMany", { count: moved.length })
-          : t("history.moveWorkspaceZone");
-    model.commitSheet(before, after, label);
-  }, [byId, model, t]);
+    // 手动拖了卡 = 想自己摆：关掉自动整理，否则下一次任务变化会把它拽回去。
+    if (moved.length > 0 && model.autoTidy) model.setAutoTidy(false);
+    model.commitSheet(before, after);
+  }, [model]);
 
   const fit = useCallback(() => void flow.fitView({ padding: 0.15, duration: 250 }), [flow]);
 
-  // 整理按画布容器的宽高比分行，再 fitView 让结果铺满一屏（工具栏「整理」与右键「整理画布」都走这里）。
-  const tidy = useCallback(() => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    const width = rect && rect.width > 0 ? rect.width : window.innerWidth;
-    const height = rect && rect.height > 0 ? rect.height : window.innerHeight;
-    actions.tidy(threads, width > 0 && height > 0 ? width / height : undefined);
-    window.setTimeout(() => void flow.fitView({ padding: 0.1, duration: 200 }), 50);
-  }, [actions, flow, threads]);
+  const { tidy, setAutoTidy } = useAutoTidy({ model, actions, flow, threads, containerRef, dragBase });
 
   const viewCenter = useCallback((): XY => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -314,10 +301,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     if (target.closest("input,textarea,[contenteditable=true]")) return;
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
-    if (mod && key === "z") {
-      event.preventDefault();
-      void (event.shiftKey ? model.history.redo() : model.history.undo());
-    } else if (mod && key === "a") {
+    if (mod && key === "a") {
       event.preventDefault();
       setSelected(new Set(threads.map((thread) => thread.id)));
     } else if (mod && key === "g") {
@@ -442,9 +426,10 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             onNewTask={() => props.onNewTask({})}
             onNewZone={() => newZone(viewCenter())}
             onTidy={tidy}
-            history={model.history}
             autoBind={model.autoBind}
             onAutoBindChange={model.setAutoBind}
+            autoTidy={model.autoTidy}
+            onAutoTidyChange={setAutoTidy}
             minimap={minimap}
             onMinimapChange={setMinimap}
             helpOpen={helpOpen}

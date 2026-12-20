@@ -3,6 +3,7 @@
 //! 将无状态 MCP server 从 stdio 模式桥接为 HTTP 共享端点，
 //! 由 CC-Panes 统一管理子进程的启动/停止/健康检查。
 
+use super::process_guard::{self, ProcessGuard};
 use super::shared_mcp_owner::{Operation, Ownership, Remote};
 use crate::models::shared_mcp::{
     BridgeMode, SharedMcpConfig, SharedMcpRemote, SharedMcpServerConfig, SharedMcpServerInfo,
@@ -28,6 +29,9 @@ struct ServerRuntime {
     child: std::process::Child,
     /// stdio bridge 的 stdin 保持打开，避免 MCP server 收到 EOF 后退出。
     _stdin: Option<std::process::ChildStdin>,
+    /// 把整棵进程树绑在本进程上：`child` 只是 npx / ssh 这一层，真正监听端口的
+    /// mcp-proxy 和 MCP server 在它下面。只杀 `child` 会留下孤儿一直占着端口。
+    guard: Option<ProcessGuard>,
     /// 重启计数
     restart_count: u32,
     /// 当前状态
@@ -661,9 +665,8 @@ impl SharedMcpService {
                 if !dead {
                     return Err(format!("Server '{}' is already running", name));
                 }
-                if let Some(mut stale) = running.remove(name) {
-                    let _ = stale.child.kill();
-                    let _ = stale.child.wait();
+                if let Some(stale) = running.remove(name) {
+                    retire(stale);
                 }
             }
         }
@@ -680,7 +683,10 @@ impl SharedMcpService {
             return Ok(());
         }
 
-        let (child, stdin) = self.spawn_server_process(name, &server_config)?;
+        // 上次（崩溃 / 旧版本）留下的同一个 server 还占着端口：确认是它再清掉，否则新进程起不来
+        super::shared_mcp_leftover::reclaim(name, &server_config);
+
+        let (child, stdin, guard) = self.spawn_server_process(name, &server_config)?;
         let pid = child.id();
 
         info!(
@@ -694,6 +700,7 @@ impl SharedMcpService {
                 ServerRuntime {
                     child,
                     _stdin: stdin,
+                    guard,
                     restart_count: 0,
                     status: SharedMcpServerStatus::Running,
                 },
@@ -728,10 +735,9 @@ impl SharedMcpService {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .remove(name);
-        if let Some(mut runtime) = runtime {
+        if let Some(runtime) = runtime {
             let pid = runtime.child.id();
-            let _ = runtime.child.kill();
-            let _ = runtime.child.wait();
+            retire(runtime);
             info!("[shared-mcp] Stopped '{}' (pid={})", name, pid);
             self.notify_running_changed();
         }
@@ -1015,13 +1021,12 @@ impl SharedMcpService {
         // 重启崩溃的 server
         for name in to_restart {
             // 先移除旧的 runtime
-            let prev_restart_count = self
-                .running
-                .lock()
-                .ok()
-                .and_then(|mut r| r.remove(&name))
-                .map(|rt| rt.restart_count)
-                .unwrap_or(0);
+            let removed = self.running.lock().ok().and_then(|mut r| r.remove(&name));
+            let prev_restart_count = removed.as_ref().map(|rt| rt.restart_count).unwrap_or(0);
+            // 领头进程退了，下面的孙子进程可能还占着端口
+            if let Some(runtime) = removed {
+                retire(runtime);
+            }
 
             info!(
                 "[shared-mcp] Restarting '{}' (attempt {})",
@@ -1251,7 +1256,7 @@ impl SharedMcpService {
         &self,
         name: &str,
         config: &SharedMcpServerConfig,
-    ) -> Result<(std::process::Child, Option<std::process::ChildStdin>), String> {
+    ) -> Result<Spawned, String> {
         let (command, args) = match config.bridge_mode {
             BridgeMode::McpProxy => Self::build_mcp_proxy_invocation(config),
             BridgeMode::NativeHttp => {
@@ -1269,8 +1274,9 @@ impl SharedMcpService {
         config: &SharedMcpServerConfig,
         command: &str,
         args: &[String],
-    ) -> Result<(std::process::Child, Option<std::process::ChildStdin>), String> {
+    ) -> Result<Spawned, String> {
         let mut cmd = no_window_command(command);
+        process_guard::configure_command(&mut cmd);
         let stdin = match config.bridge_mode {
             BridgeMode::McpProxy => std::process::Stdio::piped(),
             BridgeMode::NativeHttp => std::process::Stdio::null(),
@@ -1294,11 +1300,20 @@ impl SharedMcpService {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn '{}': {}", name, e))?;
+        // 绑不上就不能放它跑：没人管的进程树会活过宿主、一直占着端口
+        let guard = match ProcessGuard::attach(&child) {
+            Ok(guard) => guard,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed to guard '{}': {}", name, error));
+            }
+        };
         let stdin = match config.bridge_mode {
             BridgeMode::McpProxy => match child.stdin.take() {
                 Some(stdin) => Some(stdin),
                 None => {
-                    let _ = child.kill();
+                    guard.force_kill(&mut child);
                     let _ = child.wait();
                     return Err(format!("Failed to capture stdin for '{}'", name));
                 }
@@ -1306,21 +1321,51 @@ impl SharedMcpService {
             BridgeMode::NativeHttp => None,
         };
 
-        Ok((child, stdin))
+        Ok((child, stdin, Some(guard)))
     }
+}
+
+/// 子进程、保持打开的 stdin、进程树守卫。
+type Spawned = (
+    std::process::Child,
+    Option<std::process::ChildStdin>,
+    Option<ProcessGuard>,
+);
+
+/// 结束一个 server 的整棵进程树：先请求退出，宽限期内没退就强杀，最后不管领头进程
+/// 退没退都再扫一遍整组（领头的 npx 可能先退出，孙子进程还在）。
+fn retire(mut runtime: ServerRuntime) {
+    const GRACE: Duration = Duration::from_millis(1500);
+    let Some(guard) = runtime.guard.take() else {
+        let _ = runtime.child.kill();
+        let _ = runtime.child.wait();
+        return;
+    };
+    guard.request_terminate(&mut runtime.child);
+    let deadline = Instant::now() + GRACE;
+    while Instant::now() < deadline {
+        if matches!(runtime.child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    guard.force_kill(&mut runtime.child);
+    let _ = runtime.child.wait();
 }
 
 impl Drop for SharedMcpService {
     fn drop(&mut self) {
         self.stop_health_check();
-        // 清理所有子进程
-        if let Ok(mut running) = self.running.lock() {
-            for (name, runtime) in running.iter_mut() {
-                let pid = runtime.child.id();
-                let _ = runtime.child.kill();
-                let _ = runtime.child.wait();
-                debug!("[shared-mcp] Cleaned up '{}' (pid={})", name, pid);
-            }
+        // 清理所有子进程（连同孙子进程）
+        let runtimes: Vec<(String, ServerRuntime)> = self
+            .running
+            .lock()
+            .map(|mut running| running.drain().collect())
+            .unwrap_or_default();
+        for (name, runtime) in runtimes {
+            let pid = runtime.child.id();
+            retire(runtime);
+            debug!("[shared-mcp] Cleaned up '{}' (pid={})", name, pid);
         }
     }
 }

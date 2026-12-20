@@ -42,7 +42,7 @@ fn v2_dat_roundtrip() {
 
     // 加密：对 aligned 长度的明文（PKCS7 补一整块 0x10）做 ECB
     let mut buf = plain.to_vec();
-    buf.extend(std::iter::repeat(16u8).take(aligned - aes_size));
+    buf.extend(std::iter::repeat_n(16u8, aligned - aes_size));
     let cipher = aes::Aes128::new_from_slice(key).unwrap();
     for chunk in buf.chunks_exact_mut(16) {
         let mut blk = GenericArray::clone_from_slice(chunk);

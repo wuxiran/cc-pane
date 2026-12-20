@@ -5,6 +5,7 @@
 import i18n from "@/i18n";
 import { toast } from "@/components/ui/toast";
 import { focusNotificationSession, popOutOrFocusNotificationSession } from "@/components/notifications/notificationActions";
+import { terminalService } from "@/services/terminalService";
 import { workbenchService } from "@/services/workbenchService";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
 import { useModulePrefsStore } from "@/stores/useModulePrefsStore";
@@ -64,6 +65,7 @@ export async function continueTask(
   thread: TaskThread,
   openTerminal: OpenTerminal | undefined,
   onLaunch?: (launchId: string) => void,
+  initialPrompt?: string,
 ): Promise<TakeMeThereResult> {
   if (!openTerminal) {
     toast.error(i18n.t("workbench:errors.noLiveSession"));
@@ -81,6 +83,7 @@ export async function continueTask(
     workspaceName: thread.project.workspace ?? undefined,
     cliTool,
     resumeId: resumable?.resumeId ?? undefined,
+    ...(initialPrompt ? { initialPrompt } : {}),
     onLaunchId: (launchId) => {
       bindLaunchToTask(thread.id)(launchId);
       onLaunch?.(launchId);
@@ -88,6 +91,36 @@ export async function continueTask(
   });
   useActivityBarStore.getState().setAppViewMode("panes");
   return "resumed";
+}
+
+export type SendToTaskResult = "sent" | "resumed" | "unavailable";
+
+/**
+ * 详情面板里直接输入：会话还活着就把文字提交给它（留在工作台，不跳走）；
+ * 都关了就续上原会话，并把这段文字当第一句话发过去。
+ */
+export async function sendToTask(
+  thread: TaskThread,
+  text: string,
+  openTerminal: OpenTerminal | undefined,
+): Promise<SendToTaskResult> {
+  const prompt = text.trim();
+  if (!prompt) return "unavailable";
+  const session = targetSession(thread);
+  if (session) {
+    try {
+      await terminalService.submitToSession(session.sessionId, prompt);
+      markSeen(session.sessionId);
+      void acknowledgeReview(thread);
+      toast.success(i18n.t("workbench:toasts.sentToSession"));
+      return "sent";
+    } catch (error) {
+      reportError(error);
+      return "unavailable";
+    }
+  }
+  const result = await continueTask(thread, openTerminal, undefined, prompt);
+  return result === "resumed" ? "resumed" : "unavailable";
 }
 
 /** 带我去：聚焦任务正在用的窗格（跨布局 / 弹出窗口都能跳），并在那里显示回顾横幅。 */
@@ -113,6 +146,20 @@ export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTermina
     }
   }
   return continueTask(thread, openTerminal);
+}
+
+/** 跳到某个会话所在的窗格（worker 小条用）；窗格找不到时退回弹出独立终端。 */
+export async function focusTaskSession(sessionId: string): Promise<void> {
+  try {
+    if (await focusNotificationSession(sessionId)) {
+      markSeen(sessionId);
+      return;
+    }
+  } catch (error) {
+    reportError(error);
+    return;
+  }
+  await popOutTaskSession(sessionId);
 }
 
 /** 把任务的某个会话弹成独立终端窗口；人留在画布上，不切布局。 */

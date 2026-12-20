@@ -328,6 +328,7 @@ fn health_check_skips_server_after_max_restarts() {
         ServerRuntime {
             child,
             _stdin: None,
+            guard: None,
             restart_count: max_restarts,
             status: SharedMcpServerStatus::Failed {
                 message: sentinel.clone(),
@@ -370,6 +371,7 @@ fn health_check_marks_exceeded_restarts_as_circuit_open() {
         ServerRuntime {
             child,
             _stdin: None,
+            guard: None,
             restart_count: max_restarts,
             status: SharedMcpServerStatus::Running,
         },
@@ -442,7 +444,7 @@ fn mcp_proxy_spawn_keeps_stdin_in_server_runtime() {
         )
     };
 
-    let (child, stdin) = svc
+    let (child, stdin, guard) = svc
         .spawn_server_process_with_invocation("stdio-test", &config, &command, &args)
         .expect("spawn test process");
     assert!(stdin.is_some(), "stdio bridge must receive a piped stdin");
@@ -450,6 +452,7 @@ fn mcp_proxy_spawn_keeps_stdin_in_server_runtime() {
     let mut runtime = ServerRuntime {
         child,
         _stdin: stdin,
+        guard,
         restart_count: 0,
         status: SharedMcpServerStatus::Running,
     };
@@ -774,4 +777,58 @@ fn import_from_claude_json_file() {
     // 在测试环境中可能成功也可能失败（取决于用户是否有 ~/.claude.json）
     // 这里不 assert 具体结果
     debug!("import result: {:?}", result);
+}
+
+/// 只杀直接子进程会留下孙子进程占着端口（npx → mcp-proxy → MCP server）。
+#[cfg(unix)]
+#[test]
+fn stopping_a_server_also_ends_its_grandchildren() {
+    let (dir, paths) = test_paths();
+    let svc = SharedMcpService::new(&paths);
+    let pid_file = dir.path().join("grandchild.pid");
+    let config = SharedMcpServerConfig {
+        command: "sh".into(),
+        args: vec![],
+        env: HashMap::new(),
+        shared: true,
+        port: 0,
+        bridge_mode: BridgeMode::NativeHttp,
+        remote: None,
+    };
+    let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+    let (child, stdin, guard) = svc
+        .spawn_server_process_with_invocation("tree", &config, "sh", &["-c".to_string(), script])
+        .expect("spawn");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !pid_file.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let grandchild: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    svc.running.lock().unwrap().insert(
+        "tree".into(),
+        ServerRuntime {
+            child,
+            _stdin: stdin,
+            guard,
+            restart_count: 0,
+            status: SharedMcpServerStatus::Running,
+        },
+    );
+
+    svc.stop_local_server("tree");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    // SAFETY: signal 0 only probes existence.
+    while unsafe { libc::kill(grandchild, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_ne!(
+        unsafe { libc::kill(grandchild, 0) },
+        0,
+        "grandchild must not outlive the server"
+    );
 }

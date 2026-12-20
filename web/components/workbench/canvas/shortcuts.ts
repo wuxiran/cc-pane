@@ -4,8 +4,6 @@ export const MOD_KEY = typeof navigator !== "undefined" && /Mac/i.test(navigator
 import type workbenchZh from "@/i18n/locales/zh-CN/workbench.json";
 
 export type ShortcutId = keyof (typeof workbenchZh)["shortcuts"];
-/** 画布历史一步的说明（workbench:history.<key>） */
-export type HistoryLabelKey = keyof (typeof workbenchZh)["history"];
 
 export interface ShortcutItem {
   keys: string;
@@ -17,8 +15,6 @@ export const CANVAS_SHORTCUTS: ShortcutItem[] = [
   { keys: "0", id: "fit" },
   { keys: "V", id: "select" },
   { keys: "H", id: "hand" },
-  { keys: `${MOD_KEY}Z`, id: "undo" },
-  { keys: `${MOD_KEY}⇧Z`, id: "redo" },
   { keys: `${MOD_KEY}A`, id: "selectAll" },
   { keys: `${MOD_KEY}G`, id: "group" },
   { keys: `${MOD_KEY}⇧G`, id: "ungroup" },
