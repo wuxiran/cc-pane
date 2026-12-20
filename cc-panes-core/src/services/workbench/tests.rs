@@ -409,6 +409,39 @@ fn waiting_input_without_a_busy_turn_is_not_needs_you() {
     assert_eq!(thread_of(&svc, "s1").state, WorkbenchState::NeedsYou);
 }
 
+/// 画面弱判据报的「等输入」（回放的回复以问号结尾、TUI 底栏 `>`）：即使是从忙进入的也不拉人。
+#[test]
+fn weak_pty_waiting_is_not_needs_you() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    svc.note_prompt("s1", Some("a")).unwrap();
+    env.status_from(
+        "s1",
+        SessionStatus::WaitingInput,
+        crate::services::terminal_service::StatusSource::PtyWeak,
+    );
+    svc.note_transition("s1", SessionStatus::Thinking, SessionStatus::WaitingInput)
+        .unwrap();
+    assert_eq!(thread_of(&svc, "s1").state, WorkbenchState::Parked);
+}
+
+/// CLI 自报（hook）或画面强判据的「等输入」：权威，不看是从哪儿进来的。
+#[test]
+fn hook_or_strong_pty_waiting_is_needs_you() {
+    use crate::services::terminal_service::StatusSource;
+    for source in [StatusSource::Hook, StatusSource::Pty] {
+        let (svc, env) = service();
+        env.agent("s1", "claude", "/repo/a");
+        svc.note_prompt("s1", Some("a")).unwrap();
+        env.status_from("s1", SessionStatus::WaitingInput, source);
+        assert_eq!(
+            thread_of(&svc, "s1").state,
+            WorkbenchState::NeedsYou,
+            "{source:?}"
+        );
+    }
+}
+
 /// 等授权（带工具名）不看是从哪儿进来的，总是算。
 #[test]
 fn permission_wait_counts_even_without_transition() {

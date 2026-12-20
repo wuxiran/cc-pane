@@ -119,6 +119,7 @@ impl TerminalBackend for MockTerminalBackend {
         Ok(vec![SessionStatusInfo {
             session_id: "session-1".to_string(),
             status: SessionStatus::Idle,
+            status_source: None,
             last_output_at: 100,
             pid: Some(42),
             exit_code: None,

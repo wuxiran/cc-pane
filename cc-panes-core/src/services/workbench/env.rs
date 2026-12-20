@@ -181,6 +181,7 @@ impl WorkbenchEnvironment for StandardWorkbenchEnvironment {
                         exit_code: info.exit_code,
                         updated_at_ms: info.updated_at,
                         tool_name: info.current_tool_name,
+                        source: info.status_source,
                     },
                 )
             })

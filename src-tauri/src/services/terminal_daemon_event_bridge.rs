@@ -828,6 +828,8 @@ fn replay_snapshot_delta(previous: &str, current: &str) -> SnapshotDelta {
 fn same_status_payload(left: &SessionStatusInfo, right: &SessionStatusInfo) -> bool {
     left.session_id == right.session_id
         && left.status == right.status
+        // 来源单独变（弱等待 → hook 确认）也要推，工作台据此决定要不要拉人
+        && left.status_source == right.status_source
         && left.last_output_at == right.last_output_at
         && left.pid == right.pid
         && left.exit_code == right.exit_code
@@ -859,6 +861,7 @@ fn synthesized_exited_status_with_code(
     SessionStatusInfo {
         session_id: session_id.to_string(),
         status: SessionStatus::Exited,
+        status_source: Some(cc_panes_core::services::terminal_service::StatusSource::Process),
         last_output_at: now,
         pid: None,
         exit_code,

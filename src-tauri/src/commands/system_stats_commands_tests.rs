@@ -8,6 +8,7 @@ fn status(session_id: &str, status: SessionStatus, pid: Option<u32>) -> SessionS
     SessionStatusInfo {
         session_id: session_id.to_string(),
         status,
+        status_source: None,
         last_output_at: 0,
         pid,
         exit_code: None,

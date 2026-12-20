@@ -4,6 +4,7 @@ fn status(session_id: &str, status: SessionStatus, updated_at: u64) -> SessionSt
     SessionStatusInfo {
         session_id: session_id.to_string(),
         status,
+        status_source: None,
         last_output_at: updated_at,
         pid: Some(42),
         exit_code: None,

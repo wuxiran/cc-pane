@@ -3,7 +3,7 @@ use super::state::LiveSessionStatus;
 use super::*;
 use crate::models::workbench::ListWorkbenchTasksQuery;
 use crate::repository::Database;
-use crate::services::terminal_service::SessionStatus;
+use crate::services::terminal_service::{SessionStatus, StatusSource};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -61,6 +61,14 @@ impl FakeEnv {
         self.status_full(session, status, None, None);
     }
 
+    /// 带状态来源（hook / 画面强弱判据）。
+    pub(super) fn status_from(&self, session: &str, status: SessionStatus, source: StatusSource) {
+        self.status_full(session, status, None, None);
+        if let Some(live) = self.live.lock().unwrap().get_mut(session) {
+            live.source = Some(source);
+        }
+    }
+
     pub(super) fn status_full(
         &self,
         session: &str,
@@ -75,6 +83,7 @@ impl FakeEnv {
                 exit_code,
                 updated_at_ms: 1_700_000_000_000,
                 tool_name: tool.map(str::to_string),
+                source: None,
             },
         );
     }

@@ -23,6 +23,7 @@ pub(super) struct ExitWaiter {
     pub(super) input_mutexes: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     pub(super) state_machine: Arc<Mutex<Option<Arc<crate::services::SessionStateMachine>>>>,
     pub(super) osc_progress_store: Arc<parking_lot::RwLock<HashMap<String, OscProgressEntry>>>,
+    pub(super) status_source_store: StatusSourceStore,
     pub(super) resource_policy_store:
         Arc<parking_lot::RwLock<HashMap<String, ResourcePolicyStatus>>>,
     pub(super) job_memory_store: Arc<parking_lot::RwLock<HashMap<String, JobMemoryWarning>>>,
@@ -69,6 +70,7 @@ impl ExitWaiter {
             input_mutexes: input_mutexes_for_wait,
             state_machine: wait_machines,
             osc_progress_store: wait_osc_store,
+            status_source_store: wait_source_store,
             resource_policy_store: wait_policy_store,
             job_memory_store: wait_memory_store,
             runtime_kind: wait_runtime_kind,
@@ -240,6 +242,7 @@ impl ExitWaiter {
         }
         // F5：会话结束清掉徽章旁路条目，最终状态 emit 自然带 None
         wait_osc_store.write().remove(&sid);
+        wait_source_store.write().remove(&sid);
         wait_policy_store.write().remove(&sid);
         wait_memory_store.write().remove(&sid);
 
@@ -284,6 +287,7 @@ impl ExitWaiter {
                     Some(&wait_memory_store),
                     Some(wait_runtime_kind.as_str()),
                     wait_wsl_distro.as_deref(),
+                    None,
                 ))
                 .unwrap_or_default(),
             );

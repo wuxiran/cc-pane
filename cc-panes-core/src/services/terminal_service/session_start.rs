@@ -381,6 +381,7 @@ impl TerminalService {
             osc_progress_store: Arc::clone(&self.osc_progress_store),
             resource_policy_store: Arc::clone(&self.resource_policy_store),
             job_memory_store: Arc::clone(&self.job_memory_warning_store),
+            status_source_store: Arc::clone(&self.status_source_store),
             runtime_kind: runtime_kind.to_string(),
             wsl_distro: wsl_distro.clone(),
             #[cfg(windows)]
@@ -411,6 +412,7 @@ impl TerminalService {
             osc_progress_store: Arc::clone(&self.osc_progress_store),
             resource_policy_store: Arc::clone(&self.resource_policy_store),
             job_memory_store: Arc::clone(&self.job_memory_warning_store),
+            status_source_store: Arc::clone(&self.status_source_store),
             runtime_kind: runtime_kind.to_string(),
             wsl_distro: wsl_distro.clone(),
             data_dir: self.app_paths.data_dir().to_path_buf(),

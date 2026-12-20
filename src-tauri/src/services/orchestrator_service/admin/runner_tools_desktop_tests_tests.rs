@@ -34,6 +34,7 @@ impl FakeTerminal {
         self.state.lock().unwrap().statuses.push(SessionStatusInfo {
             session_id: session_id.to_string(),
             status,
+            status_source: None,
             last_output_at: 0,
             pid,
             exit_code: None,
@@ -80,6 +81,7 @@ impl RunnerTerminal for FakeTerminal {
         state.statuses.push(SessionStatusInfo {
             session_id: session_id.clone(),
             status: SessionStatus::Initializing,
+            status_source: None,
             last_output_at: 0,
             pid,
             exit_code: None,
