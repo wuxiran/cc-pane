@@ -70,6 +70,8 @@ default = ["secret-service"]
 secret-service = ["keyring/sync-secret-service", "keyring/crypto-rust"]
 
 [dev-dependencies]
+# 测试构建里机器缓存不落真实数据目录（见 cc-panes-paths 的 test-isolated-cache）
+cc-panes-paths = { path = "../cc-panes-paths", features = ["test-isolated-cache"] }
 axum = { version = "0.8", default-features = false, features = ["json"] }
 # test-util 提供 `#[tokio::test(start_paused = true)]`：orchestration::wait 的跃迁 / 定时重查
 # 唤醒路径、workflow 驱动器的 60 秒安全 tick（docs/121 3.1）用受控时钟验证

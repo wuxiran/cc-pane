@@ -43,6 +43,8 @@ guard-scan = ["dep:syn", "dep:proc-macro2"]
 test-support = []
 
 [dev-dependencies]
+# 测试构建里机器缓存不落真实数据目录（见 cc-panes-paths 的 test-isolated-cache）
+cc-panes-paths = { path = "../cc-panes-paths", features = ["test-isolated-cache"] }
 # `#[tokio::test(start_paused = true)]`（虚拟时钟）。
 tokio = { version = "1", features = ["test-util"] }
 syn = { version = "2", features = ["full", "visit"] }

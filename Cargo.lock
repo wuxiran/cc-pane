@@ -935,6 +935,7 @@ dependencies = [
  "cc-panes-api",
  "cc-panes-core",
  "cc-panes-orchestrator",
+ "cc-panes-paths",
  "chrono",
  "dirs",
  "dunce",
@@ -1101,6 +1102,7 @@ name = "cc-panes-ctl"
 version = "0.1.0"
 dependencies = [
  "cc-panes-core",
+ "cc-panes-paths",
  "clap",
  "ctrlc",
  "dirs",
@@ -1153,6 +1155,7 @@ dependencies = [
  "cc-cli-adapters",
  "cc-memory",
  "cc-panes-core",
+ "cc-panes-paths",
  "chrono",
  "dirs",
  "proc-macro2",

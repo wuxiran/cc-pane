@@ -39,13 +39,29 @@ pub fn set_process_data_dir(data_dir: impl Into<PathBuf>) {
 }
 
 /// 已登记的数据目录；没登记时按环境变量 / 构建类型解析（与 hook、ctl 同口径）。
+///
+/// 开了 `test-isolated-cache`（各 crate 只在 dev-dependencies 里打开）时，没登记就改用
+/// 本进程独占的临时目录：测试常在 CC-Panes 会话里跑，继承的 `CC_PANES_DATA_DIR` 指向用户
+/// 真实的数据目录，按环境变量解析会把测试缓存写进去。
 pub fn process_data_dir() -> PathBuf {
-    let guard = PROCESS_DATA_DIR
+    if let Some(dir) = PROCESS_DATA_DIR
         .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
-        .unwrap_or_else(|| DataDirResolver::from_env().data_dir())
+    {
+        return dir;
+    }
+    if cfg!(feature = "test-isolated-cache") {
+        let mut guard = PROCESS_DATA_DIR
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        return guard.get_or_insert_with(test_isolated_data_dir).clone();
+    }
+    DataDirResolver::from_env().data_dir()
+}
+
+fn test_isolated_data_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("cc-panes-test-data-{}", std::process::id()))
 }
 
 /// 是否已经有人登记过数据目录（测试用它决定要不要装临时根）。

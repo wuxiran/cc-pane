@@ -33,6 +33,8 @@ parking_lot = "0.12"
 
 
 [dev-dependencies]
+# 测试构建里机器缓存不落真实数据目录（见 cc-panes-paths 的 test-isolated-cache）
+cc-panes-paths = { path = "../cc-panes-paths", features = ["test-isolated-cache"] }
 cc-panes-api = { path = "../cc-panes-api", features = ["fixtures"] }
 # test-util：`#[tokio::test(start_paused = true)]` + `time::advance`，UI 调用握手的竞态测试
 # 用虚拟时钟精确推进到接单窗口 / 执行期限的边界，不靠 sleep。
