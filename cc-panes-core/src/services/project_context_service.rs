@@ -40,9 +40,10 @@ impl ProjectContextService {
         debug!("svc::init_ccpanes");
         let ccpanes_dir = project_dirs::ensure_ccpanes_dir(Path::new(project_path))
             .map_err(|e| format!("Failed to create directory: {}", e))?;
-        // journal 是机器本地产物，落 .ccpanes/.cache/journal（docs/98）
-        let journal_dir = project_dirs::ensure_cache_subdir(Path::new(project_path), "journal")
-            .map_err(|e| format!("Failed to create directory: {}", e))?;
+        // journal 是机器本地产物，落 <data_dir>/project-cache/<key>/journal（docs/98）
+        let journal_dir =
+            project_dirs::prepare_cache_subdir_for_write(Path::new(project_path), "journal")
+                .map_err(|e| format!("Failed to create directory: {}", e))?;
 
         let workflow_path = ccpanes_dir.join("workflow.md");
         if !workflow_path.exists() {

@@ -8,6 +8,7 @@ use crate::models::{
 };
 use crate::services::{HistoryService, HistoryWatchManager, HistoryWatchStats};
 use crate::utils::AppResult;
+use cc_panes_core::utils::project_dirs::LegacyCacheCleanup;
 
 #[tauri::command]
 pub async fn init_project_history(
@@ -99,6 +100,21 @@ pub async fn cleanup_project_history(
     debug!(project_path = %project_path, "cmd::cleanup_project_history");
     history_service.cleanup(Path::new(&project_path))?;
     Ok(())
+}
+
+/// 删除项目里旧版本留下的机器缓存 `<project>/.ccpanes/.cache`（Local History 快照等；
+/// 现在都在 CC-Panes 数据目录里）。只在用户显式点击时调用；单个文件失败不中断。
+#[tauri::command]
+pub async fn cleanup_legacy_project_cache(
+    project_path: String,
+    history_service: State<'_, Arc<HistoryService>>,
+) -> AppResult<LegacyCacheCleanup> {
+    debug!(project_path = %project_path, "cmd::cleanup_legacy_project_cache");
+    let service = history_service.inner().clone();
+    super::blocking::run(
+        move || Ok(service.cleanup_legacy_project_cache(Path::new(&project_path))?),
+    )
+    .await
 }
 
 // ============ Diff 命令 ============

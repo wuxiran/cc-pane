@@ -21,6 +21,13 @@ export interface HistoryConfig {
   minSaveIntervalSecs: number;
 }
 
+/** `cleanup_legacy_project_cache` 的结果 */
+export interface LegacyCacheCleanup {
+  removedFiles: number;
+  freedBytes: number;
+  failedFiles: number;
+}
+
 // ============ Diff 类型 ============
 
 export type DiffChangeType = "equal" | "insert" | "delete" | "replace";
@@ -160,6 +167,21 @@ export const localHistoryService = {
   async cleanupProjectHistory(projectPath: string): Promise<void> {
     await invokeOrApi<void>("cleanup_project_history", { projectPath }, () =>
       apiJson<void>("/api/local-history/cleanup", "POST", { projectPath }),
+    );
+  },
+
+  /**
+   * 删除项目里旧版本留下的机器缓存 `<project>/.ccpanes/.cache`（快照现在存于 CC-Panes 数据目录）。
+   * 仅供用户显式点击；需留在项目里的条目（外置 prompt 等）不受影响。
+   */
+  async cleanupLegacyProjectCache(projectPath: string): Promise<LegacyCacheCleanup> {
+    return invokeOrApi<LegacyCacheCleanup>(
+      "cleanup_legacy_project_cache",
+      { projectPath },
+      () =>
+        apiJson<LegacyCacheCleanup>("/api/local-history/legacy-cache/cleanup", "POST", {
+          projectPath,
+        }),
     );
   },
 

@@ -281,6 +281,7 @@ pub(crate) fn invoke_handler(
         update_history_config,
         stop_project_history,
         cleanup_project_history,
+        cleanup_legacy_project_cache,
         // Local History - Diff
         get_version_diff,
         get_versions_diff,

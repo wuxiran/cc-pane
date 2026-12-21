@@ -73,11 +73,7 @@ fn add_session_appends_content_and_updates_index() {
 
     // index.md 的 session-history 表新增一行，commits 以反引号展示
     let index_md = fs::read_to_string(
-        dir.path()
-            .join(".ccpanes")
-            .join(".cache")
-            .join("journal")
-            .join("index.md"),
+        crate::utils::project_dirs::machine_cache_entry(dir.path(), "journal").join("index.md"),
     )
     .expect("read index.md");
     assert!(index_md.contains("**Total Sessions**: 1"));
@@ -105,7 +101,7 @@ fn add_session_increments_session_number() {
 fn add_session_rotates_journal_file_when_max_lines_exceeded() {
     let dir = init_project();
     let project = dir.path().to_str().unwrap().to_string();
-    let journal_dir = dir.path().join(".ccpanes").join(".cache").join("journal");
+    let journal_dir = crate::utils::project_dirs::machine_cache_entry(dir.path(), "journal");
 
     // 把 journal-0.md 填到超过 MAX_LINES
     let big = "line\n".repeat(MAX_LINES + 1);
@@ -131,7 +127,7 @@ fn add_session_rotates_journal_file_when_max_lines_exceeded() {
 fn get_latest_journal_picks_highest_numbered_file() {
     let dir = init_project();
     let project = dir.path().to_str().unwrap().to_string();
-    let journal_dir = dir.path().join(".ccpanes").join(".cache").join("journal");
+    let journal_dir = crate::utils::project_dirs::machine_cache_entry(dir.path(), "journal");
     fs::write(journal_dir.join("journal-3.md"), "part 3\n").expect("write journal-3");
 
     let svc = JournalService::default();
@@ -162,4 +158,39 @@ fn by_workspace_variants_resolve_under_workspaces_dir() {
         .get_recent_journal_by_workspace("my-ws")
         .expect("read ok");
     assert!(journal.contains("## Session 1: ws task"));
+}
+
+#[test]
+fn legacy_in_project_journal_is_read_then_migrated_on_write() {
+    let dir = TempDir::new().expect("temp dir");
+    let project = dir.path().to_str().unwrap().to_string();
+    // A journal written by an older build inside the project.
+    let legacy = dir.path().join(".ccpanes").join(".cache");
+    let staging = TempDir::new().expect("staging");
+    ProjectContextService::new()
+        .init_ccpanes(staging.path().to_str().unwrap())
+        .expect("init staging");
+    let staged = crate::utils::project_dirs::machine_cache_entry(staging.path(), "journal");
+    fs::create_dir_all(legacy.join("journal")).unwrap();
+    for name in ["index.md", "journal-0.md"] {
+        fs::copy(staged.join(name), legacy.join("journal").join(name)).unwrap();
+    }
+
+    fs::write(legacy.join("journal").join("journal-0.md"), "legacy body\n").unwrap();
+
+    let svc = JournalService::default();
+    // Reads fall back to the legacy folder until something is written.
+    assert_eq!(svc.get_recent_journal(&project).unwrap(), "legacy body\n");
+    assert_eq!(
+        svc.add_session(&project, summary("old", vec![])).unwrap(),
+        1
+    );
+    // The write migrated the small legacy folder, the session continues numbering from it.
+    assert!(!legacy.join("journal").exists());
+    assert_eq!(
+        svc.add_session(&project, summary("new", vec![])).unwrap(),
+        2
+    );
+    let machine = crate::utils::project_dirs::machine_cache_entry(dir.path(), "journal");
+    assert!(machine.join("index.md").is_file());
 }

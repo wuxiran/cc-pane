@@ -22,14 +22,20 @@ pub(super) fn write_codex_prompt_file(
     stem: &str,
     prompt: &str,
 ) -> Result<PathBuf> {
-    // 外置的长 prompt 是派工中间产物，落 .ccpanes/.cache/prompts（docs/98）
-    let prompt_dir = crate::utils::project_dirs::ensure_cache_subdir(launch_root, "prompts")
+    // 外置的长 prompt 是派工中间产物，落 .ccpanes/.cache/prompts（docs/98）。Codex 按项目相对
+    // 路径读它（可能在 WSL / SSH / 沙箱里），所以留在项目内；写入时清掉 7 天前的旧文件。
+    let prompt_dir =
+        crate::utils::project_dirs::ensure_project_resident_subdir(launch_root, "prompts")
         .with_context(|| {
             format!(
                 "Failed to create Codex prompt directory under {}",
                 launch_root.display()
             )
         })?;
+    crate::utils::project_dirs::prune_stale_files(
+        &prompt_dir,
+        crate::utils::project_dirs::PROMPT_MAX_AGE,
+    );
 
     let prompt_path = prompt_dir.join(format!("{}.md", stem));
     std::fs::write(&prompt_path, prompt).with_context(|| {

@@ -11,8 +11,9 @@ use std::sync::Arc;
 /// 读取顺序 = hook 的写入顺序：
 /// 1. `~/.cc-panes/workspaces/<name>/plans/` —— 项目所属工作空间（hook 经
 ///    `CC_PANES_PLANS_DIR` 写入）
-/// 2. `<project>/.ccpanes/.cache/plans/` —— 不属于任何工作空间时的机器本地兜底
-/// 3. `<project>/.ccpanes/plans/` —— 0.12.10 前的旧位置，只读
+/// 2. `<data_dir>/project-cache/<key>/plans/` —— 不属于任何工作空间时的机器本地兜底
+/// 3. `<project>/.ccpanes/.cache/plans/` —— 0.13.13 前的兜底位置，只读（同属 ProjectCache 层）
+/// 4. `<project>/.ccpanes/plans/` —— 0.12.10 前的旧位置，只读
 pub struct PlanService {
     app_paths: Arc<AppPaths>,
     workspace_service: Arc<WorkspaceService>,
@@ -67,21 +68,21 @@ impl PlanService {
     /// 该项目 plan 可能存在的目录，按优先级。
     pub fn plan_dirs(&self, project_path: &str) -> Vec<(PlanLayer, PathBuf)> {
         let project = Path::new(project_path);
-        let mut dirs = Vec::with_capacity(3);
+        let mut dirs = Vec::with_capacity(4);
         if let Some(name) = self.workspace_name_for_project(project_path) {
             dirs.push((
                 PlanLayer::Workspace,
                 self.app_paths.workspace_plans_dir(&name),
             ));
         }
+        let [legacy_cache, legacy_top] =
+            project_dirs::legacy_entries(project, PROJECT_PLANS_CACHE_NAME);
         dirs.push((
             PlanLayer::ProjectCache,
-            project_dirs::cache_entry(project, PROJECT_PLANS_CACHE_NAME),
+            project_dirs::machine_cache_entry(project, PROJECT_PLANS_CACHE_NAME),
         ));
-        dirs.push((
-            PlanLayer::ProjectLegacy,
-            project_dirs::legacy_entry(project, PROJECT_PLANS_CACHE_NAME),
-        ));
+        dirs.push((PlanLayer::ProjectCache, legacy_cache));
+        dirs.push((PlanLayer::ProjectLegacy, legacy_top));
         dirs
     }
 

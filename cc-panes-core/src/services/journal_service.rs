@@ -64,7 +64,8 @@ impl JournalService {
         self.get_recent_journal(&ws_path)
     }
 
-    /// journal 目录：`.ccpanes/.cache/journal`（docs/98）；只读路径兼容旧位置 `.ccpanes/journal`。
+    /// journal 目录：机器本地 `<data_dir>/project-cache/<key>/journal`（docs/98）；只读路径兼容
+    /// 项目里的旧位置 `.ccpanes/.cache/journal`、`.ccpanes/journal`。
     fn get_journal_dir(project_path: &str) -> PathBuf {
         crate::utils::project_dirs::resolve_cache_entry(Path::new(project_path), "journal")
     }
@@ -295,9 +296,13 @@ impl JournalService {
 
     /// 添加会话摘要
     pub fn add_session(&self, project_path: &str, summary: SessionSummary) -> Result<u32, String> {
-        // 写入前先把旧位置的 journal 挪进 .cache/，之后 get_journal_dir 解析到新位置
-        crate::utils::project_dirs::ensure_cache_subdir(Path::new(project_path), "journal")
-            .map_err(|e| format!("Failed to create journal directory: {}", e))?;
+        // 写入前把项目里的旧 journal（小目录）复制到机器缓存再删旧的；失败就留在原处继续兜底读。
+        // 之后 get_journal_dir 解析到新位置。
+        crate::utils::project_dirs::prepare_cache_subdir_for_write(
+            Path::new(project_path),
+            "journal",
+        )
+        .map_err(|e| format!("Failed to create journal directory: {}", e))?;
 
         // 获取当前 journal 信息
         let (current_file, current_num, current_lines) =

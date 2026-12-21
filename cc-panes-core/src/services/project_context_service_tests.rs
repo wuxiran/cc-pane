@@ -39,10 +39,12 @@ fn init_ccpanes_creates_default_files() {
 
     let ccpanes = dir.path().join(".ccpanes");
     assert!(ccpanes.join("workflow.md").exists());
-    // journal 落 .cache/，且 .gitignore 守卫已写
-    let journal = ccpanes.join(".cache").join("journal");
+    // journal 落机器缓存（项目外），项目里不建 .cache/；.gitignore 守卫照写
+    let journal = crate::utils::project_dirs::machine_cache_entry(dir.path(), "journal");
     assert!(journal.join("journal-0.md").exists());
+    assert!(!journal.starts_with(dir.path()));
     assert!(!ccpanes.join("journal").exists());
+    assert!(!ccpanes.join(".cache").exists());
     assert!(fs::read_to_string(ccpanes.join(".gitignore"))
         .unwrap()
         .contains(".cache/"));

@@ -61,10 +61,18 @@ fn workspace_layer_wins_over_project_layers_and_dedups_by_name() {
         &[("a1b2c3d4_20260301_090000_shared.md", "workspace copy")],
     );
     write_plans(
-        &project_dirs::cache_entry(fx.project.path(), "plans"),
+        &project_dirs::machine_cache_entry(fx.project.path(), "plans"),
         &[
             ("a1b2c3d4_20260301_090000_shared.md", "cache copy"),
             ("a1b2c3d4_20260201_090000_cache-only.md", "cache"),
+        ],
+    );
+    // The pre-0.13.13 in-project cache is still listed (same layer), duplicates collapse.
+    write_plans(
+        &fx.project.path().join(".ccpanes/.cache/plans"),
+        &[
+            ("a1b2c3d4_20260201_090000_cache-only.md", "old cache copy"),
+            ("a1b2c3d4_20260115_090000_old-cache.md", "old cache"),
         ],
     );
     write_plans(
@@ -74,10 +82,19 @@ fn workspace_layer_wins_over_project_layers_and_dedups_by_name() {
 
     let entries = fx.svc.list_plans(&project_path).expect("list");
     let names: Vec<_> = entries.iter().map(|e| e.original_name.as_str()).collect();
-    assert_eq!(names, vec!["shared.md", "cache-only.md", "legacy-only.md"]);
+    assert_eq!(
+        names,
+        vec![
+            "shared.md",
+            "cache-only.md",
+            "old-cache.md",
+            "legacy-only.md"
+        ]
+    );
     assert_eq!(entries[0].layer, PlanLayer::Workspace);
     assert_eq!(entries[1].layer, PlanLayer::ProjectCache);
-    assert_eq!(entries[2].layer, PlanLayer::ProjectLegacy);
+    assert_eq!(entries[2].layer, PlanLayer::ProjectCache);
+    assert_eq!(entries[3].layer, PlanLayer::ProjectLegacy);
     assert_eq!(
         fx.svc
             .get_plan_content(&project_path, "a1b2c3d4_20260301_090000_shared.md")
@@ -100,9 +117,11 @@ fn workspace_layer_wins_over_project_layers_and_dedups_by_name() {
 fn project_without_workspace_has_no_workspace_dir() {
     let fx = fixture();
     let dirs = fx.svc.plan_dirs(&fx.project_path());
-    assert_eq!(dirs.len(), 2);
+    assert_eq!(dirs.len(), 3);
     assert_eq!(dirs[0].0, PlanLayer::ProjectCache);
-    assert_eq!(dirs[1].0, PlanLayer::ProjectLegacy);
+    assert!(!dirs[0].1.starts_with(fx.project.path()));
+    assert_eq!(dirs[1].0, PlanLayer::ProjectCache);
+    assert_eq!(dirs[2].0, PlanLayer::ProjectLegacy);
 }
 
 // ---- parse_file_name ----

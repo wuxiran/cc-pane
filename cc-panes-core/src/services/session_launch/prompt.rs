@@ -48,12 +48,16 @@ pub fn prepare_launch_prompt(
     }
 }
 
-/// 将长 prompt 写入 `.ccpanes/.cache/prompts/<id>.md`（docs/98），返回文件路径
+/// 将长 prompt 写入 `.ccpanes/.cache/prompts/<id>.md`（docs/98），返回文件路径。
+///
+/// 刻意留在项目里：CLI 按路径读它，而 CLI 可能跑在 WSL / SSH 主机 / 只放行项目目录的沙箱里，
+/// 看不到 CC-Panes 的数据目录。每次写入顺带清掉超过 7 天的旧 prompt，目录不会越积越多。
 fn write_prompt_file(project_path: &str, id: &str, prompt: &str) -> std::io::Result<PathBuf> {
-    let dir = crate::utils::project_dirs::ensure_cache_subdir(
+    let dir = crate::utils::project_dirs::ensure_project_resident_subdir(
         std::path::Path::new(project_path),
         "prompts",
     )?;
+    crate::utils::project_dirs::prune_stale_files(&dir, crate::utils::project_dirs::PROMPT_MAX_AGE);
     let file_path = dir.join(format!("{}.md", id));
     std::fs::write(&file_path, prompt)?;
     Ok(file_path)

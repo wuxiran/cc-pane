@@ -75,8 +75,8 @@ pub fn run_with_stdin(input: &str) {
 
     // 分级归档（docs/98 第三批）：工作空间层优先——CC-Panes 启动时下发
     // `CC_PANES_PLANS_DIR`（`~/.cc-panes/workspaces/<name>/plans`，跨仓共享）；
-    // 不在任何工作空间里时落项目的机器本地缓存 `.ccpanes/.cache/plans`（被 `.ccpanes/.gitignore`
-    // 忽略，不会进仓库）。按候选目录顺序尝试 create_dir_all；只有全部失败才放弃。
+    // 不在任何工作空间里时落项目的机器本地缓存 `<data_dir>/project-cache/<key>/plans`（项目外，
+    // 不进仓库也不进同步盘）；数据目录不可写时才退到项目内 `.ccpanes/.cache/plans`。按候选目录顺序尝试 create_dir_all；只有全部失败才放弃。
     let workspace_path = std::env::var("CC_PANES_WORKSPACE_PATH")
         .ok()
         .filter(|s| !s.trim().is_empty());
@@ -91,8 +91,12 @@ pub fn run_with_stdin(input: &str) {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         });
-    let candidates: Vec<PathBuf> =
-        archive_dir_candidates(workspace_plans_dir.as_deref(), project_path_env.as_deref());
+    let data_dir = cc_panes_paths::DataDirResolver::from_env().data_dir();
+    let candidates: Vec<PathBuf> = archive_dir_candidates(
+        workspace_plans_dir.as_deref(),
+        project_path_env.as_deref(),
+        &data_dir,
+    );
     if candidates.is_empty() {
         return; // 两个 env 都没有，弃权
     }
@@ -262,17 +266,21 @@ fn absolute_dir(path: &str) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
-/// Ordered archive roots: workspace plans dir (verbatim), then the project's
-/// machine-local cache `<project>/.ccpanes/.cache/plans`.
+/// Ordered archive roots: workspace plans dir (verbatim), then the project's machine-local
+/// cache `<data_dir>/project-cache/<key>/plans` (same key as the app, see
+/// `cc_panes_paths::project_cache_dir`), then — only if the data dir is not writable — the
+/// in-project `<project>/.ccpanes/.cache/plans` older builds used (the app lists all three).
 fn archive_dir_candidates(
     workspace_plans_dir: Option<&str>,
     project_path: Option<&str>,
+    data_dir: &Path,
 ) -> Vec<PathBuf> {
-    let mut out = Vec::with_capacity(2);
+    let mut out = Vec::with_capacity(3);
     if let Some(dir) = workspace_plans_dir.and_then(absolute_dir) {
         out.push(dir);
     }
     if let Some(project) = project_path.and_then(absolute_dir) {
+        out.push(cc_panes_paths::project_cache_dir_in(data_dir, &project).join("plans"));
         out.push(project.join(".ccpanes").join(".cache").join("plans"));
     }
     out

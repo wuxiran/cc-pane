@@ -13,12 +13,7 @@ import {
   FolderOpen,
   FolderGit2,
 } from "lucide-react";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -38,6 +33,7 @@ import { useLocalHistoryData, getLabelColor } from "./useLocalHistoryData";
 import VersionListSidebar from "./VersionListSidebar";
 import VersionDiffView from "./VersionDiffView";
 import LabelDialog from "./LabelDialog";
+import LegacyCacheCleanupButton from "./LegacyCacheCleanupButton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface LocalHistoryPanelProps {
@@ -261,6 +257,7 @@ export default function LocalHistoryPanel({
                   <FolderGit2 size={14} />
                 </Button></TooltipTrigger><TooltipContent>{t("recentChangesAllWorktrees")}</TooltipContent></Tooltip>
               )}
+              {!effectiveFilePath && <LegacyCacheCleanupButton projectPath={projectPath} />}
             </DialogTitle>
           </DialogHeader>
 

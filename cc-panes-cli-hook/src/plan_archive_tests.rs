@@ -178,25 +178,42 @@ fn read_plan_head_bounded_rejects_invalid_utf8() {
 #[cfg(unix)]
 #[test]
 fn archive_dir_candidates_reject_windows_path_on_unix() {
-    assert!(archive_dir_candidates(Some(r"C:\repo"), Some("relative/repo")).is_empty());
+    let data = Path::new("/tmp/data");
+    assert!(archive_dir_candidates(Some(r"C:\repo"), Some("relative/repo"), data).is_empty());
     assert_eq!(
-        archive_dir_candidates(None, Some("/tmp/repo")),
-        vec![PathBuf::from("/tmp/repo/.ccpanes/.cache/plans")]
+        archive_dir_candidates(None, Some("/tmp/repo"), data),
+        vec![
+            cc_panes_paths::project_cache_dir_in(data, Path::new("/tmp/repo")).join("plans"),
+            PathBuf::from("/tmp/repo/.ccpanes/.cache/plans"),
+        ]
     );
 }
 
 #[test]
-fn archive_dir_candidates_prefer_workspace_dir_then_project_cache() {
+fn archive_dir_candidates_prefer_workspace_dir_then_machine_cache_then_project() {
     #[cfg(windows)]
-    let (ws, project) = (r"C:\Users\me\.cc-panes\workspaces\team\plans", r"D:\repo");
+    let (ws, project, data) = (
+        r"C:\Users\me\.cc-panes\workspaces\team\plans",
+        r"D:\repo",
+        Path::new(r"C:\Users\me\.cc-panes"),
+    );
     #[cfg(not(windows))]
-    let (ws, project) = ("/home/me/.cc-panes/workspaces/team/plans", "/srv/repo");
+    let (ws, project, data) = (
+        "/home/me/.cc-panes/workspaces/team/plans",
+        "/srv/repo",
+        Path::new("/home/me/.cc-panes"),
+    );
 
-    let candidates = archive_dir_candidates(Some(ws), Some(project));
-    assert_eq!(candidates.len(), 2);
+    let candidates = archive_dir_candidates(Some(ws), Some(project), data);
+    assert_eq!(candidates.len(), 3);
     assert_eq!(candidates[0], PathBuf::from(ws));
     assert_eq!(
         candidates[1],
+        cc_panes_paths::project_cache_dir_in(data, Path::new(project)).join("plans")
+    );
+    assert!(candidates[1].starts_with(data.join("project-cache")));
+    assert_eq!(
+        candidates[2],
         PathBuf::from(project)
             .join(".ccpanes")
             .join(".cache")
@@ -206,7 +223,7 @@ fn archive_dir_candidates_prefer_workspace_dir_then_project_cache() {
     assert!(candidates
         .iter()
         .all(|c| !c.ends_with(Path::new(".ccpanes").join("plans"))));
-    assert!(archive_dir_candidates(None, None).is_empty());
+    assert!(archive_dir_candidates(None, None, data).is_empty());
 }
 
 #[test]

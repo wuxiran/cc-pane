@@ -19,7 +19,7 @@ fn label(repo: &HistoryFileRepository, id: &str, refs: Vec<LabelFileSnapshot>) {
 fn all_retention_modes_expire_entire_broken_labels_and_preserve_valid_labels() {
     for mode in ["count", "age", "size"] {
         let dir = tempfile::tempdir().unwrap();
-        let repo = HistoryFileRepository::open(dir.path()).unwrap();
+        let repo = crate::open_history_repo(dir.path()).unwrap();
         let old = repo
             .save_version("a.txt", b"1234", false, "main", 0)
             .unwrap()
@@ -42,8 +42,8 @@ fn all_retention_modes_expire_entire_broken_labels_and_preserve_valid_labels() {
         );
         label(&repo, "valid", vec![new_ref]);
         label(&repo, "empty", vec![]);
-        let db = rusqlite::Connection::open(dir.path().join(".ccpanes/.cache/history/history.db"))
-            .unwrap();
+        let db =
+            rusqlite::Connection::open(crate::history_dir(dir.path()).join("history.db")).unwrap();
         match mode {
             "count" => repo
                 .cleanup_old_versions(&HistoryConfig {
@@ -78,7 +78,7 @@ fn all_retention_modes_expire_entire_broken_labels_and_preserve_valid_labels() {
             repo.get_version_content("a.txt", &latest.id).unwrap(),
             b"567890"
         );
-        assert!(HistoryService::new()
+        assert!(crate::history_service()
             .restore_to_label(dir.path(), "expired")
             .is_err());
     }
@@ -87,7 +87,7 @@ fn all_retention_modes_expire_entire_broken_labels_and_preserve_valid_labels() {
 #[test]
 fn retention_cannot_commit_versions_without_expiring_their_labels() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let old = repo
         .save_version("a.txt", b"old", false, "main", 0)
         .unwrap()
@@ -102,8 +102,7 @@ fn retention_cannot_commit_versions_without_expiring_their_labels() {
             version_id: old.id.clone(),
         }],
     );
-    let db =
-        rusqlite::Connection::open(dir.path().join(".ccpanes/.cache/history/history.db")).unwrap();
+    let db = rusqlite::Connection::open(crate::history_dir(dir.path()).join("history.db")).unwrap();
     db.execute_batch("CREATE TRIGGER fail_expiry BEFORE DELETE ON labels BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     assert!(repo
         .cleanup_old_versions(&HistoryConfig {

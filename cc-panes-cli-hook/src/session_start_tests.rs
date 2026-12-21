@@ -1,6 +1,7 @@
 use super::{
-    find_workspace_claude_md_in, memory_cli_candidates, normalize_path, push_budgeted_line,
-    sanitize_field, windows_mount_tool_guidance_for, WINDOWS_MOUNT_TOOL_GUIDANCE,
+    find_workspace_claude_md_in, journal_index_candidates, memory_cli_candidates, normalize_path,
+    push_budgeted_line, sanitize_field, windows_mount_tool_guidance_for,
+    WINDOWS_MOUNT_TOOL_GUIDANCE,
 };
 use std::path::Path;
 
@@ -184,5 +185,19 @@ fn memory_cli_prefers_the_copy_shipped_next_to_the_hook() {
     assert_eq!(
         memory_cli_candidates(None, bin_dir, "cc-memory-mcp"),
         vec![bin_dir.join("cc-memory-mcp")]
+    );
+}
+
+#[test]
+fn journal_index_prefers_machine_cache_then_in_project_layouts() {
+    let cache = Path::new("/data/project-cache/app-0123456789abcdef");
+    let ccpanes = Path::new("/srv/app/.ccpanes");
+    assert_eq!(
+        journal_index_candidates(cache, ccpanes),
+        [
+            cache.join("journal").join("index.md"),
+            ccpanes.join(".cache").join("journal").join("index.md"),
+            ccpanes.join("journal").join("index.md"),
+        ]
     );
 }

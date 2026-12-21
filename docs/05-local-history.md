@@ -25,10 +25,16 @@
 ## 存储结构
 
 ```
-<project>/.ccpanes/history/
+<data_dir>/project-cache/<slug>-<hash>/history/   # 0.13.13 起（机器本地，不在项目里）
 ├── history.db             # SQLite：版本/标签/快照元数据（WAL 模式）
 └── blobs/<sha256>         # 内容寻址的文件内容，按 SHA256 去重
 ```
+
+项目放在同步盘（Synology Drive / iCloud / Dropbox / OneDrive）里时，几万个 blob 会压垮同步客户端，
+所以 0.13.13 把历史搬出项目（key 规则见 docs/98 第四批）。旧位置 `<project>/.ccpanes/.cache/history/`
+（以及更早的 `<project>/.ccpanes/history/`）**不搬家**：旧 `history.db` 只读 ATTACH，列表经 TEMP 视图
+合并两边，blob 按需从旧目录读；保留策略只清理新库。Local History 面板的「清理项目内旧缓存」按钮
+（`cleanup_legacy_project_cache`）在用户确认后删除旧缓存，之后升级前的快照不再可见。
 
 > **注意**：早期版本曾使用 `history/<file_hash>/{meta.json, base.snapshot.gz, *.diff.gz}` 的
 > 每文件目录 + 增量差异布局，**该布局已淘汰**。`HistoryFileRepository::migrate_from_json()`

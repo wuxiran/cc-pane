@@ -51,6 +51,8 @@ pub(super) fn create_core_services(boot: &mut BootLog) -> CoreServices {
 
     // 2. 构造路径管理器
     let app_paths = Arc::new(AppPaths::new(data_dir));
+    // 项目机器本地缓存（<data_dir>/project-cache/<key>）按本实例的数据目录解析。
+    app_paths.install_as_process_data_dir();
     boot.mark("app_paths initialized");
 
     // 3. 各服务用 app_paths 初始化
