@@ -33,5 +33,7 @@ ureq = "3"
 url = "2"
 
 [dev-dependencies]
+# 测试构建里机器缓存不落真实数据目录（见 cc-panes-paths 的 test-isolated-cache）
+cc-panes-paths = { path = "../cc-panes-paths", features = ["test-isolated-cache"] }
 tempfile = "3"
 serde_json = "1"

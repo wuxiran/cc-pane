@@ -49,4 +49,6 @@ sysinfo = "0.33"
 socket2 = "0.6"
 
 [dev-dependencies]
+# 测试构建里机器缓存不落真实数据目录（见 cc-panes-paths 的 test-isolated-cache）
+cc-panes-paths = { path = "../cc-panes-paths", features = ["test-isolated-cache"] }
 tower = { version = "0.5", features = ["util"] }
