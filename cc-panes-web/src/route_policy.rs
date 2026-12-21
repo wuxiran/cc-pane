@@ -300,6 +300,7 @@ pub const ROUTE_POLICY: &[RoutePolicy] = &[
     r(PUT, "/api/local-history/config", WriteAllowed),
     r(POST, "/api/local-history/stop", WriteAllowed),
     r(POST, "/api/local-history/cleanup", WriteAllowed),
+    r(POST, "/api/local-history/legacy-cache/cleanup", WriteAllowed),
     r(GET, "/api/local-history/files/versions", Read),
     r(GET, "/api/local-history/files/content", Read),
     r(POST, "/api/local-history/files/restore", WriteAllowed),

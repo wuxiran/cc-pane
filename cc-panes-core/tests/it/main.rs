@@ -43,3 +43,34 @@ pub(crate) fn test_name(module_path: &str, function: &str) -> String {
         .map_or(module_path, |(_, rest)| rest);
     format!("{module}::{function}")
 }
+
+/// 项目的机器本地缓存（`<data_dir>/project-cache/<key>/`）在整个测试二进制里指向一个临时
+/// 数据目录，测试不写真实的 `~/.cc-panes*`。key 按项目路径区分，各测试的 tempdir 项目互不干扰。
+pub(crate) fn isolate_project_cache() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        cc_panes_core::utils::project_dirs::set_machine_cache_data_dir(
+            std::env::temp_dir().join(format!("cc-panes-core-it-{}", std::process::id())),
+        );
+    });
+}
+
+/// 项目的 Local History 目录（机器本地缓存里）。
+pub(crate) fn history_dir(project: &std::path::Path) -> std::path::PathBuf {
+    isolate_project_cache();
+    cc_panes_core::utils::project_dirs::machine_cache_entry(project, "history")
+}
+
+/// `HistoryFileRepository::open`，先把机器缓存指到临时目录。
+pub(crate) fn open_history_repo(
+    project: &std::path::Path,
+) -> anyhow::Result<cc_panes_core::repository::HistoryFileRepository> {
+    isolate_project_cache();
+    cc_panes_core::repository::HistoryFileRepository::open(project)
+}
+
+/// `HistoryService::new`，先把机器缓存指到临时目录。
+pub(crate) fn history_service() -> cc_panes_core::services::HistoryService {
+    isolate_project_cache();
+    cc_panes_core::services::HistoryService::new()
+}

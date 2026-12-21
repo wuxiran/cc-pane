@@ -1,3 +1,4 @@
+mod legacy_cache;
 mod restore;
 
 use anyhow::{Context, Result};

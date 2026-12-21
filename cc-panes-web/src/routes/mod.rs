@@ -560,6 +560,10 @@ pub fn build_router(state: AppState) -> Router {
             post(local_history::cleanup_project_history),
         )
         .route(
+            "/api/local-history/legacy-cache/cleanup",
+            post(local_history::cleanup_legacy_project_cache),
+        )
+        .route(
             "/api/local-history/files/versions",
             get(local_history::list_file_versions),
         )

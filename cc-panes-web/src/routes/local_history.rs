@@ -8,6 +8,7 @@ use axum::{
 use cc_panes_core::models::{
     DiffResult, FileVersion, HistoryConfig, HistoryLabel, RecentChange, WorktreeRecentChange,
 };
+use cc_panes_core::utils::project_dirs::LegacyCacheCleanup;
 use serde::Deserialize;
 
 use crate::state::AppState;
@@ -227,6 +228,21 @@ pub async fn cleanup_project_history(
         .cleanup(Path::new(&req.project_path))
         .map_err(service_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 删除项目里旧版本留下的 `.ccpanes/.cache`（与桌面命令 `cleanup_legacy_project_cache` 同义）。
+pub async fn cleanup_legacy_project_cache(
+    State(state): State<AppState>,
+    Json(req): Json<ProjectHistoryRequest>,
+) -> Result<Json<LegacyCacheCleanup>, (StatusCode, String)> {
+    let service = state.history_service.clone();
+    tokio::task::spawn_blocking(move || {
+        service.cleanup_legacy_project_cache(Path::new(&req.project_path))
+    })
+    .await
+    .map_err(service_error)?
+    .map(Json)
+    .map_err(service_error)
 }
 
 pub async fn get_version_diff(

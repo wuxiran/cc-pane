@@ -38,6 +38,7 @@ import { useLocalHistoryData, getLabelColor } from "./useLocalHistoryData";
 import VersionListSidebar from "./VersionListSidebar";
 import VersionDiffView from "./VersionDiffView";
 import LabelDialog from "./LabelDialog";
+import LegacyCacheCleanupButton from "./LegacyCacheCleanupButton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface LocalHistoryPanelProps {
@@ -261,6 +262,7 @@ export default function LocalHistoryPanel({
                   <FolderGit2 size={14} />
                 </Button></TooltipTrigger><TooltipContent>{t("recentChangesAllWorktrees")}</TooltipContent></Tooltip>
               )}
+              {!effectiveFilePath && <LegacyCacheCleanupButton projectPath={projectPath} />}
             </DialogTitle>
           </DialogHeader>
 

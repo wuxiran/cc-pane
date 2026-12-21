@@ -16,13 +16,15 @@
 //! 4. **形式转换** [`to_wsl_posix`]、[`to_windows_unc`]、[`parse_wsl_unc`]：产出可执行 / 可展示
 //!    的路径，不用于比较。
 //!
-//! 另含 shell 引用 [`posix_quote`] / [`posix_cd_target`]、数据目录解析 [`DataDirResolver`] 与 [`running_under_wsl`]。
+//! 另含 shell 引用 [`posix_quote`] / [`posix_cd_target`]、数据目录解析 [`DataDirResolver`]、项目机器缓存目录
+//! [`project_cache_dir`] 与 [`running_under_wsl`]。
 //!
 //! 纯字符串函数一律不加 `#[cfg(windows)]`，保证在 Linux CI 上也能跑同一份用例。
 
 mod data_dir;
 mod identity;
 mod normalize;
+mod project_cache;
 mod shell;
 mod wsl;
 
@@ -34,6 +36,11 @@ pub use identity::{canonical_project_path, identity_key, project_paths_equivalen
 pub use normalize::{
     comparison_key, comparison_path, normalize_project_path, path_starts_with, paths_equivalent,
     simplify_opt_path_str, simplify_path, simplify_path_str,
+};
+pub use project_cache::{
+    process_data_dir, process_data_dir_is_set, project_cache_dir, project_cache_dir_in,
+    project_cache_identity, project_cache_key, project_cache_root_in, set_process_data_dir,
+    PROJECT_CACHE_DIR_NAME, PROJECT_PATH_MARKER_FILE,
 };
 pub use shell::{posix_cd_target, posix_quote};
 pub use wsl::{

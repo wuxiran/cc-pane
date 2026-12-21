@@ -116,7 +116,7 @@ cc-panes/
 | 02 | [跨平台兼容](./02-platform-adapter.md) | macOS 兼容性适配 | ✅ 已完成（三 crate 数十处 `target_os = "macos"` 分支；`release.yml` 出 macOS 包 + `backfill-macos-updater.yml`） |
 | 03 | [TUI 界面](./03-tui-interface.md) | TUI 命令行版本 | 🗄️ 已归档 |
 | 04 | [Provider 管理](./04-feature-enhancement.md) | 工作空间级 Provider 切换 | ✅ 已完成 |
-| 05 | [Local History](./05-local-history.md) | 文件版本历史管理 | ✅ 已完成（0.12.10 起落 `.ccpanes/.cache/history`，见 docs/98） |
+| 05 | [Local History](./05-local-history.md) | 文件版本历史管理 | ✅ 已完成（0.13.13 起落 `<data_dir>/project-cache/<key>/history`，旧的 `.ccpanes/.cache/history` 只读兜底，见 docs/98） |
 | 06 | [Skill 系统](./06-skill-system.md) | 应用内执行 Claude 任务 | ✅ 已完成（0.12.10 市场 + 项目/工作空间技能见 docs/97；工作空间有效集页见 docs/102） |
 | 07 | [通知中心](./07-alert-system.md) | 集中通知转发（微信/邮件） | ✅ 已完成（形态改为 IM 外推桥：钉钉/企微/飞书/Slack/Telegram/webhook 出站，见 docs/88；邮件与微信个人号未做） |
 | 08 | [文件浏览](./08-document-management.md) | 工作空间文件浏览 + Markdown 预览 | ✅ 已完成（`FileBrowserView` + 文件浏览标签 + `MarkdownPreview`） |

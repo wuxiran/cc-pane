@@ -271,16 +271,22 @@ fn run_inner(hook_input: Option<HookInput>) {
         }
     }
 
-    // 8. Recent sessions — journal lives in .ccpanes/.cache/journal (docs/98); fall back to
-    // the pre-0.12.10 location for repos that have not been opened by the new app yet.
-    let journal_index = [
-        ccpanes_dir.join(".cache").join("journal").join("index.md"),
-        ccpanes_dir.join("journal").join("index.md"),
-    ]
-    .into_iter()
-    .find(|path| path.exists())
-    .unwrap_or_else(|| ccpanes_dir.join(".cache").join("journal").join("index.md"));
-    if journal_index.exists() {
+    // 8. Recent sessions — the journal lives in the machine-local project cache
+    // `<data_dir>/project-cache/<key>/journal` (docs/98; same resolution as the app via
+    // `CC_PANES_DATA_DIR`); fall back to the in-project locations older builds wrote.
+    // The app keys the cache by the registered project path (`CC_PANES_PROJECT_PATH`), which
+    // can differ from our canonicalised cwd (symlinks), so try both.
+    let resolver = cc_panes_paths::DataDirResolver::from_env();
+    let registered = std::env::var("CC_PANES_PROJECT_PATH")
+        .ok()
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from);
+    let journal_index = registered
+        .iter()
+        .chain(std::iter::once(&project_dir))
+        .flat_map(|path| journal_index_candidates(&resolver.project_cache_dir(path), &ccpanes_dir))
+        .find(|path| path.exists());
+    if let Some(journal_index) = journal_index {
         if let Ok(content) = fs::read_to_string(&journal_index) {
             println!("<recent-sessions>");
             println!("{}", content);
@@ -631,6 +637,16 @@ fn get_git_status(project_dir: &Path) -> String {
         }
         _ => "Unable to get git status".to_string(),
     }
+}
+
+/// Where `journal/index.md` may live, newest layout first: the machine-local project cache,
+/// then `<project>/.ccpanes/.cache/journal` (0.12.10 – 0.13.12), then `<project>/.ccpanes/journal`.
+fn journal_index_candidates(project_cache_dir: &Path, ccpanes_dir: &Path) -> [PathBuf; 3] {
+    [
+        project_cache_dir.join("journal").join("index.md"),
+        ccpanes_dir.join(".cache").join("journal").join("index.md"),
+        ccpanes_dir.join("journal").join("index.md"),
+    ]
 }
 
 /// Find the workspace CLAUDE.md for the given project directory.

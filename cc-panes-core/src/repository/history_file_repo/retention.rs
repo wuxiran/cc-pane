@@ -4,6 +4,9 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 use std::fs;
 
+// Retention only ever touches the machine-local database (`main`) and its blob folder: the
+// unqualified table names below resolve to `main`, never to the read-only `legacy` attachment,
+// and `blobs_path()` is the new folder. The legacy history is left exactly as it is.
 impl HistoryFileRepository {
     /// 清理旧版本
     pub fn cleanup_old_versions(&self, config: &HistoryConfig) -> Result<()> {
@@ -175,11 +178,13 @@ impl HistoryFileRepository {
 
 /// Retention applies to labels too: expire the whole label when any of its
 /// versions expires, never leave a seemingly complete but partial snapshot.
+/// Versions are looked up in `all_versions` so a label pointing at a (never
+/// expiring, read-only) legacy version stays valid.
 fn expire_invalid_labels(db: &Connection) -> Result<()> {
     db.execute_batch(
         "DELETE FROM labels WHERE id IN (
         SELECT ls.label_id FROM label_snapshots ls WHERE NOT EXISTS (
-            SELECT 1 FROM file_versions v
+            SELECT 1 FROM all_versions v
             WHERE v.file_path = ls.file_path AND v.id = ls.version_id
         )
     );

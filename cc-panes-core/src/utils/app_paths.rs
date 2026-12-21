@@ -73,6 +73,18 @@ impl AppPaths {
         paths
     }
 
+    /// 把本实例的数据目录登记为进程级数据目录：项目的机器本地缓存
+    /// （`<data_dir>/project-cache/<key>/`，见 `utils::project_dirs`）按它解析。桌面端 / web /
+    /// daemon 在启动时构造出最终的 AppPaths 后调用一次；测试构造的 AppPaths 不调用。
+    pub fn install_as_process_data_dir(&self) {
+        super::project_dirs::set_machine_cache_data_dir(self.data_dir.clone());
+    }
+
+    /// 项目机器本地缓存根目录 `<data_dir>/project-cache`。
+    pub fn project_cache_root(&self) -> PathBuf {
+        cc_panes_paths::project_cache_root_in(&self.data_dir)
+    }
+
     /// SQLite 数据库路径
     pub fn database_path(&self) -> PathBuf {
         self.data_dir.join("data.db")
@@ -222,7 +234,7 @@ impl AppPaths {
 
     /// Archived plans for a workspace (docs/98 第三批): the hook writes here, the plan
     /// browser reads here first. Projects outside any workspace fall back to
-    /// `<project>/.ccpanes/.cache/plans/`.
+    /// `<data_dir>/project-cache/<key>/plans/`.
     pub fn workspace_plans_dir(&self, name: &str) -> PathBuf {
         self.workspace_dir(name).join("plans")
     }

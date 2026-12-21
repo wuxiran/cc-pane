@@ -43,14 +43,14 @@ fn undo(service: &HistoryService, project: &Path) {
 #[test]
 fn single_file_restore_backs_up_latest_bytes_inside_snapshot_interval() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let old = snapshot(&repo, "file.txt", b"old", false);
     fs::write(dir.path().join("file.txt"), b"just edited").unwrap();
     assert!(repo
         .save_version("file.txt", b"just edited", false, "main", 300)
         .unwrap()
         .is_none());
-    let service = HistoryService::new();
+    let service = crate::history_service();
     service
         .restore_version(dir.path(), &old.file_path, &old.version_id)
         .unwrap();
@@ -65,7 +65,7 @@ fn single_file_restore_backs_up_latest_bytes_inside_snapshot_interval() {
 #[test]
 fn label_rollback_backs_up_current_bytes_of_every_affected_file() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let files = ["a.txt", "b.txt"];
     label(
         &repo,
@@ -78,7 +78,7 @@ fn label_rollback_backs_up_current_bytes_of_every_affected_file() {
     for f in files {
         fs::write(dir.path().join(f), format!("current {f}")).unwrap();
     }
-    let service = HistoryService::new();
+    let service = crate::history_service();
     service.restore_to_label(dir.path(), "target").unwrap();
     undo(&service, dir.path());
     for f in files {
@@ -92,13 +92,12 @@ fn label_rollback_backs_up_current_bytes_of_every_affected_file() {
 #[test]
 fn backup_label_failure_prevents_overwrite() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let old = snapshot(&repo, "file.txt", b"old", false);
     fs::write(dir.path().join("file.txt"), b"current").unwrap();
-    let db =
-        rusqlite::Connection::open(dir.path().join(".ccpanes/.cache/history/history.db")).unwrap();
+    let db = rusqlite::Connection::open(crate::history_dir(dir.path()).join("history.db")).unwrap();
     db.execute_batch("CREATE TRIGGER fail_backup BEFORE INSERT ON labels BEGIN SELECT RAISE(ABORT, 'backup unavailable'); END;").unwrap();
-    assert!(HistoryService::new()
+    assert!(crate::history_service()
         .restore_version(dir.path(), &old.file_path, &old.version_id)
         .is_err());
     assert_eq!(fs::read(dir.path().join("file.txt")).unwrap(), b"current");
@@ -111,7 +110,7 @@ fn restore_rejects_traversal_absolute_and_windows_prefixed_paths() {
     fs::create_dir(&project).unwrap();
     let outside = dir.path().join("outside.txt");
     fs::write(&outside, b"outside").unwrap();
-    let repo = HistoryFileRepository::open(&project).unwrap();
+    let repo = crate::open_history_repo(&project).unwrap();
     for path in [
         "../outside.txt",
         outside.to_str().unwrap(),
@@ -121,7 +120,7 @@ fn restore_rejects_traversal_absolute_and_windows_prefixed_paths() {
     ] {
         let v = snapshot(&repo, path, b"old", false);
         assert!(
-            HistoryService::new()
+            crate::history_service()
                 .restore_version(&project, path, &v.version_id)
                 .is_err(),
             "{path}"
@@ -158,8 +157,8 @@ fn both_restore_entry_points_reject_escaping_file_and_parent_links() {
     fs::write(&outside, b"outside").unwrap();
     symlink(&outside, &project.join("link.txt"), false);
     symlink(dir.path(), &project.join("parent"), true);
-    let repo = HistoryFileRepository::open(&project).unwrap();
-    let service = HistoryService::new();
+    let repo = crate::open_history_repo(&project).unwrap();
+    let service = crate::history_service();
     for file in ["link.txt", "parent/missing/new.txt"] {
         let v = snapshot(&repo, file, b"old", false);
         assert!(service
@@ -175,11 +174,11 @@ fn both_restore_entry_points_reject_escaping_file_and_parent_links() {
 #[test]
 fn deleted_label_state_removes_recreated_file_and_undo_preserves_new_content() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let deleted = snapshot(&repo, "removed.txt", b"old removed content", true);
     label(&repo, "after-delete", vec![deleted.clone()]);
     fs::write(dir.path().join("removed.txt"), b"recreated later").unwrap();
-    let service = HistoryService::new();
+    let service = crate::history_service();
     service
         .restore_to_label(dir.path(), "after-delete")
         .unwrap();
@@ -202,13 +201,13 @@ fn deleted_label_state_removes_recreated_file_and_undo_preserves_new_content() {
 #[test]
 fn restoring_deleted_label_is_idempotent_and_does_not_create_parent_directories() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     label(
         &repo,
         "deleted",
         vec![snapshot(&repo, "gone/file.txt", b"deleted", true)],
     );
-    let service = HistoryService::new();
+    let service = crate::history_service();
     service.restore_to_label(dir.path(), "deleted").unwrap();
     service.restore_to_label(dir.path(), "deleted").unwrap();
     assert!(!dir.path().join("gone").exists());
@@ -217,9 +216,9 @@ fn restoring_deleted_label_is_idempotent_and_does_not_create_parent_directories(
 #[test]
 fn undo_recovery_returns_a_previously_missing_file_to_absence() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let old = snapshot(&repo, "file.txt", b"old", false);
-    let service = HistoryService::new();
+    let service = crate::history_service();
     service
         .restore_version(dir.path(), &old.file_path, &old.version_id)
         .unwrap();
@@ -232,19 +231,19 @@ fn undo_recovery_returns_a_previously_missing_file_to_absence() {
 fn missing_snapshot_or_blob_prevents_partial_restore_and_false_success() {
     for missing_blob in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let repo = HistoryFileRepository::open(dir.path()).unwrap();
+        let repo = crate::open_history_repo(dir.path()).unwrap();
         let a = snapshot(&repo, "a.txt", b"old a", false);
         let mut z = snapshot(&repo, "z.txt", b"old z", false);
         if missing_blob {
             let hash = HistoryFileRepository::calculate_hash(b"old z");
-            fs::remove_file(dir.path().join(".ccpanes/.cache/history/blobs").join(hash)).unwrap();
+            fs::remove_file(crate::history_dir(dir.path()).join("blobs").join(hash)).unwrap();
         } else {
             z.version_id = "missing".into();
         }
         label(&repo, "broken", vec![a, z]);
         fs::write(dir.path().join("a.txt"), b"current a").unwrap();
         fs::write(dir.path().join("z.txt"), b"current z").unwrap();
-        assert!(HistoryService::new()
+        assert!(crate::history_service()
             .restore_to_label(dir.path(), "broken")
             .is_err());
         assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"current a");
@@ -258,12 +257,12 @@ fn missing_snapshot_or_blob_prevents_partial_restore_and_false_success() {
 fn atomic_restore_keeps_existing_executable_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let old = snapshot(&repo, "run.sh", b"old", false);
     let path = dir.path().join("run.sh");
     fs::write(&path, b"current").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    HistoryService::new()
+    crate::history_service()
         .restore_version(dir.path(), &old.file_path, &old.version_id)
         .unwrap();
     assert_eq!(
@@ -275,10 +274,10 @@ fn atomic_restore_keeps_existing_executable_permissions() {
 #[test]
 fn label_restores_absence_but_explicit_deleted_file_recovery_restores_contents() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let deleted = snapshot(&repo, "gone.txt", b"recover me", true);
     label(&repo, "after-delete", vec![deleted.clone()]);
-    let service = HistoryService::new();
+    let service = crate::history_service();
     service
         .restore_to_label(dir.path(), "after-delete")
         .unwrap();
@@ -300,9 +299,9 @@ fn label_restores_absence_but_explicit_deleted_file_recovery_restores_contents()
 #[test]
 fn undo_restoring_a_missing_file_removes_the_new_file() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let old = snapshot(&repo, "nested/gone.txt", b"old", false);
-    let service = HistoryService::new();
+    let service = crate::history_service();
     service
         .restore_version(dir.path(), &old.file_path, &old.version_id)
         .unwrap();
@@ -313,7 +312,7 @@ fn undo_restoring_a_missing_file_removes_the_new_file() {
 #[test]
 fn incomplete_label_fails_before_restoring_any_file() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let first = snapshot(&repo, "a.txt", b"old", false);
     label(
         &repo,
@@ -327,7 +326,7 @@ fn incomplete_label_fails_before_restoring_any_file() {
         ],
     );
     fs::write(dir.path().join("a.txt"), b"current").unwrap();
-    assert!(HistoryService::new()
+    assert!(crate::history_service()
         .restore_to_label(dir.path(), "broken")
         .is_err());
     assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"current");
@@ -338,7 +337,7 @@ fn incomplete_label_fails_before_restoring_any_file() {
 fn retention_expires_whole_labels_and_preserves_complete_and_empty_labels() {
     for by_size in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let repo = HistoryFileRepository::open(dir.path()).unwrap();
+        let repo = crate::open_history_repo(dir.path()).unwrap();
         let old = snapshot(&repo, "file.txt", b"old", false);
         let current = snapshot(&repo, "file.txt", b"new", false);
         let other = snapshot(&repo, "other.txt", b"also retained", false);
@@ -361,7 +360,7 @@ fn retention_expires_whole_labels_and_preserves_complete_and_empty_labels() {
         assert!(repo
             .get_version_content("file.txt", &old.version_id)
             .is_err());
-        assert!(HistoryService::new()
+        assert!(crate::history_service()
             .restore_to_label(dir.path(), "partial")
             .is_err());
     }
@@ -370,10 +369,10 @@ fn retention_expires_whole_labels_and_preserves_complete_and_empty_labels() {
 #[test]
 fn restored_state_updates_deleted_files_and_new_labels_without_a_watcher() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = HistoryFileRepository::open(dir.path()).unwrap();
+    let repo = crate::open_history_repo(dir.path()).unwrap();
     let deleted = snapshot(&repo, "gone.txt", b"recover me", true);
     label(&repo, "deleted", vec![deleted.clone()]);
-    let service = HistoryService::new();
+    let service = crate::history_service();
     service
         .restore_version(dir.path(), &deleted.file_path, &deleted.version_id)
         .unwrap();

@@ -1,3 +1,4 @@
+mod legacy;
 mod retention;
 
 use anyhow::{Context, Result};
@@ -27,15 +28,24 @@ pub struct HistoryFileRepository {
     // Serialize blob publication/collection and restores within this repository.
     files_lock: parking_lot::ReentrantMutex<()>,
     project_path: PathBuf,
+    /// `<data_dir>/project-cache/<key>/history` — where everything is written.
+    history_dir: PathBuf,
+    /// Legacy in-project history ATTACHed read-only (see `legacy.rs`); `None` once detached.
+    legacy_dir: Mutex<Option<PathBuf>>,
 }
 
 impl HistoryFileRepository {
     /// 创建新的仓库实例（每个项目一个 SQLite 数据库）
     pub fn open(project_path: &Path) -> Result<Self> {
-        // `.ccpanes/.cache/history` (docs/98). A pre-0.12.10 `.ccpanes/history` is renamed into
-        // place on first open so existing blobs are kept without copying.
-        let history = project_dirs::ensure_cache_entry(project_path, HISTORY_DIR)
+        // `<data_dir>/project-cache/<key>/history` (machine-local, outside the project). The
+        // legacy in-project history is only read, never moved (see `legacy.rs`).
+        let history = project_dirs::ensure_machine_cache_subdir(project_path, HISTORY_DIR)
             .context("Failed to prepare history cache directory")?;
+        Self::open_at(project_path, history)
+    }
+
+    /// [`Self::open`] with an explicit history folder (tests).
+    pub fn open_at(project_path: &Path, history: PathBuf) -> Result<Self> {
         let blobs = history.join(CONTENT_DIR);
         fs::create_dir_all(&blobs).context("Failed to create blobs directory")?;
 
@@ -51,12 +61,20 @@ impl HistoryFileRepository {
 
         Self::init_tables(&conn)?;
         Self::migrate_add_branch(&conn)?;
+        let legacy_dir = legacy::legacy_history_dir(project_path, &history);
+        let shape = legacy_dir
+            .as_deref()
+            .and_then(|dir| legacy::attach(&conn, dir));
+        legacy::create_views(&conn, shape).context("Failed to create history views")?;
+        let legacy_dir = legacy_dir.filter(|_| shape.is_some());
 
         // 迁移旧版 versions.json 数据
         let repo = Self {
             db: Mutex::new(conn),
             files_lock: parking_lot::ReentrantMutex::new(()),
             project_path: project_path.to_path_buf(),
+            history_dir: history,
+            legacy_dir: Mutex::new(legacy_dir),
         };
         repo.migrate_from_json()?;
 
@@ -95,7 +113,10 @@ impl HistoryFileRepository {
                 FOREIGN KEY (label_id) REFERENCES labels(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_label_snapshots_file_version
-                ON label_snapshots(file_path, version_id);",
+                ON label_snapshots(file_path, version_id);
+
+            -- Labels of the read-only legacy history the user deleted (see legacy.rs).
+            CREATE TABLE IF NOT EXISTS hidden_legacy_labels (id TEXT PRIMARY KEY);",
         )
         .context("Failed to initialize history tables")?;
         Ok(())
@@ -229,7 +250,7 @@ impl HistoryFileRepository {
     }
 
     fn history_path(&self) -> PathBuf {
-        project_dirs::resolve_cache_entry(&self.project_path, HISTORY_DIR)
+        self.history_dir.clone()
     }
 
     fn blobs_path(&self) -> PathBuf {
@@ -263,6 +284,9 @@ impl HistoryFileRepository {
     }
 
     pub fn save_config(&self, config: &ProjectConfig) -> Result<()> {
+        // config.toml is team-shared project config: it stays in `<project>/.ccpanes/`.
+        project_dirs::ensure_ccpanes_dir(&self.project_path)
+            .context("Failed to create .ccpanes directory")?;
         let config_path = self.config_path();
         let toml_str = toml::to_string_pretty(config).context("Failed to serialize config")?;
         fs::write(&config_path, toml_str).context("Failed to write config file")
@@ -397,7 +421,7 @@ impl HistoryFileRepository {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let latest: Option<(String, String)> = db
                 .query_row(
-                    "SELECT hash, created_at FROM file_versions WHERE file_path = ?1 AND branch = ?2 ORDER BY id DESC LIMIT 1",
+                    "SELECT hash, created_at FROM all_versions WHERE file_path = ?1 AND branch = ?2 ORDER BY id DESC LIMIT 1",
                     params![file_path, branch],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -471,7 +495,7 @@ impl HistoryFileRepository {
         let mut stmt = db
             .prepare(
                 "SELECT id, file_path, hash, size, created_at, is_deleted, branch
-                 FROM file_versions WHERE file_path = ?1 ORDER BY id ASC",
+                 FROM all_versions WHERE file_path = ?1 ORDER BY id ASC",
             )
             .context("Failed to prepare list versions query")?;
 
@@ -504,7 +528,7 @@ impl HistoryFileRepository {
         let mut stmt = db
             .prepare(
                 "SELECT id, file_path, hash, size, created_at, is_deleted, branch
-                 FROM file_versions WHERE file_path = ?1 AND branch = ?2 ORDER BY id ASC",
+                 FROM all_versions WHERE file_path = ?1 AND branch = ?2 ORDER BY id ASC",
             )
             .context("Failed to prepare list versions by branch query")?;
 
@@ -531,7 +555,7 @@ impl HistoryFileRepository {
     pub fn get_file_branches(&self, file_path: &str) -> Result<Vec<String>> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = db.prepare(
-            "SELECT DISTINCT branch FROM file_versions WHERE file_path = ?1 ORDER BY branch",
+            "SELECT DISTINCT branch FROM all_versions WHERE file_path = ?1 ORDER BY branch",
         )?;
         let branches = stmt
             .query_map(params![file_path], |row| row.get(0))?
@@ -543,7 +567,7 @@ impl HistoryFileRepository {
     pub(crate) fn version_is_deleted(&self, file: &str, version: &str) -> Result<bool> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         db.query_row(
-            "SELECT is_deleted FROM file_versions WHERE file_path = ?1 AND id = ?2",
+            "SELECT is_deleted FROM all_versions WHERE file_path = ?1 AND id = ?2",
             params![file, version],
             |row| row.get(0),
         )
@@ -555,17 +579,15 @@ impl HistoryFileRepository {
         let hash = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             db.query_row(
-                "SELECT hash FROM file_versions WHERE file_path = ?1 AND id = ?2",
+                "SELECT hash FROM all_versions WHERE file_path = ?1 AND id = ?2",
                 params![file_path, version_id],
                 |row| row.get::<_, String>(0),
             )
             .context("Version not found")?
         };
 
-        let blob_path = self.blob_path(&hash);
-
         // 检测是否 gzip 压缩（魔数 0x1f 0x8b）
-        let raw = fs::read(&blob_path).context("Failed to read blob file")?;
+        let raw = self.read_blob(&hash).context("Failed to read blob file")?;
         if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
             let mut decoder = flate2::read::GzDecoder::new(&raw[..]);
             let mut decompressed = Vec::new();
@@ -929,8 +951,8 @@ impl HistoryFileRepository {
         let mut stmt = db.prepare(
             "SELECT l.id, l.name, l.label_type, l.source, l.timestamp, l.branch,
                     ls.file_path, ls.version_id
-             FROM labels l
-             LEFT JOIN label_snapshots ls ON ls.label_id = l.id
+             FROM all_labels l
+             LEFT JOIN all_label_snapshots ls ON ls.label_id = l.id
              ORDER BY l.timestamp DESC, l.id",
         )?;
 
@@ -988,6 +1010,11 @@ impl HistoryFileRepository {
             params![label_id],
         )?;
         db.execute("DELETE FROM labels WHERE id = ?1", params![label_id])?;
+        // A label that only exists in the read-only legacy history is hidden instead.
+        db.execute(
+            "INSERT OR IGNORE INTO hidden_legacy_labels (id) VALUES (?1)",
+            params![label_id],
+        )?;
         Ok(())
     }
 
@@ -1010,7 +1037,7 @@ impl HistoryFileRepository {
         let versions = if let Some(since_time) = since {
             let mut stmt = db.prepare(
                 "SELECT id, file_path, hash, size, created_at, is_deleted, branch
-                 FROM file_versions
+                 FROM all_versions
                  WHERE file_path LIKE ?1 ESCAPE '\\' AND created_at >= ?2
                  ORDER BY created_at DESC",
             )?;
@@ -1032,7 +1059,7 @@ impl HistoryFileRepository {
         } else {
             let mut stmt = db.prepare(
                 "SELECT id, file_path, hash, size, created_at, is_deleted, branch
-                 FROM file_versions
+                 FROM all_versions
                  WHERE file_path LIKE ?1 ESCAPE '\\'
                  ORDER BY created_at DESC",
             )?;
@@ -1061,12 +1088,12 @@ impl HistoryFileRepository {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = db.prepare(
             "SELECT fv.file_path, fv.id, fv.created_at, fv.size, fv.hash,
-                    (SELECT l.name FROM label_snapshots ls
-                     JOIN labels l ON l.id = ls.label_id
+                    (SELECT l.name FROM all_label_snapshots ls
+                     JOIN all_labels l ON l.id = ls.label_id
                      WHERE ls.file_path = fv.file_path AND ls.version_id = fv.id
                      LIMIT 1) as label_name,
                     fv.branch
-             FROM file_versions fv
+             FROM all_versions fv
              ORDER BY fv.created_at DESC
              LIMIT ?1",
         )?;
@@ -1093,9 +1120,9 @@ impl HistoryFileRepository {
     pub fn get_all_latest_snapshots(&self) -> Result<Vec<LabelFileSnapshot>> {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = db.prepare(
-            "SELECT file_path, id FROM file_versions
+            "SELECT file_path, id FROM all_versions
              WHERE (file_path, id) IN (
-                 SELECT file_path, MAX(id) FROM file_versions GROUP BY file_path
+                 SELECT file_path, MAX(id) FROM all_versions GROUP BY file_path
              )",
         )?;
 
@@ -1117,10 +1144,10 @@ impl HistoryFileRepository {
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = db.prepare(
             "SELECT id, file_path, hash, size, created_at, is_deleted, branch
-             FROM file_versions
+             FROM all_versions
              WHERE is_deleted = 1
              AND (file_path, id) IN (
-                 SELECT file_path, MAX(id) FROM file_versions GROUP BY file_path
+                 SELECT file_path, MAX(id) FROM all_versions GROUP BY file_path
              )
              ORDER BY created_at DESC",
         )?;
@@ -1197,23 +1224,37 @@ impl HistoryFileRepository {
 
     /// 以只读模式打开数据库（用于查询其他 worktree 的历史）
     pub fn open_readonly(project_path: &Path) -> Result<Self> {
-        let history = project_dirs::resolve_cache_entry(project_path, HISTORY_DIR);
+        // The machine-local database (plus the legacy one attached) when it exists; a project
+        // only ever opened by an older build has just the legacy database, read as-is.
+        let machine = project_dirs::machine_cache_entry(project_path, HISTORY_DIR);
+        let legacy = legacy::legacy_history_dir(project_path, &machine);
+        let (history, attach_dir) = if machine.join(DB_FILE).is_file() {
+            (machine, legacy)
+        } else if let Some(legacy) = legacy {
+            (legacy, None)
+        } else {
+            anyhow::bail!("History database not found at {:?}", machine.join(DB_FILE));
+        };
         let db_path = history.join(DB_FILE);
-
-        if !db_path.exists() {
-            anyhow::bail!("History database not found at {:?}", db_path);
-        }
 
         let conn = Connection::open_with_flags(
             &db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )
         .context("Failed to open history database in readonly mode")?;
+        let shape = attach_dir
+            .as_deref()
+            .and_then(|dir| legacy::attach(&conn, dir));
+        legacy::create_views(&conn, shape).context("Failed to create history views")?;
 
         Ok(Self {
             db: Mutex::new(conn),
             files_lock: parking_lot::ReentrantMutex::new(()),
             project_path: project_path.to_path_buf(),
+            history_dir: history,
+            legacy_dir: Mutex::new(attach_dir.filter(|_| shape.is_some())),
         })
     }
 }

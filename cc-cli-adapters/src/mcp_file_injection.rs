@@ -22,7 +22,9 @@
 //!
 //! 收据路径与 `.ccpanes/` 布局是跨 crate 契约，镜像 cc-panes-core 的
 //! `utils/project_dirs.rs`（依赖方向 core → adapters，此处只能复制约定，两边
-//! 改动必须同步）。
+//! 改动必须同步）。其它机器缓存已搬到 `<data_dir>/project-cache/<key>/`，收据刻意
+//! 留在项目里（core 的 `PROJECT_RESIDENT_ENTRIES`）：它记的是项目内工具文件的所有权，
+//! 必须跟着这些文件走（dev / release 实例共用同一份），且每个 CLI 只有一个小文件。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

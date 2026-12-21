@@ -36,7 +36,8 @@ impl ProjectCliHooksService {
 
     const STATE_FILE: &'static str = "cli-hooks.json";
 
-    /// hooks 同步状态是机器本地的：`.ccpanes/.cache/cli-hooks.json`（docs/98）。
+    /// hooks 同步状态是机器本地的：`<data_dir>/project-cache/<key>/cli-hooks.json`（docs/98）；
+    /// 只读兼容项目里的旧位置。
     fn get_state_path(project_path: &Path) -> PathBuf {
         crate::utils::project_dirs::resolve_cache_entry(project_path, Self::STATE_FILE)
     }
@@ -53,9 +54,12 @@ impl ProjectCliHooksService {
     }
 
     fn write_state(project_path: &Path, state: &StoredProjectCliHooks) -> Result<(), String> {
-        // ensure_cache_entry 顺带把旧位置的 cli-hooks.json 挪进 .cache/
-        let path = crate::utils::project_dirs::ensure_cache_entry(project_path, Self::STATE_FILE)
-            .map_err(|e| format!("Failed to create .ccpanes cache directory: {}", e))?;
+        // 顺带把项目里旧位置的 cli-hooks.json 复制到机器缓存再删旧的（失败就继续兜底读旧的）
+        let path = crate::utils::project_dirs::prepare_cache_entry_for_write(
+            project_path,
+            Self::STATE_FILE,
+        )
+        .map_err(|e| format!("Failed to create .ccpanes cache directory: {}", e))?;
         let content = serde_json::to_string_pretty(state)
             .map_err(|e| format!("Failed to serialize cli-hooks.json: {}", e))?;
         fs::write(path, content).map_err(|e| format!("Failed to write cli-hooks.json: {}", e))

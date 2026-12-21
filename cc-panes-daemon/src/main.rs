@@ -512,6 +512,8 @@ fn create_terminal_backend(
     let settings_data_dir = settings_service.get_settings().general.data_dir;
     let data_dir = resolve_data_dir(explicit_data_dir, settings_data_dir, &daemon_paths);
     let app_paths = Arc::new(AppPaths::new(data_dir));
+    // 项目机器本地缓存（<data_dir>/project-cache/<key>）按本实例的数据目录解析。
+    app_paths.install_as_process_data_dir();
     info!(
         data_dir = %app_paths.data_dir().display(),
         source = daemon_paths.source,

@@ -1,6 +1,8 @@
 # 98 — `.ccpanes` 目录职责规划（workspace-first 第二批的前置）
 
 > 状态：**已评审通过（2026-09-02）**：① `<project>/.ccpanes/` 默认可提交，只忽略 `.cache/`；② 本地历史留在仓库 `.ccpanes/.cache/history/`，不搬去数据目录；③ MCP 改为工作空间层 + 启动注入，接受「不经 CC-Panes 直接跑 CLI 看不到工作空间 MCP」这个代价。本文只定规则与去向；每一批落地时按此对照。
+>
+> **修订（0.13.13）**：② 推翻——机器缓存（本地历史、journal、hooks 状态、孤儿项目的 plan 归档）搬出项目，改落 `<data_dir>/project-cache/<key>/`。原因：项目放在 Synology Drive / iCloud / Dropbox / OneDrive 这类同步盘里时，`.cache/history/blobs` 实测单个工作空间 2.8 万个文件，压垮同步客户端并伴随 ESTALE、dataless 占位符读不出来。见文末「第四批」。
 
 ## 为什么要先定这个
 
@@ -88,8 +90,11 @@
   specs/
   quick-commands.json  (可选覆盖)
   mcp.json             (可选覆盖)
-  .cache/              # 机器本地，永不提交
-    history/  media/  journal/  prompts/  cli-hooks.json  handoff-latest.md
+  .cache/              # 只留 CLI / Cursor 必须在项目里读到的东西（0.13.13 起）
+    prompts/  handoff-latest.md  mcp-injected-*.json  skills-linked-*.json  antigravity-hooks.json
+
+~/.cc-panes/project-cache/<slug>-<hash>/   # 机器本地项目缓存（0.13.13 起）
+  project-path.txt  history/  journal/  cli-hooks.json  plans/
 ```
 
 ## 分批
@@ -135,6 +140,24 @@
 
 **第三批**
 10. ✅ plans 归拢到工作空间层。写侧：启动时下发 `CC_PANES_PLANS_DIR=~/.cc-panes/workspaces/<name>/plans`（SSH 不下发；WSL 经 WSLENV `/p` 翻译），`cc-panes-cli-hook` 的 plan 归档候选顺序改为 `$CC_PANES_PLANS_DIR` → `<project>/.ccpanes/.cache/plans`（孤儿项目的机器本地兜底）；**不再写 `<project>/.ccpanes/plans/`**——那个位置在 `.ccpanes/` 改可提交后会把 plan 提交进仓库。读侧：`PlanService::new(app_paths, workspace_service)` 按项目所属工作空间聚合三层（工作空间 → 项目缓存 → 旧位置只读），`PlanEntry.layer` 标来源，同名以高层为准；plan 面板给旧位置条目一个「仓库内旧位置」角标。已有的 `.ccpanes/plans/` 不自动搬家（可能已被提交，搬了会出 diff），用户自行处理。
+
+**第四批（0.13.13）：机器缓存搬出项目**
+11. ✅ 新位置 `<data_dir>/project-cache/<key>/<entry>`，`<key>` = `<slug>-<hash>`：slug 取项目目录名（ASCII、≤ 32 字符），hash = 规范化项目路径的 SHA-256 前 16 位 hex（`cc_panes_paths::project_cache_key`：统一分隔符 / 去尾斜杠；盘符、`/mnt/<x>`、WSL UNC 挂载盘统一成 `d:\...`；macOS 整串小写；普通 UNC、Linux 路径原样）。key 目录里写一份 `project-path.txt` 记原始路径，供诊断和清理。数据目录：桌面端 / web / daemon 启动时 `AppPaths::install_as_process_data_dir()` 登记；hook / ctl 走 `DataDirResolver::from_env()`（会话已下发 `CC_PANES_DATA_DIR`），所有进程算出同一个目录。
+12. 逐项去向：
+
+    | 条目 | 去向 | 理由 |
+    |------|------|------|
+    | `history/`（DB + blobs） | 机器缓存 | 只有 CC-Panes 自己读写；体积与文件数最大 |
+    | `journal/` | 机器缓存 | 只有 CC-Panes 与 cli-hook 读；hook 用同一 key 解析 |
+    | `cli-hooks.json` | 机器缓存 | hooks 开关状态，只有桌面端读 |
+    | `plans/`（孤儿项目兜底） | 机器缓存 | hook 经 `CC_PANES_DATA_DIR` 写；数据目录不可写时才退回项目内 |
+    | `prompts/` | **留在项目** | CLI 按项目相对路径读（可能在 WSL / SSH / 只放行项目目录的沙箱里）；每次写入清掉 7 天前的旧文件 |
+    | `handoff-latest.md` | **留在项目** | agent 写、Cursor 用 `@.ccpanes/.cache/handoff-latest.md` 读；单文件覆盖写 |
+    | `antigravity-hooks.json`、`mcp-injected-*`、`skills-linked-*` | **留在项目** | cc-cli-adapters 的收据 / 开关，描述的是项目里的工具文件（`.omp/mcp.json`、技能链接），必须跟着这些文件走（dev / release 实例共用）；每个 CLI 一个小文件 |
+
+    留在项目的清单是 `project_dirs::PROJECT_RESIDENT_ENTRIES`。
+13. 迁移**不搬家**：同步盘上的旧 `.cache/` 里多是 dataless 占位符，批量复制会逐个触发下载并可能 ESTALE / 超时。规则：新写入一律到新位置；读侧找不到时退回项目里的旧位置（`.ccpanes/.cache/<x>`，再 `.ccpanes/<x>`）。本地历史把旧 `history.db` 以只读（干净关闭的库用 `immutable`，不在旧目录生成 `-shm/-wal`）ATTACH 进来，列表 / 最近更改 / 标签经 TEMP 视图合并两边（同 `(file_path, id)` 以新库为准），blob 找不到再读旧目录；保留策略只动新库与新 blob 目录，旧库原样不动；删除旧库里的标签记入 `hidden_legacy_labels`。小条目（单文件 < 1 MiB，或 ≤ 64 个小文件的目录，如 `cli-hooks.json`、`journal/`）在下次写入前复制到新位置再删旧的，任何 IO 错误只记 debug、继续兜底读旧的。
+14. 显式清理：Local History 面板标题栏的「清理项目内旧缓存」→ `cleanup_legacy_project_cache(projectPath)`（web：`POST /api/local-history/legacy-cache/cleanup`），只删 `<project>/.ccpanes/.cache/` 里不在留存清单中的条目，单个文件失败计数后继续，返回 `{ removedFiles, freedBytes, failedFiles }`；先让打开着的历史库 DETACH 旧库。`.ccpanes/.gitignore` 守卫照旧写。
 
 ## 待你拍板的三个点
 

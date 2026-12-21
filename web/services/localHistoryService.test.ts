@@ -218,6 +218,20 @@ describe("localHistoryService", () => {
     });
   });
 
+  describe("cleanupLegacyProjectCache", () => {
+    it("应该调用 cleanup_legacy_project_cache 命令并返回统计", async () => {
+      const report = { removedFiles: 3, freedBytes: 1024, failedFiles: 0 };
+      mockTauriInvoke({ cleanup_legacy_project_cache: report });
+
+      const result = await localHistoryService.cleanupLegacyProjectCache("/tmp/project");
+
+      expect(invoke).toHaveBeenCalledWith("cleanup_legacy_project_cache", {
+        projectPath: "/tmp/project",
+      });
+      expect(result).toEqual(report);
+    });
+  });
+
   // ============ Diff API ============
 
   describe("getVersionDiff", () => {

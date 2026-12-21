@@ -282,16 +282,21 @@ flutter pub get && flutter analyze && flutter test
 ├── workflow.md                      # 工作流说明（SessionStart hook 注入）
 ├── specs/                           # 内置 Spec
 ├── quick-commands.json              # 项目级快捷命令覆盖
-└── .cache/                          # 机器本地，永不提交
-    ├── history/                     # 本地文件历史（history.db + blobs/<sha256>）；旧位置 .ccpanes/history 首次打开时 rename
-    ├── journal/  prompts/           # 会话日志 / 外置长 prompt
-    └── cli-hooks.json               # hooks 同步状态
+└── .cache/                          # 只留 CLI / Cursor 必须在项目里读到的：prompts/、handoff-latest.md、adapter 收据
+                                     # （PROJECT_RESIDENT_ENTRIES）；其余是 0.13.13 前的旧缓存，只读兜底
+
+<data_dir>/project-cache/<slug>-<hash>/   # 机器本地项目缓存（0.13.13 起，docs/98 第四批）
+├── project-path.txt                 # 原始项目路径（诊断 / 清理）
+├── history/                         # 本地文件历史（history.db + blobs/<sha256>）；旧库只读 ATTACH，不搬家
+├── journal/                         # 会话日志
+├── plans/                           # 孤儿项目的 plan 归档
+└── cli-hooks.json                   # hooks 同步状态
 ```
 
 注意：
 
 - **数据目录不是项目**：默认工作空间的 `path` 就是 `~/.cc-panes/workspaces/<name>/`。`HistoryService::set_protected_roots(data_dir)` 拒绝在数据目录内建历史库，`CC_PANES_WORKSPACE_PATH` 指向数据目录时不下发给 hook。
-- **读旧路径要走 `project_dirs::resolve_cache_entry`**（先 `.cache/<x>` 再 `.ccpanes/<x>`），写走 `ensure_cache_entry` / `ensure_cache_subdir`（顺带把旧目录 rename 进 `.cache/`）。
+- **机器缓存不进项目**（项目常在同步盘里，几万个 blob 会压垮同步客户端）：读走 `project_dirs::resolve_cache_entry`（新位置 → `.ccpanes/.cache/<x>` → `.ccpanes/<x>`），写走 `prepare_cache_entry_for_write` / `prepare_cache_subdir_for_write`（小条目复制后删旧的，失败继续兜底读）或 `ensure_machine_cache_subdir`；**绝不批量搬旧缓存**（会逐个触发云占位符下载）。必须留在项目里的条目只能经 `ensure_project_resident_subdir` 写，并登记进 `PROJECT_RESIDENT_ENTRIES`。
 - `session-state.json` 已停写，读侧保留一个版本兼容。
 
 

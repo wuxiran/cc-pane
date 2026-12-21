@@ -3,7 +3,7 @@ use std::path::Path;
 
 #[test]
 fn every_history_entry_point_rejects_non_host_locations() {
-    let service = HistoryService::new();
+    let service = crate::history_service();
     for raw in [
         "ssh://review@example.invalid/srv/app",
         "ssh:/review@example.invalid/srv/app",
@@ -26,7 +26,7 @@ fn every_history_entry_point_rejects_non_host_locations() {
 #[test]
 fn history_does_not_create_a_missing_project_or_accept_a_file() {
     let root = tempfile::tempdir().unwrap();
-    let service = HistoryService::new();
+    let service = crate::history_service();
     let missing = root.path().join("missing");
     assert!(service.init_project_history(&missing).is_err());
     assert!(!missing.exists());
@@ -34,8 +34,5 @@ fn history_does_not_create_a_missing_project_or_accept_a_file() {
     std::fs::write(&file, "fixture").unwrap();
     assert!(service.init_project_history(&file).is_err());
     service.init_project_history(root.path()).unwrap();
-    assert!(root
-        .path()
-        .join(".ccpanes/.cache/history/history.db")
-        .is_file());
+    assert!(crate::history_dir(root.path()).join("history.db").is_file());
 }
