@@ -32,13 +32,14 @@ export default function PerformanceDiagnosticsCard() {
   const recording = Boolean(status?.running && !status.lastError);
   const failure = error ?? status?.lastError;
   return (
-    <SettingsSection title={t("performanceRecords")} description={t("performanceRecordsDescription")}>
+    // 标题与说明由多分区页的分区头承担（settingsPanes: performance-records）
+    <SettingsSection>
       <SettingsRow
         title={<span role="status">{recording ? t("performanceRecording") : t("performanceRecorderUnavailable")}</span>}
         control={(
           <>
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void act(false)}>{t("openPerformanceRecords")}</Button>
-            <Button variant="outline" size="sm" disabled={busy || !status?.running || Boolean(status.lastError)} onClick={() => void act(true)}>{t("markPerformanceIncident")}</Button>
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => void act(false)}>{t("openPerformanceRecords")}</Button>
+            <Button variant="secondary" size="sm" disabled={busy || !status?.running || Boolean(status.lastError)} onClick={() => void act(true)}>{t("markPerformanceIncident")}</Button>
           </>
         )}
       >

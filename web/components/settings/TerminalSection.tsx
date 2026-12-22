@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { terminalService } from "@/services/terminalService";
-import { isTauriRuntime } from "@/services/runtime";
 import {
   TERMINAL_SCROLLBACK_MAX,
   TERMINAL_SCROLLBACK_MIN,
@@ -18,6 +17,9 @@ import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./layout";
 interface TerminalSectionProps {
   value: TerminalSettings;
   onChange: (value: TerminalSettings) => void;
+  /** 「状态栏显示系统资源」存储在 GeneralSettings，UI 放在终端的显示分组。 */
+  showSystemResources?: boolean;
+  onShowSystemResourcesChange?: (checked: boolean) => void;
 }
 
 const AUTO_SHELL_VALUE = "__auto__";
@@ -35,7 +37,12 @@ function RowAnchor({ sectionId, children }: { sectionId: string; children: React
   );
 }
 
-export default function TerminalSection({ value, onChange }: TerminalSectionProps) {
+export default function TerminalSection({
+  value,
+  onChange,
+  showSystemResources,
+  onShowSystemResourcesChange,
+}: TerminalSectionProps) {
   const { t } = useTranslation("settings");
   const [shells, setShells] = useState<ShellInfo[]>([]);
 
@@ -60,8 +67,6 @@ export default function TerminalSection({ value, onChange }: TerminalSectionProp
 
   // 当前值不在探测列表里（历史遗留的自定义路径等）也要保留为可选项，避免打开设置就把它冲掉
   const shellIsCustom = !!value.shell && !shells.some((s) => s.id === value.shell);
-  const daemonEnabled = value.daemonEnabled ?? true;
-  const desktop = isTauriRuntime();
 
   return (
     <>
@@ -156,6 +161,16 @@ export default function TerminalSection({ value, onChange }: TerminalSectionProp
             </Select>
           )}
         />
+        {onShowSystemResourcesChange && (
+          <RowAnchor sectionId="terminal-system-resources">
+            <SettingsSwitchRow
+              id="general-show-system-resources"
+              title={t("showSystemResources")}
+              checked={showSystemResources ?? true}
+              onCheckedChange={onShowSystemResourcesChange}
+            />
+          </RowAnchor>
+        )}
       </SettingsSection>
 
       <TerminalVisibilitySettings value={value} onChange={onChange} />
@@ -278,19 +293,12 @@ export default function TerminalSection({ value, onChange }: TerminalSectionProp
           checked={value.autoCloseCompletedTasks ?? false}
           onCheckedChange={(checked) => update("autoCloseCompletedTasks", checked)}
         />
-        {/* lowerSessionPriority / sessionCpuWeight 的 UI 已搬到 PerformanceSection「会话资源策略」，存储位置不变 */}
-        <SettingsSwitchRow
-          id="terminal-daemon-enabled"
-          title={t("terminalDaemon")}
-          description={t(desktop ? "terminalDaemonHint" : "terminalDaemonDesktopOnly")}
-          checked={daemonEnabled}
-          disabled={!desktop}
-          onCheckedChange={(checked) => update("daemonEnabled", checked)}
-        />
+        {/* lowerSessionPriority / sessionCpuWeight 的 UI 已搬到 PerformanceSection「会话资源策略」，存储位置不变；
+            daemon 开关与孤儿回收搬到「后台服务」页（TerminalDaemonSection），存储位置不变 */}
       </SettingsSection>
 
-      {/* 专家项：排障与 daemon 孤儿回收，平铺在页尾独立分区（不再折叠） */}
-      <SettingsSection title={t("advancedSettings")}>
+      {/* 专家项：排障项默认收起（daemon 孤儿回收已搬到「后台服务」页，外层不再需要「高级设置」小标题） */}
+      <SettingsSection>
         {/* 排障项默认收起：只包 Resume ID 回填这一行 */}
         <SettingsAdvancedDisclosure variant="row" data-testid="terminal-troubleshoot" title={t("terminalTroubleshootTitle")}>
           <SettingsSwitchRow
@@ -301,36 +309,6 @@ export default function TerminalSection({ value, onChange }: TerminalSectionProp
             onCheckedChange={(checked) => update("resumeIdBackfillEnabled", checked)}
           />
         </SettingsAdvancedDisclosure>
-        <SettingsSwitchRow
-          id="terminal-daemon-orphan-reaper-disabled"
-          title={t("daemonOrphanReaperDisabled")}
-          description={t("daemonOrphanReaperDisabledHint")}
-          checked={value.daemonOrphanReaperDisabled ?? false}
-          disabled={!daemonEnabled}
-          onCheckedChange={(checked) => update("daemonOrphanReaperDisabled", checked)}
-        />
-        <SettingsRow
-          title={t("daemonOrphanTtl")}
-          description={t("daemonOrphanTtlHint")}
-          htmlFor="terminal-daemon-orphan-ttl"
-          control={(
-            <Input
-              id="terminal-daemon-orphan-ttl"
-              type="number"
-              className="w-32"
-              min={1}
-              max={10080}
-              step={1}
-              value={value.daemonOrphanTtlMinutes ?? 1440}
-              onChange={(e) => update("daemonOrphanTtlMinutes", Number(e.target.value))}
-              onBlur={(e) => {
-                const next = Math.min(10080, Math.max(1, Math.round(Number(e.target.value) || 1440)));
-                if (next !== value.daemonOrphanTtlMinutes) update("daemonOrphanTtlMinutes", next);
-              }}
-              disabled={!daemonEnabled || (value.daemonOrphanReaperDisabled ?? false)}
-            />
-          )}
-        />
       </SettingsSection>
     </>
   );

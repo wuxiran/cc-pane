@@ -8,7 +8,7 @@ import { getLocalDeviceInfo } from "@/services/deviceService";
 import { isTauriRuntime } from "@/services/runtime";
 import { useOrchestratorStatus } from "@/hooks/useOrchestratorStatus";
 import { useSettingsStore } from "@/stores";
-import type { AppSettings, OrchestratorStatus, WebAccessSettings, WebAccessStatus } from "@/types";
+import type { AppSettings, WebAccessSettings, WebAccessStatus } from "@/types";
 import WebAccessSection from "./WebAccessSection";
 
 vi.mock("@/services/runtime", () => ({
@@ -120,18 +120,16 @@ describe("WebAccessSection", () => {
     expect(await screen.findByText(/未运行 · http:\/\/127\.0\.0\.1:18080/)).toBeInTheDocument();
   });
 
-  it("leads with the local device card: version, running Web URL and update status", async () => {
+  it("leads with the local device card: running Web URL, no version/update duplicate of About", async () => {
     vi.mocked(settingsService.getWebAccessStatus).mockResolvedValue({ ...idleStatus, running: true });
     render(<WebAccessSection value={createValue()} onChange={vi.fn()} />);
     await act(async () => {});
 
     const device = await screen.findByTestId("device-info-section");
     expect(device).toHaveTextContent("本机");
-    expect(device).toHaveTextContent("v9.9.9");
     expect(device).toHaveTextContent("http://127.0.0.1:18080");
-    await waitFor(() =>
-      expect(screen.getByTestId("device-info-update-status")).toHaveTextContent("已是最新版本"),
-    );
+    expect(device).not.toHaveTextContent("v9.9.9");
+    expect(screen.queryByTestId("device-info-update-status")).toBeNull();
   });
 
   it("titles the local device card with the hostname from the desktop command", async () => {
@@ -293,161 +291,5 @@ describe("WebAccessSection", () => {
     expect(screen.getByRole("button", { name: /打开 Web/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^启动$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /停止/ })).not.toBeInTheDocument();
-  });
-
-  it("edits background settings only on the desktop, independently of Web access", async () => {
-    const user = userEvent.setup();
-    const props = {
-      value: createValue({ enabled: false }),
-      onChange: vi.fn(),
-      orchestrator: { bindMode: "loopback" as const, allowMcpYoloProfiles: false, followAgentLaunch: false },
-      onOrchestratorChange: vi.fn(),
-    };
-    const view = render(<WebAccessSection {...props} />);
-    await user.click(screen.getByRole("switch", { name: "允许远程审批" }));
-    expect(props.onOrchestratorChange).toHaveBeenCalledWith({
-      ...props.orchestrator,
-      background: { remoteApproval: true },
-    });
-    expect(props.onChange).not.toHaveBeenCalled();
-    expect(settingsService.startWebAccess).not.toHaveBeenCalled();
-    vi.mocked(isTauriRuntime).mockReturnValue(false);
-    view.rerender(<WebAccessSection {...props} />);
-    expect(screen.queryByRole("switch", { name: "允许远程审批" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "后台能力" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "编排宿主" })).not.toBeInTheDocument();
-    await user.click(document.getElementById("web-access-enabled")!);
-    expect(props.onChange).toHaveBeenCalledWith({ ...props.value, enabled: true });
-  });
-
-  it("keeps the desktop default and preserves unrelated settings when opting in to a host", async () => {
-    const user = userEvent.setup();
-    const change = vi.fn();
-    const config = { bindMode: "loopback" as const, allowMcpYoloProfiles: false, followAgentLaunch: true };
-    const props = { value: createValue(), onChange: vi.fn(), onOrchestratorChange: change };
-    const view = render(<WebAccessSection {...props} orchestrator={config} />);
-    await act(async () => {});
-    const host = () => screen.getByRole("combobox", { name: "编排宿主" });
-    expect(host()).toHaveTextContent("桌面端");
-    expect(change).not.toHaveBeenCalled();
-    await user.click(host());
-    await user.click(await screen.findByRole("option", { name: "自动（预览）" }));
-    expect(change).toHaveBeenCalledWith({ ...config, host: "auto" });
-
-    vi.mocked(useOrchestratorStatus).mockReturnValue({
-      host: "daemon", coordinated: true, epoch: 7, port: 57001, bind: null,
-      lifecycle: "ready", attempt: null, lastError: null, nextRetryAt: null,
-    });
-    view.rerender(<WebAccessSection {...props} orchestrator={{ ...config, host: "auto" }} />);
-    expect(screen.getByText("本地后台服务 · 端口 57001")).toBeInTheDocument();
-    await user.click(host());
-    await user.click(await screen.findByRole("option", { name: "桌面端" }));
-    expect(change).toHaveBeenLastCalledWith({ ...config, host: "desktop" });
-  });
-
-  it("shows orchestrator lifecycle, retry timing, and the last bind error", async () => {
-    vi.mocked(useOrchestratorStatus).mockReturnValue({
-      port: null,
-      bind: { host: "127.0.0.1", mode: "auto", reason: "test" },
-      lifecycle: "binding",
-      attempt: 2,
-      lastError: "port occupied",
-      nextRetryAt: Date.now() + 1_000,
-    } satisfies OrchestratorStatus);
-
-    render(
-      <WebAccessSection
-        value={createValue()}
-        onChange={vi.fn()}
-        orchestrator={{ bindMode: "auto", allowMcpYoloProfiles: false, followAgentLaunch: false }}
-        onOrchestratorChange={vi.fn()}
-      />,
-    );
-    await act(async () => {});
-
-    expect(screen.getByText(/运行状态：正在绑定/)).toBeInTheDocument();
-    expect(screen.getByText(/第 2 次绑定/)).toBeInTheDocument();
-    expect(screen.getByText(/最近错误：port occupied/)).toBeInTheDocument();
-  });
-
-  it("renders the MCP YOLO risk copy in both languages and updates the permission", async () => {
-    const user = userEvent.setup();
-    const onOrchestratorChange = vi.fn();
-    const { rerender } = render(
-      <WebAccessSection
-        value={createValue()}
-        onChange={vi.fn()}
-        orchestrator={{ bindMode: "auto", allowMcpYoloProfiles: false, followAgentLaunch: false }}
-        onOrchestratorChange={onOrchestratorChange}
-      />,
-    );
-    await act(async () => {});
-
-    const yoloSwitch = screen.getByRole("switch", { name: "允许 agent 管理 YOLO 启动配置" });
-    expect(screen.getByText(/--dangerously-skip-permissions/)).toBeInTheDocument();
-    await user.click(yoloSwitch);
-    expect(onOrchestratorChange).toHaveBeenCalledWith({
-      bindMode: "auto",
-      allowMcpYoloProfiles: true,
-      followAgentLaunch: false,
-    });
-
-    await act(async () => {
-      await i18n.changeLanguage("en");
-    });
-    rerender(
-      <WebAccessSection
-        value={createValue()}
-        onChange={vi.fn()}
-        orchestrator={{ bindMode: "auto", allowMcpYoloProfiles: false, followAgentLaunch: false }}
-        onOrchestratorChange={onOrchestratorChange}
-      />,
-    );
-    expect(screen.getByText("Allow agents to manage YOLO launch profiles")).toBeInTheDocument();
-    expect(screen.getByText(/--dangerously-skip-permissions/)).toBeInTheDocument();
-  });
-  it("toggles follow-agent-launch through its switch", async () => {
-    const user = userEvent.setup();
-    const onOrchestratorChange = vi.fn();
-    render(
-      <WebAccessSection
-        value={createValue()}
-        onChange={vi.fn()}
-        orchestrator={{ bindMode: "auto", allowMcpYoloProfiles: false, followAgentLaunch: false }}
-        onOrchestratorChange={onOrchestratorChange}
-      />,
-    );
-    await act(async () => {});
-
-    await user.click(screen.getByRole("switch", { name: i18n.t("settings:followAgentLaunch") }));
-    expect(onOrchestratorChange).toHaveBeenCalledWith({
-      bindMode: "auto",
-      allowMcpYoloProfiles: false,
-      followAgentLaunch: true,
-    });
-  });
-
-  it("toggles allow-remote-callers through its switch, off by default", async () => {
-    const user = userEvent.setup();
-    const onOrchestratorChange = vi.fn();
-    render(
-      <WebAccessSection
-        value={createValue()}
-        onChange={vi.fn()}
-        orchestrator={{ bindMode: "auto", allowMcpYoloProfiles: false, followAgentLaunch: false }}
-        onOrchestratorChange={onOrchestratorChange}
-      />,
-    );
-    await act(async () => {});
-
-    const toggle = screen.getByRole("switch", { name: i18n.t("settings:allowRemoteCallers") });
-    expect(toggle).not.toBeChecked();
-    await user.click(toggle);
-    expect(onOrchestratorChange).toHaveBeenCalledWith({
-      bindMode: "auto",
-      allowMcpYoloProfiles: false,
-      followAgentLaunch: false,
-      allowRemoteCallers: true,
-    });
   });
 });

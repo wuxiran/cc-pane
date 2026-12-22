@@ -167,7 +167,7 @@ export default function TailscaleCredentialControls({
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              variant="secondary"
               disabled={busy !== null}
               onClick={() => void mutate("clear", kind)}
               data-testid="tailscale-credential-clear"
@@ -183,7 +183,7 @@ export default function TailscaleCredentialControls({
           <p className={LINE_CLASS} style={{ color: "var(--app-text-secondary)" }}>
             {t(`webAccessSection.tailscale.credentials.${which === "authKey" ? "leftoverAuthKey" : "leftoverApiToken"}`)}
           </p>
-          <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void mutate("clear", which)}>
+          <Button type="button" size="sm" variant="secondary" disabled={busy !== null} onClick={() => void mutate("clear", which)}>
             {t("webAccessSection.tailscale.credentials.clear")}
           </Button>
         </div>

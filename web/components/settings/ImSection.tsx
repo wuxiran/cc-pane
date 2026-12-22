@@ -96,7 +96,8 @@ export default function ImSection({ value, onChange }: ImSectionProps) {
 
   return (
     <>
-      <SettingsSection title={t("imBridge")} description={t("imBridgeDescription")}>
+      {/* 分区标题与说明由多分区页的分区头承担（settingsPanes），这里不重复 */}
+      <SettingsSection>
         <SettingsSwitchRow
           id="im-bridge-enabled"
           title={t("enableImBridge")}

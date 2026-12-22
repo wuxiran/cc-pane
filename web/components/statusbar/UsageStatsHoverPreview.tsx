@@ -7,7 +7,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { navigateToSettings } from "@/components/settings/settingsNavigation";
+import { openUsageStatsDialog } from "./usageStatsDialogStore";
 import { useUsageStatsStore } from "@/stores";
 import UsageStatsReport from "./UsageStatsReport";
 import { buildUsageReport } from "./usageReport";
@@ -116,7 +116,7 @@ export default function UsageStatsHoverPreview({
           type="button"
           className="inline-flex shrink-0 items-center text-[length:var(--text-micro)] transition-colors hover:text-[var(--app-text-primary)]"
           style={{ color: "var(--app-text-secondary)" }}
-          onClick={() => navigateToSettings({ paneId: "usage-stats" })}
+          onClick={openUsageStatsDialog}
         >
           {t("usage.previewMore")}
           <ChevronRight className="h-3 w-3" aria-hidden="true" />

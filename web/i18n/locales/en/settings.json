@@ -4,7 +4,7 @@
   "navigation": "Settings navigation",
   "paneNavigation": "Current page sections",
   "searchLabel": "Search settings",
-  "searchPlaceholder": "Search fonts, notifications, shortcuts…",
+  "searchPlaceholder": "Search settings…",
   "clearSearch": "Clear search",
   "searchShortcutHint": "Press / to search",
   "breadcrumbLabel": "Breadcrumb",
@@ -40,7 +40,6 @@
     "inlineImages": "inline image terminal OSC 1337 iTerm SIXEL picture kitty graphics protocol",
     "performance": "performance parallelism build cargo jobs ripgrep search threads codex lightweight low-spec animations gate heavy queue ledger log priority cpu weight sleep awake wsl cgroup systemd parking hidden memory advanced",
     "shortcuts": "shortcut hotkey keyboard binding",
-    "usageStats": "usage trends token characters cache Claude Codex statistics",
     "setupGuide": "getting started onboarding workspace project parallel dispatch skill progress",
     "modules": "module entry Activity Bar right dock hidden command palette",
     "quickCommands": "quick command library prompt terminal project global run",
@@ -70,36 +69,47 @@
   },
   "groups": {
     "application": "Application",
-    "services": "Services"
+    "ai": "AI & tools",
+    "notifyInput": "Notifications & input",
+    "connection": "Connection",
+    "advanced": "Advanced"
   },
   "pages": {
     "general": {
       "title": "General"
     },
+    "appearance": {
+      "title": "Appearance"
+    },
     "terminal": {
       "title": "Terminal & Shortcuts"
     },
     "aiTools": {
-      "title": "Tools"
+      "title": "AI tools"
     },
-    "system": {
-      "title": "System"
+    "notifications": {
+      "title": "Notifications"
     },
-    "devices": {
-      "title": "Devices & Access"
+    "voiceScreenshot": {
+      "title": "Voice & screenshots"
     },
-    "advanced": {
-      "title": "Advanced"
+    "proxy": {
+      "title": "Network proxy"
     },
-    "usageStats": {
-      "title": "Usage Statistics"
+    "remoteAccess": {
+      "title": "Remote access"
+    },
+    "backgroundServices": {
+      "title": "Background services"
     },
     "about": {
       "title": "About"
-    },
-    "privacy": {
-      "title": "Privacy"
     }
+  },
+  "paneTitles": {
+    "aiDefaults": "Default CLI & browser",
+    "backgroundServices": "Background capabilities & MCP",
+    "advancedOptions": "Other advanced options"
   },
   "performance": {
     "title": "Performance",
@@ -1882,7 +1892,6 @@
   "providerUrlCopied": "Provider URL copied",
   "splitShortcutPassthrough": "Pass split shortcuts to terminal",
   "splitShortcutPassthroughHint": "When on, Ctrl+ / Ctrl+- are sent to the focused terminal (e.g. SIGQUIT) instead of splitting. Off by default: splitting works even while a terminal is focused.",
-  "pages.appearance.title": "Appearance",
   "advancedSettings": "Advanced",
   "scope.global": "Global",
   "scope.workspace": "Workspace",
@@ -1982,16 +1991,8 @@
     "local": {
       "title": "This device",
       "os": "Operating system",
-      "version": "App version",
       "webUrl": "Local Web URL",
-      "webUrlHint": "Open it in a browser on this computer.",
-      "update": "Updates",
-      "upToDate": "Up to date",
-      "updateAvailable": "New version v{{version}} available",
-      "checking": "Checking for updates…",
-      "checkFailed": "Update check failed. Try again later.",
-      "notChecked": "Not checked yet",
-      "desktopOnly": "Update checks are only available in the desktop app"
+      "webUrlHint": "Open it in a browser on this computer."
     },
     "mcpTitle": "Use in other apps (MCP)",
     "clientsTitle": "Authorized clients",

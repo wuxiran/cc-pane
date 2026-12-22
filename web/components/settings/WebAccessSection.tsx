@@ -1,12 +1,10 @@
-// 设置 → 设备与访问：本机 → 网络访问（Web 服务 / 登录认证 / 网络与远程）→ Tailscale →
-// 已授权的客户端 + MCP → 编排器（MCP 端点）→ 服务控制。Web 服务状态在此持有，本机卡与服务控制共用。
+// 设置 → 远程访问：本机 → 网络访问（Web 服务 / 登录认证 / 网络与远程）→ Tailscale →
+// 已授权的客户端 → 服务控制。Web 服务状态在此持有，本机卡与服务控制共用。
+// 编排器 / MCP / 后台能力在「后台服务」页（BackgroundServicesSection）。
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SearchableSetting } from "./SettingsSearchContext";
-import BackgroundCapabilitiesBlock from "./BackgroundCapabilitiesBlock";
-import WebAccessOrchestratorBlock from "./WebAccessOrchestratorBlock";
 import DeviceAccessPanel from "@/components/devices/DeviceAccessPanel";
-import CcpanesMcpCard from "./CcpanesMcpCard";
 import DeviceInfoSection from "./DeviceInfoSection";
 import WebAccessServiceSection, { type WebAccessServiceAction } from "./WebAccessServiceSection";
 import WebAccessTailscaleSection from "./WebAccessTailscaleSection";
@@ -17,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { settingsService } from "@/services";
 import { isTauriRuntime } from "@/services/runtime";
 import { useSettingsStore } from "@/stores";
-import type { OrchestratorSettings, WebAccessSettings, WebAccessStatus } from "@/types";
+import type { WebAccessSettings, WebAccessStatus } from "@/types";
 import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./layout";
 
 const TEXT_FIELD_CLASS = "h-8 w-44 bg-[var(--app-content)] text-[length:var(--text-row)]";
@@ -26,8 +24,6 @@ const NUMBER_FIELD_CLASS = "h-8 w-24 bg-[var(--app-content)] text-[length:var(--
 interface WebAccessSectionProps {
   value: WebAccessSettings;
   onChange: (value: WebAccessSettings) => void;
-  orchestrator?: OrchestratorSettings;
-  onOrchestratorChange?: (value: OrchestratorSettings) => void;
 }
 
 function normalizeWhitelistText(value: string): string[] {
@@ -40,8 +36,6 @@ function normalizeWhitelistText(value: string): string[] {
 export default function WebAccessSection({
   value,
   onChange,
-  orchestrator,
-  onOrchestratorChange,
 }: WebAccessSectionProps) {
   const { t } = useTranslation("settings");
   const [status, setStatus] = useState<WebAccessStatus | null>(null);
@@ -269,16 +263,6 @@ export default function WebAccessSection({
           allowDevices={Boolean(value.allowDevices)}
           onAllowDevicesChange={(allow) => update("allowDevices", allow)}
         />
-      )}
-      {isTauriRuntime() && <CcpanesMcpCard variant="section" />}
-
-      <WebAccessOrchestratorBlock
-        orchestrator={orchestrator}
-        onOrchestratorChange={onOrchestratorChange}
-      />
-
-      {isTauriRuntime() && orchestrator && onOrchestratorChange && (
-        <BackgroundCapabilitiesBlock orchestrator={orchestrator} onChange={onOrchestratorChange} />
       )}
 
       <WebAccessServiceSection

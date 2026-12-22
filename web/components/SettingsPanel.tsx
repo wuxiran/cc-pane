@@ -23,9 +23,10 @@ import SettingsSidebar from "./settings/SettingsSidebar";
 import { SettingsPage } from "./settings/layout";
 import {
   createSettingsDraft,
+  isResettableSettingsPane,
   resetSettingsSection,
-  SECTION_DRAFT_KEYS,
 } from "./settings/settingsDraft";
+import { resolveSettingsTarget } from "./settings/settingsAliases";
 import { useSettingsAutosave } from "./settings/useSettingsAutosave";
 import {
   getSettingsPageForPane,
@@ -91,11 +92,11 @@ export default function SettingsPanel({ open, onOpenChange, presentation = "dial
   const activePage = getSettingsPageForPane(activePaneId);
   const activePagePanes = getSettingsPanesForPage(activePage.id, panes);
   const multiPanePage = activePagePanes.length > 1;
-  const widePage = activePage.id === "usage-stats" || activePagePanes.some((pane) => pane.layout === "wide");
+  const widePage = activePagePanes.some((pane) => pane.layout === "wide");
   // 「恢复本页默认」覆盖本页所有带草稿字段的分区
   const resettablePaneIds = activePagePanes
     .map((pane) => pane.id)
-    .filter((paneId) => SECTION_DRAFT_KEYS[paneId] !== undefined);
+    .filter(isResettableSettingsPane);
   const translate = (key: string) => t(key as never);
   const searchResults = useMemo(
     () => searchSettings(panes, translate, appliedQuery),
@@ -141,8 +142,12 @@ export default function SettingsPanel({ open, onOpenChange, presentation = "dial
 
   useEffect(() => {
     const handleNavigate = (event: Event) => {
-      const target = (event as CustomEvent<SettingsNavigationTarget>).detail;
-      if (!panes.some((pane) => pane.id === target.paneId)) return;
+      // 旧 pane/section id（深链、窗口 URL）经别名表映射到新位置
+      const target = resolveSettingsTarget(
+        (event as CustomEvent<SettingsNavigationTarget>).detail,
+        (paneId) => panes.some((pane) => pane.id === paneId),
+      );
+      if (!target) return;
       setActivePaneId(target.paneId);
       setSearchQuery("");
       setAppliedQuery("");
@@ -320,16 +325,20 @@ export default function SettingsPanel({ open, onOpenChange, presentation = "dial
                 }}>
                   <SettingsPage title={t(activePage.titleKey)} wide={widePage} footer={pageFooter}>
                     <Suspense fallback={<div role="status">{t("loading", { ns: "common" })}</div>}>
-                      {activePagePanes.map((pane) => (
-                        <SettingsPaneContent
-                          key={pane.id}
-                          paneId={pane.id}
-                          draft={draft}
-                          updateDraft={updateDraft}
-                          legacyTitle={multiPanePage ? t(pane.titleKey) : undefined}
-                          legacyDescription={multiPanePage && pane.descriptionKey ? t(pane.descriptionKey) : undefined}
-                        />
-                      ))}
+                      {activePagePanes.map((pane) => {
+                        // 多分区页给每个分区一个统一的分区头；与页标题同名的分区不重复
+                        const showHeader = multiPanePage && t(pane.titleKey) !== t(activePage.titleKey);
+                        return (
+                          <SettingsPaneContent
+                            key={pane.id}
+                            paneId={pane.id}
+                            draft={draft}
+                            updateDraft={updateDraft}
+                            paneTitle={showHeader ? t(pane.titleKey) : undefined}
+                            paneDescription={showHeader && pane.descriptionKey ? t(pane.descriptionKey) : undefined}
+                          />
+                        );
+                      })}
                     </Suspense>
                   </SettingsPage>
                 </SettingsSearchProvider>

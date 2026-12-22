@@ -32,7 +32,7 @@ const panes: SettingsPaneDefinition[] = [
     id: "notification",
     icon: Terminal,
     titleKey: "notification",
-    page: "system",
+    page: "notifications",
     searchEntries: [{
       id: "exit",
       titleKey: "notifyExit",

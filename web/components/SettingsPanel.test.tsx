@@ -50,12 +50,8 @@ vi.mock("./settings/AboutSection", () => ({
   default: () => <div data-testid="about-section" />,
 }));
 vi.mock("./settings/ScreenshotSection", () => ({
-  // 真实分区以 SettingsSection title={t("screenshot")} 渲染小节标题；mock 保持同一可访问标题。
-  default: () => (
-    <section data-testid="screenshot-section">
-      <h3>{i18n.t("screenshot", { ns: "settings" })}</h3>
-    </section>
-  ),
+  // 「截图」标题由多分区页的分区头（SettingsPaneContent）渲染，分区本身不再重复。
+  default: () => <section data-testid="screenshot-section" />,
 }));
 vi.mock("./settings/VoiceSection", () => ({
   default: () => <div data-testid="voice-section" />,
@@ -161,14 +157,21 @@ describe("SettingsPanel", () => {
     expect(within(header).getByRole("button", { name: i18n.t("close") })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: tSettings("navigation") })).toBeInTheDocument();
 
-    for (const group of ["application", "services"] as const) {
+    for (const group of ["application", "ai", "notifyInput", "connection", "advanced"] as const) {
       expect(screen.getByText(tSettings(`groups.${group}`))).toBeInTheDocument();
     }
-    for (const page of ["general", "terminal", "aiTools", "system", "devices", "usageStats", "about"] as const) {
+    for (const page of [
+      "general", "appearance", "terminal", "aiTools", "notifications", "voiceScreenshot",
+      "proxy", "remoteAccess", "backgroundServices", "about",
+    ] as const) {
       expect(screen.getByRole("button", { name: tSettings(`pages.${page}.title`) })).toBeInTheDocument();
     }
-    expect(screen.getByRole("button", { name: tSettings("setupGuide.title") })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: tSettings("experimental.title") })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: tSettings("privacy.title") })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: tSettings("performance.title") })).toBeInTheDocument();
+    // 上手清单并入「关于」；没有实验项时「实验性功能」不出现；使用统计移出设置
+    expect(screen.queryByRole("button", { name: tSettings("setupGuide.title") })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: tSettings("experimental.title") })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: tSettings("usageStats.title") })).not.toBeInTheDocument();
     // 页标题只出现一次（页面内的 h1），不再有折叠分段组
     expect(screen.getAllByRole("heading", { name: tSettings("pages.general.title") })).toHaveLength(1);
     expect(screen.queryByRole("group", { name: tSettings("paneNavigation") })).not.toBeInTheDocument();
@@ -210,11 +213,13 @@ describe("SettingsPanel", () => {
     expect(screen.queryByRole("button", { name: new RegExp(tSettings("launchProfilesTab")) })).not.toBeInTheDocument();
   });
 
-  it("renders every registry-backed module setting flat on the general page, without accordion headers", async () => {
-    renderPanel();
+  it("renders every registry-backed module setting flat on the appearance page, without accordion headers", async () => {
+    const { user } = renderPanel();
 
-    expect(await screen.findByTestId("general-section")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: tSettings("modules.title") })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: tSettings("pages.appearance.title") }));
+    // 多分区页的每个分区都有统一的分区头
+    expect(await screen.findByRole("heading", { name: tSettings("modules.title") })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: tSettings("theme.title") })).toBeInTheDocument();
     expect(await screen.findByTestId("module-setting-ssh", {}, { timeout: 5000 })).toBeInTheDocument();
     const configurableModuleCount = MODULE_REGISTRY.filter((module) => module.configurable !== false).length;
     expect(screen.getAllByTestId(/^module-setting-/)).toHaveLength(configurableModuleCount);
@@ -224,9 +229,8 @@ describe("SettingsPanel", () => {
   });
 
   it.each([
-    ["setupGuide.title", "setup-guide-section"],
+    ["pages.about.title", "setup-guide-section"],
     ["ccchanTitle", "ccchan-section"],
-    ["experimental.title", "experimental-section"],
   ])("opens the %s navigation entry as its own page", async (navKey, testId) => {
     const { user } = renderPanel();
 
@@ -239,21 +243,43 @@ describe("SettingsPanel", () => {
   it("shows the screenshot section on non-mac platforms", async () => {
     const { user } = renderPanel();
 
-    await user.click(screen.getByRole("button", { name: tSettings("pages.system.title") }));
+    await user.click(screen.getByRole("button", { name: tSettings("pages.voiceScreenshot.title") }));
     expect(await screen.findByTestId("screenshot-section")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: tSettings("screenshot") })).toBeInTheDocument();
   });
 
-  it("hosts web access on the devices page instead of the system page", async () => {
+  it("hosts web access on the remote-access page, separate from the proxy page", async () => {
     const { user } = renderPanel();
 
-    await user.click(screen.getByRole("button", { name: tSettings("pages.system.title") }));
+    await user.click(screen.getByRole("button", { name: tSettings("pages.proxy.title") }));
     expect(await screen.findByTestId("proxy-section")).toBeInTheDocument();
     expect(screen.queryByTestId("web-access-section")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: tSettings("pages.devices.title") }));
+    await user.click(screen.getByRole("button", { name: tSettings("pages.remoteAccess.title") }));
     expect(await screen.findByTestId("web-access-section")).toBeInTheDocument();
     expect(screen.queryByTestId("proxy-section")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    // 旧深链：编排器段已搬到「后台服务」页；已隐藏的实验页落到性能记录；使用统计已移出设置
+    [{ paneId: "web-access", targetSectionId: "web-access-orchestrator" }, "pages.backgroundServices.title"],
+    [{ paneId: "experimental" }, "performance.title"],
+    [{ paneId: "devices" }, "pages.remoteAccess.title"],
+  ])("routes the legacy deep link %o to the %s page", async (target, pageKey) => {
+    renderPanel();
+    act(() => {
+      window.dispatchEvent(new CustomEvent("cc-panes:settings-navigate", { detail: target }));
+    });
+    const header = screen.getByTestId("settings-dialog-header");
+    await waitFor(() => expect(header).toHaveTextContent(tSettings(pageKey)));
+  });
+
+  it("ignores a deep link to the removed usage-stats page", async () => {
+    renderPanel();
+    act(() => {
+      window.dispatchEvent(new CustomEvent("cc-panes:settings-navigate", { detail: { paneId: "usage-stats" } }));
+    });
+    expect(screen.getByTestId("settings-dialog-header")).toHaveTextContent(tSettings("pages.general.title"));
   });
 
   // 搜索按注册表排名懒打开最高分的页；引导页靠工作流关键词命中

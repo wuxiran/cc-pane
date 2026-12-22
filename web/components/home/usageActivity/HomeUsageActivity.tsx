@@ -1,6 +1,6 @@
 // 首页「用量活跃度」：统计条 + 过去一年热力图 + 按模型的用量趋势。
 // 数据异步加载（骨架占位），不阻塞首页其它区块；recharts 只在趋势图里，懒加载。
-// 详细的 Token 构成 / 缓存命中率仍在设置页「使用统计」（HomeUsageStats）。
+// 详细的 Token 构成 / 缓存命中率在状态栏用量预览「更多」打开的使用统计弹窗（HomeUsageStats）。
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, RefreshCw } from "lucide-react";

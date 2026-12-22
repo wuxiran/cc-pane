@@ -136,7 +136,7 @@ export default function AboutSection() {
             title={t("checkUpdate")}
             description={t("aboutGroups.checkUpdateDesc")}
             control={isDesktop ? (
-              <Button variant="outline" size="sm" disabled={checking} onClick={handleCheckUpdate}>
+              <Button variant="secondary" size="sm" disabled={checking} onClick={handleCheckUpdate}>
                 <RefreshCw className={`w-4 h-4 mr-1.5 ${checking ? "animate-spin" : ""}`} />
                 {checking ? t("checking") : t("checkUpdate")}
               </Button>
@@ -151,7 +151,7 @@ export default function AboutSection() {
               description={t("aboutGroups.openLogDirDesc")}
               control={(
                 <Button
-                  variant="outline"
+                  variant="secondary"
                   size="sm"
                   onClick={async () => {
                     try {
@@ -173,7 +173,7 @@ export default function AboutSection() {
               title={t("cleanupBeforeUninstall")}
               description={t("cleanupConfirmDescription")}
               control={(
-                <Button variant="outline" size="sm" onClick={() => setCleanupOpen(true)}>
+                <Button variant="secondary" size="sm" onClick={() => setCleanupOpen(true)}>
                   <ShieldCheck className="w-4 h-4 mr-1.5" />
                   {t("cleanupBeforeUninstall")}
                 </Button>

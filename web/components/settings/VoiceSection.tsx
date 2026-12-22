@@ -20,7 +20,7 @@ export default function VoiceSection({ value, onChange }: VoiceSectionProps) {
   const update = <K extends keyof VoiceSettings>(key: K, next: VoiceSettings[K]) => onChange({ ...value, [key]: next });
 
   return (
-    <div className="flex flex-col gap-5">
+    <>
       <VoiceGroup id="voice-transcription" title={t("voiceGroupTranscription")}>
         <TranscriptionSettings value={value} onChange={onChange} />
       </VoiceGroup>
@@ -80,6 +80,6 @@ export default function VoiceSection({ value, onChange }: VoiceSectionProps) {
           </VoiceGroup>
         </>
       ) : null}
-    </div>
+    </>
   );
 }

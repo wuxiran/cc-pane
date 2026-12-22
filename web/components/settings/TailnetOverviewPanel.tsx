@@ -101,7 +101,7 @@ export default function TailnetOverviewPanel() {
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
+                      variant="secondary"
                       disabled={busy !== null}
                       onClick={() =>
                         void run(

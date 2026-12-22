@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShellInfo, TerminalSettings } from "@/types";
 import TerminalSection from "./TerminalSection";
+import TerminalDaemonSection from "./TerminalDaemonSection";
 import { terminalService } from "@/services/terminalService";
 import * as runtime from "@/services/runtime";
 
@@ -135,8 +136,9 @@ describe("TerminalSection", () => {
     render(<TerminalSection value={createValue()} onChange={vi.fn()} />);
 
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
-    // resumeIdBackfill 是专家项，平铺在页尾「高级设置」分区（不再折叠）
-    expect(screen.getByRole("heading", { name: /高级设置|Advanced/i })).toBeInTheDocument();
+    // resumeIdBackfill 是排障项，收在页尾的「高级 / 排障」折叠行里；外层不再有「高级设置」小标题
+    expect(screen.getByTestId("terminal-troubleshoot")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /高级设置|Advanced/i })).toBeNull();
   });
 
   it("saves explicit color overrides", () => {
@@ -151,14 +153,14 @@ describe("TerminalSection", () => {
     try {
       const user = userEvent.setup();
       const onChange = vi.fn();
-      render(<TerminalSection value={createValue({ daemonEnabled: true })} onChange={onChange} />);
+      render(<TerminalDaemonSection value={createValue({ daemonEnabled: true })} onChange={onChange} />);
       const shared = document.getElementById("terminal-daemon-enabled")!;
       expect(shared).toBeChecked();
       expect(shared).toBeDisabled();
       await user.click(shared);
       expect(onChange).not.toHaveBeenCalled();
-      await user.click(document.getElementById("terminal-auto-close-completed")!);
-      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ autoCloseCompletedTasks: true }));
+      await user.click(document.getElementById("terminal-daemon-orphan-reaper-disabled")!);
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ daemonOrphanReaperDisabled: true }));
     } finally {
       desktop.mockRestore();
     }
@@ -183,8 +185,25 @@ describe("TerminalSection", () => {
     expect(onChange).toHaveBeenLastCalledWith({ ...value, resumeIdBackfillEnabled: true });
   });
 
+  it("moves the daemon rows off the terminal page", () => {
+    render(<TerminalSection value={createValue()} onChange={vi.fn()} />);
+    expect(document.getElementById("terminal-daemon-enabled")).toBeNull();
+    expect(document.getElementById("terminal-daemon-orphan-reaper-disabled")).toBeNull();
+  });
+
+  it("shows the status-bar system resources switch in the display group when wired", async () => {
+    const user = userEvent.setup();
+    const onShow = vi.fn();
+    const { container } = render(
+      <TerminalSection value={createValue()} onChange={vi.fn()} showSystemResources onShowSystemResourcesChange={onShow} />,
+    );
+    expect(container.querySelector('[data-settings-section="terminal-system-resources"]')).not.toBeNull();
+    await user.click(screen.getByRole("switch", { name: /状态栏显示系统资源|Show system resources/i }));
+    expect(onShow).toHaveBeenCalledWith(false);
+  });
+
   it("disables orphan reaper controls while the daemon is off", () => {
-    render(<TerminalSection value={createValue({ daemonEnabled: false })} onChange={vi.fn()} />);
+    render(<TerminalDaemonSection value={createValue({ daemonEnabled: false })} onChange={vi.fn()} />);
 
     expect(screen.getByRole("switch", { name: /永不自动关闭无人查看的会话|Never auto-close unwatched sessions/i })).toBeDisabled();
     expect(screen.getByDisplayValue("1440")).toBeDisabled();

@@ -1,4 +1,4 @@
-// 设置 → 通用「Agent 默认浏览器」：CC-Panes 内置 / ego lite。
+// 设置 → AI 工具「Agent 默认浏览器」：CC-Panes 内置 / ego lite。
 // 只改 core MCP 给 Agent 的说明（新会话生效），两套工具都保留；旁边显示本机是否装了 `ego-browser` 命令。
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -71,7 +71,7 @@ export default function AgentBrowserSetting({ value, onChange, selectTriggerClas
           {missing ? (
             <Button
               size="sm"
-              variant="outline"
+              variant="secondary"
               onClick={() => {
                 terminalPathLinkService
                   .openExternalUrl(EGO_LITE_URL)
@@ -81,7 +81,7 @@ export default function AgentBrowserSetting({ value, onChange, selectTriggerClas
               {t("agentBrowserEgoDownload")}
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" disabled={checking} onClick={recheck}>
+          <Button size="sm" variant="secondary" disabled={checking} onClick={recheck}>
             {t("agentBrowserEgoRecheck")}
           </Button>
         </div>
