@@ -33,6 +33,9 @@ import { isConptyHost, resizeLikeConpty } from "./ghosttyConptyResize";
 import { scrollbackLinesToBytes } from "./ghosttyScrollback";
 import type { GridSource } from "./ghosttyGrid";
 import { VtSequenceHooks } from "./vtSequenceHooks";
+import { GhosttyWriteQueue } from "./ghosttyWriteQueue";
+import { installFrameCache } from "./ghosttyFrameCache";
+import { writeKeepingViewport } from "./ghosttyScrollAnchor";
 
 const NOOP_DISPOSABLE: TerminalDisposable = { dispose() {} };
 
@@ -60,8 +63,23 @@ export class GhosttyEngine implements TerminalEngine {
   private readonly renderEmitter = new Emitter<{ start: number; end: number }>();
   private readonly writeParsedEmitter = new Emitter<void>();
   private readonly cleanups: (() => void)[] = [];
+  private readonly writeQueue = new GhosttyWriteQueue({
+    sink: (data) => {
+      this.parsing = true;
+      try {
+        writeKeepingViewport(this.raw, () =>
+          feedThroughHooks(this.hooks, this.decoder, data, (chunk) => this.raw.write(chunk)));
+      } finally {
+        this.parsing = false;
+      }
+      this.generationCounter++;
+      this.scheduleRenderEvent();
+    },
+    onParsed: () => this.writeParsedEmitter.fire(),
+  });
   private generationCounter = 0;
   private renderScheduled = false;
+  private parsing = false;
   private disposed = false;
 
   constructor(runtime: GhosttyRuntime, options: TerminalEngineCreateOptions) {
@@ -77,6 +95,10 @@ export class GhosttyEngine implements TerminalEngine {
       smoothScrollDuration: 0,
       scrollback: scrollbackLinesToBytes(options.scrollback, 120),
       ghostty: runtime.createGhosttySync(),
+    });
+    // 用户输入时回到底部（xterm scrollOnUserInput）；解析期间的 onData 是仿真器应答，不算。
+    this.raw.onData(() => {
+      if (!this.parsing) this.raw.scrollToBottom();
     });
     this.fitAddon = new runtime.module.FitAddon();
     this.raw.loadAddon(this.fitAddon);
@@ -104,6 +126,7 @@ export class GhosttyEngine implements TerminalEngine {
   get rows(): number { return this.raw.rows; }
   resize(cols: number, rows: number): void {
     if (this.disposed || !this.raw.wasmTerm || (cols === this.cols && rows === this.rows)) return;
+    this.writeQueue.flushSync();
     this.generationCounter++;
     if (!this.conpty) {
       this.raw.resize(cols, rows);
@@ -139,6 +162,7 @@ export class GhosttyEngine implements TerminalEngine {
   // ---- DOM ----
   open(host: HTMLElement): void {
     this.raw.open(host);
+    if (this.raw.renderer) installFrameCache(this.raw.renderer);
     this.raw.attachCustomWheelEventHandler((event) => this.handleWheel(event));
     const element = this.raw.element;
     if (element) {
@@ -162,18 +186,10 @@ export class GhosttyEngine implements TerminalEngine {
   enableUnicode11(): void {}
 
   // ---- 输出 ----
+  /** 分时间片解析（见 ghosttyWriteQueue）；回调在解析完成后的微任务里触发，不依赖 rAF。 */
   write(data: string | Uint8Array, callback?: () => void): void {
     if (this.disposed) return;
-    feedThroughHooks(this.hooks, this.decoder, data, (chunk) => this.raw.write(chunk));
-    this.generationCounter++;
-    // ghostty-web 的写回调走 requestAnimationFrame：后台标签页 rAF 停摆会让应用的写流控
-    // 误判卡死。解析是同步完成的，这里按 xterm 语义在微任务里回调。
-    queueMicrotask(() => {
-      if (this.disposed) return;
-      this.writeParsedEmitter.fire();
-      callback?.();
-    });
-    this.scheduleRenderEvent();
+    this.writeQueue.write(data, callback);
   }
   writeln(data: string | Uint8Array, callback?: () => void): void {
     this.write(typeof data === "string" ? `${data}\r\n` : new Uint8Array([...data, 13, 10]), callback);
@@ -186,6 +202,7 @@ export class GhosttyEngine implements TerminalEngine {
   }
   /** RIS + 清回滚。不调 ghostty-web reset()：它在同一 WASM 实例里 free + 重建终端，会读到残留内存。 */
   reset(): void {
+    this.writeQueue.flushSync();
     this.hooks.reset();
     this.generationCounter++;
     this.raw.write("\x1bc\x1b[3J");
@@ -194,6 +211,7 @@ export class GhosttyEngine implements TerminalEngine {
   clear(): void {
     const wasm = this.raw.wasmTerm;
     if (!wasm) return;
+    this.writeQueue.flushSync();
     const cursorY = wasm.getCursor().y;
     this.generationCounter++;
     this.raw.write(cursorY > 0 ? `\x1b[${cursorY}S\x1b[1;${wasm.getCursor().x + 1}H\x1b[3J` : "\x1b[3J");
@@ -245,6 +263,7 @@ export class GhosttyEngine implements TerminalEngine {
   snapshot(): string {
     const wasm = this.raw.wasmTerm;
     if (!wasm) return "";
+    this.writeQueue.flushSync();
     wasm.update(); // getColors() 读的是 render state，需先同步
     return (
       serializeGridToAnsi(wasm as unknown as GridSource, { defaults: defaultsFromColors(wasm.getColors()) }) +
@@ -288,6 +307,7 @@ export class GhosttyEngine implements TerminalEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.writeQueue.dispose();
     while (this.cleanups.length > 0) this.cleanups.pop()?.();
     this.renderEmitter.clear();
     this.writeParsedEmitter.clear();

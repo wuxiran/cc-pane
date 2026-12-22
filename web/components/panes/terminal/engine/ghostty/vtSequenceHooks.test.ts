@@ -166,4 +166,27 @@ describe("VtSequenceHooks", () => {
     hooks.reset();
     expect(hooks.process("6n")).toBe("6n");
   });
+
+  it("gives the same result for whole chunks (fast path) and one character at a time", () => {
+    const pieces = [
+      "text", "中文😀", "\r\n", "\x1b[0m", "\x1b[38;2;1;2;3m", "\x1b[12;4H", "\x1b[K", "\x1b[6n", "\x1b[?6n", "\x1b[c",
+      "\x1b[>1u", "\x1b[?25l", "\x1b]11;?\x07", "\x1b]11;?\x1b\\", "\x1b]0;title\x07", "\x1b]8;;http://a\x1b\\", "\x1bPq#0\x1b\\",
+      "\x1b[1\x1b[6n", "\x1b[3\x18", "\x1b\x1b[6n", "\x1b7", "\x1b", "\x1b[", "\x1b[1;", `\x1b[${"1;".repeat(200)}m`,
+    ];
+    let seed = 7;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    const run = (chunks: string[]) => {
+      const hooks = new VtSequenceHooks();
+      const calls: string[] = [];
+      for (const id of [{ final: "n" }, { prefix: "?", final: "n" }, { final: "c" }, { prefix: ">", final: "u" }]) {
+        hooks.registerCsiHandler(id, (params) => (calls.push(`${id.prefix ?? ""}${id.final}:${JSON.stringify(params)}`), id.final !== "c"));
+      }
+      hooks.registerOscHandler(11, (data) => (calls.push(`osc:${data}`), true));
+      return { out: chunks.map((chunk) => hooks.process(chunk)).join(""), calls, pending: hooks.pendingLength };
+    };
+    for (let round = 0; round < 300; round++) {
+      const data = Array.from({ length: 12 }, () => pieces[Math.floor(random() * pieces.length)]).join("");
+      expect(run([data]), JSON.stringify(data)).toEqual(run(data.split("")));
+    }
+  });
 });

@@ -88,6 +88,8 @@ function splitCsiBody(body: string): ParsedCsi | null {
 export class VtSequenceHooks {
   private readonly csiHandlers = new Map<string, CsiHandler[]>();
   private readonly oscHandlers = new Map<number, OscHandler[]>();
+  /** 有处理器的 CSI 结束字节；其余序列（SGR / 光标移动等）走 skipUninteresting 快路径。 */
+  private readonly csiFinals = new Set<number>();
   private state: State = { kind: "ground" };
   /** 暂存的、尚未判定是否透传的原始序列文本（含 ESC 引导）。 */
   private pending = "";
@@ -98,6 +100,7 @@ export class VtSequenceHooks {
   private out = "";
 
   registerCsiHandler(id: CsiHandlerId, handler: CsiHandler): HookDisposable {
+    this.csiFinals.add(id.final.charCodeAt(0));
     return addHandler(this.csiHandlers, csiKey(id), handler);
   }
 
@@ -155,7 +158,12 @@ export class VtSequenceHooks {
       const state = this.state;
       switch (state.kind) {
         case "ground":
-          if (ch === ESC) {
+          {
+            const next = this.skipUninteresting(chunk, i);
+            if (next > i) {
+              i = next - 1; // 循环末尾 i++ 落在 next 上
+              break;
+            }
             this.out += chunk.slice(flushFrom, i);
             this.pending = ESC;
             this.state = { kind: "esc" };
@@ -290,6 +298,25 @@ export class VtSequenceHooks {
       this.out += chunk.slice(flushFrom);
     }
     return this.out;
+  }
+
+  /**
+   * ground 态快进：返回下一个必须交给状态机的 ESC 的位置（没有则为 chunk 末尾）。
+   * 本块内完整、且结束字节没有处理器的 CSI 只扫描不拷贝——TUI 重绘里绝大多数是这种。
+   */
+  private skipUninteresting(chunk: string, from: number): number {
+    let i = chunk.indexOf(ESC, from);
+    while (i >= 0) {
+      if (chunk.charCodeAt(i + 1) !== 0x5b) return i;
+      let end = i + 2;
+      let code = chunk.charCodeAt(end);
+      while (code >= 0x20 && code <= 0x3f) code = chunk.charCodeAt(++end);
+      // 非常规（被打断 / 跨块 / 含控制字符 / 超长）或可能有处理器：走状态机。
+      const plain = code >= 0x40 && code <= 0x7e && end - i <= MAX_CSI_LENGTH && !this.csiFinals.has(code);
+      if (!plain) return i;
+      i = chunk.indexOf(ESC, end + 1);
+    }
+    return chunk.length;
   }
 
   private finishOsc(ident: number, onResult: (handled: boolean) => void): void {
