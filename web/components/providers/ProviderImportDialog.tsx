@@ -179,7 +179,7 @@ export default function ProviderImportDialog({ source, onClose }: ProviderImport
 
   return (
     <Dialog open={source !== null} onOpenChange={(open) => { if (!open && !importing) onClose(); }}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("importDialog.title", { source: sourceName })}</DialogTitle>
           <DialogDescription>{t("importDialog.description")}</DialogDescription>
