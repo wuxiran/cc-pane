@@ -11,6 +11,8 @@
 //     返回 false = 未处理：交给下一个处理器（后注册的先执行，与 xterm.js 一致），
 //     全部 false 时序列原样透传给仿真器。
 //   - 跨 chunk 的不完整序列会被暂存到下个 chunk 拼接后再判定，输出顺序不变。
+//   - 传了 sink 时，处理器运行前先把它前面的文本交给 sink（写进仿真器）：CPR 之类
+//     读仿真器状态的应答必须看到「序列之前的输出已生效」，与 xterm 顺序解析一致。
 //   - OSC 只在 ident 有注册处理器时才缓冲 payload；未注册的 OSC（如 OSC 52 剪贴板、
 //     大块数据）一律流式透传，不占内存。DCS / APC / PM / SOS 字符串内部不解析。
 //   - 只识别 7-bit 引导（ESC [ / ESC ]），C1 8-bit 控制符原样透传。
@@ -91,6 +93,9 @@ export class VtSequenceHooks {
   private pending = "";
   /** OSC 捕获态下累积的 payload（ident; 之后的部分）。 */
   private oscPayload = "";
+  /** 本次 process 调用的提前冲刷目标（见文件头）。 */
+  private sink: ((text: string) => void) | null = null;
+  private out = "";
 
   registerCsiHandler(id: CsiHandlerId, handler: CsiHandler): HookDisposable {
     return addHandler(this.csiHandlers, csiKey(id), handler);
@@ -120,13 +125,30 @@ export class VtSequenceHooks {
    * 处理一段输入，返回应交给仿真器的文本（已剔除被处理的序列，可能暂扣不完整尾巴）。
    * 无处理器、且处于 ground 态时零拷贝直通。
    */
-  process(chunk: string): string {
+  process(chunk: string, sink?: (text: string) => void): string {
     if (!this.hasHandlers && this.state.kind === "ground" && this.pending.length === 0) {
       return chunk;
     }
     if (this.state.kind === "ground" && !chunk.includes(ESC)) return chunk;
+    this.sink = sink ?? null;
+    this.out = "";
+    try {
+      return this.scan(chunk);
+    } finally {
+      this.sink = null;
+      this.out = "";
+    }
+  }
 
-    let out = "";
+  /** 处理器运行前调用：把已确定要输出的文本先交给 sink。 */
+  private flushBeforeDispatch(): void {
+    if (this.sink && this.out.length > 0) {
+      this.sink(this.out);
+      this.out = "";
+    }
+  }
+
+  private scan(chunk: string): string {
     let flushFrom = 0; // chunk 中尚未拷进 out 的起点（ground / passthrough 区段）
     for (let i = 0; i < chunk.length; i++) {
       const ch = chunk[i];
@@ -134,7 +156,7 @@ export class VtSequenceHooks {
       switch (state.kind) {
         case "ground":
           if (ch === ESC) {
-            out += chunk.slice(flushFrom, i);
+            this.out += chunk.slice(flushFrom, i);
             this.pending = ESC;
             this.state = { kind: "esc" };
           }
@@ -146,16 +168,16 @@ export class VtSequenceHooks {
           } else if (ch === "]") {
             this.state = { kind: "oscIdent" };
           } else if (ch === "P" || ch === "_" || ch === "^" || ch === "X") {
-            out += this.pending;
+            this.out += this.pending;
             this.pending = "";
             flushFrom = i + 1;
             this.state = { kind: "stringPassthrough", escPending: false };
           } else if (ch === ESC) {
             // ESC ESC：前一个 ESC 作废透传，重新开始。
-            out += ESC;
+            this.out += ESC;
             this.pending = ESC;
           } else {
-            out += this.pending;
+            this.out += this.pending;
             this.pending = "";
             flushFrom = i + 1;
             this.state = { kind: "ground" };
@@ -164,24 +186,24 @@ export class VtSequenceHooks {
         case "csi": {
           const code = ch.charCodeAt(0);
           if (ch === ESC) {
-            out += this.pending;
+            this.out += this.pending;
             this.pending = ESC;
             this.state = { kind: "esc" };
             break;
           }
           this.pending += ch;
           if (code === 0x18 || code === 0x1a) {
-            out += this.pending;
+            this.out += this.pending;
             this.pending = "";
             flushFrom = i + 1;
             this.state = { kind: "ground" };
           } else if (code >= 0x40 && code <= 0x7e) {
-            if (!this.dispatchCsi(this.pending.slice(2))) out += this.pending;
+            if (!this.dispatchCsi(this.pending.slice(2))) this.out += this.pending;
             this.pending = "";
             flushFrom = i + 1;
             this.state = { kind: "ground" };
           } else if (this.pending.length > MAX_CSI_LENGTH) {
-            out += this.pending;
+            this.out += this.pending;
             this.pending = "";
             flushFrom = i + 1;
             this.state = { kind: "ground" };
@@ -196,14 +218,14 @@ export class VtSequenceHooks {
               this.oscPayload = "";
               this.state = { kind: "oscCapture", ident, escPending: false };
             } else {
-              out += this.pending;
+              this.out += this.pending;
               this.pending = "";
               flushFrom = i + 1;
               this.state = { kind: "oscPassthrough", escPending: false };
             }
           } else if (ch === BEL || ch === ESC || !/[0-9]/.test(ch)) {
             // 无 payload 的 OSC（如 ESC ] 104 BEL）或非法 ident：不拦截，按透传串继续。
-            out += this.pending;
+            this.out += this.pending;
             this.pending = "";
             flushFrom = i + 1;
             this.state =
@@ -216,21 +238,23 @@ export class VtSequenceHooks {
           this.pending += ch;
           if (state.escPending) {
             if (ch === "\\") {
+              this.flushBeforeDispatch();
               this.finishOsc(state.ident, (handled) => {
-                if (!handled) out += this.pending;
+                if (!handled) this.out += this.pending;
               });
               flushFrom = i + 1;
             } else {
               // ESC 后非 ST：OSC 被打断，按 xterm 语义放弃，原样透传。
-              out += this.pending;
+              this.out += this.pending;
               this.pending = "";
               this.oscPayload = "";
               flushFrom = i + 1;
               this.state = { kind: "ground" };
             }
           } else if (ch === BEL) {
+            this.flushBeforeDispatch();
             this.finishOsc(state.ident, (handled) => {
-              if (!handled) out += this.pending;
+              if (!handled) this.out += this.pending;
             });
             flushFrom = i + 1;
           } else if (ch === ESC) {
@@ -238,7 +262,7 @@ export class VtSequenceHooks {
           } else {
             this.oscPayload += ch;
             if (this.oscPayload.length > MAX_OSC_PAYLOAD) {
-              out += this.pending;
+              this.out += this.pending;
               this.pending = "";
               this.oscPayload = "";
               flushFrom = i + 1;
@@ -263,9 +287,9 @@ export class VtSequenceHooks {
     }
     const tailState = this.state.kind;
     if (tailState === "ground" || tailState === "oscPassthrough" || tailState === "stringPassthrough") {
-      out += chunk.slice(flushFrom);
+      this.out += chunk.slice(flushFrom);
     }
-    return out;
+    return this.out;
   }
 
   private finishOsc(ident: number, onResult: (handled: boolean) => void): void {
@@ -278,11 +302,15 @@ export class VtSequenceHooks {
 
   /** body = ESC [ 之后的部分（含结束字节）。返回是否已被处理（需剔除）。 */
   private dispatchCsi(body: string): boolean {
+    // 快路径：按结束字节 + 前缀先查表，没有处理器（SGR / 光标移动等绝大多数序列）
+    // 就直接透传——不冲刷 sink，避免把一次写入切成成百上千段喂 WASM。
     const parsed = splitCsiBody(body);
     if (!parsed) return false;
     const handlers = this.csiHandlers.get(
       csiKey({ prefix: parsed.prefix, intermediates: parsed.intermediates, final: parsed.final }),
     );
+    if (!handlers) return false;
+    this.flushBeforeDispatch();
     return runHandlers(handlers, parseCsiParams(parsed.params));
   }
 }

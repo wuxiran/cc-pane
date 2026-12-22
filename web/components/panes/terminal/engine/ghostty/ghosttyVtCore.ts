@@ -26,8 +26,9 @@ export function feedThroughHooks(
     return;
   }
   const text = typeof data === "string" ? data : decoder.decode(data, { stream: true });
-  const filtered = hooks.process(text);
-  if (filtered.length > 0) sink(filtered);
+  // 处理器触发前先把前面的文本写进仿真器（CPR 等要读到最新光标），剩余尾巴最后写。
+  const rest = hooks.process(text, (head) => sink(head));
+  if (rest.length > 0) sink(rest);
 }
 
 export interface GhosttyVtCoreOptions {

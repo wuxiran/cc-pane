@@ -142,6 +142,23 @@ describe("VtSequenceHooks", () => {
     expect(hooks.process(`${cjk}\x1b[6n${cjk}`)).toBe(cjk + cjk);
   });
 
+  it("flushes preceding text to the sink before running a handler", () => {
+    const hooks = new VtSequenceHooks();
+    const sunk: string[] = [];
+    const seenAtDispatch: string[] = [];
+    hooks.registerCsiHandler({ final: "n" }, () => {
+      seenAtDispatch.push(sunk.join(""));
+      return true;
+    });
+    hooks.registerOscHandler(11, () => {
+      seenAtDispatch.push(sunk.join(""));
+      return false;
+    });
+    const rest = hooks.process("abc\x1b[6ndef\x1b]11;?\x07ghi", (text) => sunk.push(text));
+    expect(seenAtDispatch).toEqual(["abc", "abcdef"]);
+    expect(sunk.join("") + rest).toBe("abcdef\x1b]11;?\x07ghi");
+  });
+
   it("reset drops a pending partial sequence", () => {
     const hooks = new VtSequenceHooks();
     hooks.registerCsiHandler({ final: "n" }, () => true);

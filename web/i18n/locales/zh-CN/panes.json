@@ -9,6 +9,7 @@
   "agentChatTimelinePosition": "第 {{number}} / {{total}} 轮",
   "rendererRecoveryFailed": "终端画面恢复失败。可以重试恢复画面，后台任务不会重新执行。",
   "retryRendererRecovery": "重试恢复画面",
+  "terminalEngineFallback": "{{engine}} 终端引擎加载失败，本终端已改用 xterm：{{error}}",
   "ready": "准备就绪",
   "sshLocalDropUnsupported": "本地文件无法拖入 SSH 终端",
   "sshLocalDropUnsupportedHint": "拖入的 {{pathCount}} 个路径在本机上，远端主机无法访问。请先通过远程文件上传。",

@@ -166,3 +166,28 @@ export function serializeGridToAnsi(source: GridSource, options: AnsiSnapshotOpt
   if (!cursor.visible) parts.push("\x1b[?25l");
   return parts.join("");
 }
+
+/**
+ * 需要随快照恢复的 DEC 私有模式（与 xterm SerializeAddon + terminalSnapshotModes 覆盖面对齐）：
+ * 应用光标键、自动换行、鼠标跟踪 / 编码、焦点上报、bracketed paste。只输出与默认值不同的。
+ */
+const SNAPSHOT_DEC_MODES: { mode: number; defaultOn: boolean }[] = [
+  { mode: 1, defaultOn: false },
+  { mode: 7, defaultOn: true },
+  { mode: 1000, defaultOn: false },
+  { mode: 1002, defaultOn: false },
+  { mode: 1003, defaultOn: false },
+  { mode: 1004, defaultOn: false },
+  { mode: 1006, defaultOn: false },
+  { mode: 1016, defaultOn: false },
+  { mode: 2004, defaultOn: false },
+];
+
+export function serializeDecModes(getMode: (mode: number) => boolean): string {
+  let out = "";
+  for (const { mode, defaultOn } of SNAPSHOT_DEC_MODES) {
+    const on = getMode(mode);
+    if (on !== defaultOn) out += `\x1b[?${mode}${on ? "h" : "l"}`;
+  }
+  return out;
+}

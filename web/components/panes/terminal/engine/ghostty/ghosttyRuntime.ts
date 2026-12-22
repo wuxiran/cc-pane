@@ -26,6 +26,11 @@ export interface GhosttyRuntime {
    * 共享实例会被历史上最大的那批终端永久撑大）。实例化一次约 0.1ms、初始内存约 1.2MB。
    */
   createGhostty(): Promise<GhosttyWebModule.Ghostty>;
+  /**
+   * 同步版本（`new WebAssembly.Instance`）：TerminalEngineFactory.create 必须同步构造。
+   * 模块已预编译且只有 ~420KB，远低于浏览器主线程同步实例化的 8MB 限制。
+   */
+  createGhosttySync(): GhosttyWebModule.Ghostty;
 }
 
 export interface LoadGhosttyRuntimeOptions {
@@ -44,21 +49,35 @@ async function fetchWasmBinary(): Promise<ArrayBuffer> {
   return response.arrayBuffer();
 }
 
+function wasmImports(memoryRef: { current: WebAssembly.Memory | null }): WebAssembly.Imports {
+  const decoder = new TextDecoder();
+  return {
+    env: {
+      log: (ptr: number, len: number) => {
+        if (!memoryRef.current) return;
+        console.debug("[ghostty-vt]", decoder.decode(new Uint8Array(memoryRef.current.buffer, ptr, len)));
+      },
+    },
+  };
+}
+
 export async function instantiateGhostty(
   module: typeof GhosttyWebModule,
   wasmModule: WebAssembly.Module,
 ): Promise<GhosttyWebModule.Ghostty> {
-  let memory: WebAssembly.Memory | null = null;
-  const decoder = new TextDecoder();
-  const instance = await WebAssembly.instantiate(wasmModule, {
-    env: {
-      log: (ptr: number, len: number) => {
-        if (!memory) return;
-        console.debug("[ghostty-vt]", decoder.decode(new Uint8Array(memory.buffer, ptr, len)));
-      },
-    },
-  });
-  memory = instance.exports.memory as WebAssembly.Memory;
+  const memoryRef: { current: WebAssembly.Memory | null } = { current: null };
+  const instance = await WebAssembly.instantiate(wasmModule, wasmImports(memoryRef));
+  memoryRef.current = instance.exports.memory as WebAssembly.Memory;
+  return new module.Ghostty(instance);
+}
+
+export function instantiateGhosttySync(
+  module: typeof GhosttyWebModule,
+  wasmModule: WebAssembly.Module,
+): GhosttyWebModule.Ghostty {
+  const memoryRef: { current: WebAssembly.Memory | null } = { current: null };
+  const instance = new WebAssembly.Instance(wasmModule, wasmImports(memoryRef));
+  memoryRef.current = instance.exports.memory as WebAssembly.Memory;
   return new module.Ghostty(instance);
 }
 
@@ -73,6 +92,7 @@ async function loadFresh(options: LoadGhosttyRuntimeOptions): Promise<GhosttyRun
     wasmModule,
     wasmBytes: binary.byteLength,
     createGhostty: () => instantiateGhostty(module, wasmModule),
+    createGhosttySync: () => instantiateGhosttySync(module, wasmModule),
   };
 }
 

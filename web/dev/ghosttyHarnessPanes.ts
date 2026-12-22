@@ -1,18 +1,20 @@
-// 对照台的两路终端封装：统一成 HarnessPane，供回放 / 文本对比 / 基准使用。
-// 仅 dev 对照台引用（web/dev/ghostty-harness.html），不进生产入口。
-import { loadXtermRuntime } from "@/components/panes/terminal/terminalXtermModules";
-import { GhosttyView } from "@/components/panes/terminal/engine/ghostty/ghosttyView";
-import { snapshotToText } from "@/components/panes/terminal/engine/ghostty/ghosttyGrid";
+// 对照台的终端封装：xterm 与 ghostty 都经引擎工厂（engine/index.ts）创建，统一成
+// HarnessPane，供回放 / 文本对比 / 基准使用。文本经 TerminalEngine.buffer 读取——
+// 两边走同一个接口，顺带验证 ghostty 的 buffer 适配。仅 dev 对照台引用。
+import { loadTerminalEngineFactory, type TerminalEngine, type TerminalEngineKind } from "@/components/panes/terminal/engine";
+import { DARK_TERMINAL_THEME } from "@/components/panes/terminalTheme";
+import { MINIMUM_TERMINAL_CONTRAST_RATIO } from "@/components/panes/terminalContrast";
 
 export type XtermRendererChoice = "webgl" | "dom";
 
 export interface HarnessPane {
   name: string;
+  engine: TerminalEngine;
   write: (data: string, callback?: () => void) => void;
   /** 写完整段并等待解析完成。 */
   writeAll: (data: string) => Promise<void>;
   resize: (cols: number, rows: number) => void;
-  /** 回滚 + 视口的物理行文本（行尾去空格、去尾部空行；ghostty 回滚区不暴露软换行标记，两边都按物理行比）。 */
+  /** 整个缓冲（回滚 + 屏幕）的物理行文本（行尾去空格、去尾部空行）。 */
   text: () => string;
   extraMemoryBytes?: () => number;
   dispose: () => void;
@@ -20,67 +22,25 @@ export interface HarnessPane {
 
 const FONT_FAMILY = '"Maple Mono NF CN", "SF Mono", Menlo, "PingFang SC", monospace';
 const FONT_SIZE = 13;
-const THEME = { background: "#0b0e14", foreground: "#d7dae0" };
 
-function writeAllVia(write: HarnessPane["write"], data: string): Promise<void> {
-  return new Promise((resolve) => write(data, resolve));
+export interface CreatePaneOptions {
+  kind: TerminalEngineKind;
+  cols: number;
+  rows: number;
+  renderer?: XtermRendererChoice;
+  /** 注册应用实际使用的 CSI / OSC 钩子（全部返回 false，只测拦截开销）。 */
+  withAppHooks?: boolean;
 }
 
-export async function createXtermPane(
-  host: HTMLElement,
-  cols: number,
-  rows: number,
-  renderer: XtermRendererChoice,
-): Promise<HarnessPane> {
-  const runtime = await loadXtermRuntime();
-  const term = new runtime.Terminal({
-    cols,
-    rows,
-    fontFamily: FONT_FAMILY,
-    fontSize: FONT_SIZE,
-    allowProposedApi: true,
-    scrollback: 10_000,
-    theme: THEME,
-  });
-  term.loadAddon(new runtime.Unicode11Addon());
-  term.unicode.activeVersion = "11";
-  term.open(host);
-  const controller = runtime.createTerminalRendererController({
-    term,
-    logger: () => {},
-    onRendererChanged: () => {},
-  });
-  controller.configure(renderer);
-  const write: HarnessPane["write"] = (data, callback) => term.write(data, callback);
-  return {
-    name: `xterm-${renderer}`,
-    write,
-    writeAll: (data) => writeAllVia(write, data),
-    resize: (c, r) => term.resize(c, r),
-    text: () => {
-      const buffer = term.buffer.active;
-      const lines: string[] = [];
-      for (let i = 0; i < buffer.length; i++) {
-        const line = buffer.getLine(i);
-        if (!line) continue;
-        lines.push(line.translateToString(true));
-      }
-      while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-      return lines.join("\n");
-    },
-    dispose: () => {
-      controller.dispose();
-      term.dispose();
-    },
-  };
+function bufferText(engine: TerminalEngine): string {
+  const buffer = engine.buffer.active;
+  const lines: string[] = [];
+  for (let i = 0; i < buffer.length; i++) lines.push(buffer.getLine(i)?.translateToString(true) ?? "");
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.join("\n");
 }
 
-interface WasmMemoryOwner {
-  memory?: WebAssembly.Memory;
-}
-
-/** 应用实际注册的钩子集合（terminalParserHandlers.ts），全部返回 false：只测扫描开销。 */
-function registerAppLikeHooks(view: GhosttyView): void {
+function registerAppLikeHooks(engine: TerminalEngine): void {
   const pass = () => false;
   for (const id of [
     { final: "n" },
@@ -90,40 +50,48 @@ function registerAppLikeHooks(view: GhosttyView): void {
     { prefix: ">", final: "u" },
     { prefix: "<", final: "u" },
   ]) {
-    view.parser.registerCsiHandler(id, pass);
+    engine.onCsi(id, pass);
   }
-  for (const ident of [4, 10, 11]) view.parser.registerOscHandler(ident, pass);
+  for (const ident of [4, 10, 11]) engine.onOsc(ident, pass);
 }
 
-export async function createGhosttyPane(
-  host: HTMLElement,
-  cols: number,
-  rows: number,
-  withAppHooks = false,
-): Promise<HarnessPane> {
-  const view = await GhosttyView.create(host, {
-    cols,
-    rows,
-    fontFamily: FONT_FAMILY,
+interface WasmMemoryOwner {
+  raw?: { wasmTerm?: { memory?: WebAssembly.Memory } };
+}
+
+export async function createEnginePane(host: HTMLElement, options: CreatePaneOptions): Promise<HarnessPane> {
+  const factory = await loadTerminalEngineFactory(options.kind);
+  const engine = factory.create({
     fontSize: FONT_SIZE,
+    fontFamily: FONT_FAMILY,
+    cursorStyle: "block",
+    cursorBlink: false,
     scrollback: 10_000,
-    theme: THEME,
+    theme: DARK_TERMINAL_THEME,
+    minimumContrastRatio: MINIMUM_TERMINAL_CONTRAST_RATIO,
   });
-  if (withAppHooks) registerAppLikeHooks(view);
-  const write: HarnessPane["write"] = (data, callback) => view.write(data, callback);
+  engine.open(host);
+  engine.resize(options.cols, options.rows);
+  engine.enableUnicode11();
+  const controller = engine.createRendererController({ logger: () => {}, onRendererChanged: () => {} });
+  controller.configure(options.renderer ?? "webgl");
+  if (options.withAppHooks) registerAppLikeHooks(engine);
+  const write: HarnessPane["write"] = (data, callback) => engine.write(data, callback);
+  const suffix = options.kind === "xterm" ? `-${options.renderer ?? "webgl"}` : options.withAppHooks ? "+hooks" : "";
   return {
-    name: withAppHooks ? "ghostty+hooks" : "ghostty",
+    name: `${options.kind}${suffix}`,
+    engine,
     write,
-    writeAll: (data) => writeAllVia(write, data),
-    resize: (c, r) => view.resize(c, r),
-    text: () => {
-      const snapshot = view.snapshot(10_000);
-      return snapshot ? snapshotToText(snapshot) : "";
+    writeAll: (data) => new Promise((resolve) => write(data, resolve)),
+    resize: (cols, rows) => engine.resize(cols, rows),
+    text: () => bufferText(engine),
+    extraMemoryBytes:
+      options.kind === "ghostty"
+        ? () => (engine as unknown as WasmMemoryOwner).raw?.wasmTerm?.memory?.buffer.byteLength ?? 0
+        : undefined,
+    dispose: () => {
+      controller.dispose();
+      engine.dispose();
     },
-    extraMemoryBytes: () => {
-      const wasm = view.terminal.wasmTerm as unknown as WasmMemoryOwner | undefined;
-      return wasm?.memory?.buffer.byteLength ?? 0;
-    },
-    dispose: () => view.dispose(),
   };
 }

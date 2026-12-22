@@ -1,12 +1,13 @@
 // 终端引擎对照台（仅 dev server）：同一字节流同时喂 xterm（WebGL / DOM）与 ghostty
 // （libghostty-vt WASM + Canvas2D），肉眼对比渲染、对比网格文本、跑吞吐 / 帧时间基准。
+// 两路都经引擎工厂创建（terminalEngineBoundary 守卫：@xterm 只许出现在 engine/xterm/）。
 // 打开：npm run dev 后访问 /web/dev/ghostty-harness.html（不进生产构建入口）。
 // 自动化：window.__terminalEngineHarness.runAll() 返回 markdown 基准表。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ENGINE_FIXTURES } from "./terminalEngineFixtures";
 import { formatBenchTable, runBench, type BenchResult } from "./terminalEngineBench";
-import { createGhosttyPane, createXtermPane, type HarnessPane, type XtermRendererChoice } from "./ghosttyHarnessPanes";
+import { createEnginePane, type HarnessPane, type XtermRendererChoice } from "./ghosttyHarnessPanes";
 
 const COLS = 100;
 const ROWS = 30;
@@ -49,8 +50,8 @@ function Harness() {
     xtermHost.current.replaceChildren();
     ghosttyHost.current.replaceChildren();
     const [xterm, ghostty] = await Promise.all([
-      createXtermPane(xtermHost.current, COLS, ROWS, renderer),
-      createGhosttyPane(ghosttyHost.current, COLS, ROWS, ghosttyHooks),
+      createEnginePane(xtermHost.current, { kind: "xterm", cols: COLS, rows: ROWS, renderer }),
+      createEnginePane(ghosttyHost.current, { kind: "ghostty", cols: COLS, rows: ROWS, withAppHooks: ghosttyHooks }),
     ]);
     panes.current = { xterm, ghostty };
     return panes.current;

@@ -426,6 +426,34 @@ fn terminal_merge_missing_defaults_resets_invalid_renderer_mode() {
 }
 
 #[test]
+fn terminal_engine_defaults_to_xterm_and_keeps_ghostty() {
+    assert_eq!(TerminalSettings::default().terminal_engine, "xterm");
+
+    // 旧配置没有该字段：serde 默认 xterm。
+    let mut value = serde_json::to_value(TerminalSettings::default()).expect("serialize");
+    value
+        .as_object_mut()
+        .expect("object")
+        .remove("terminalEngine");
+    let legacy: TerminalSettings = serde_json::from_value(value).expect("deserialize legacy");
+    assert_eq!(legacy.terminal_engine, "xterm");
+
+    let mut ghostty = TerminalSettings {
+        terminal_engine: "ghostty".to_string(),
+        ..Default::default()
+    };
+    ghostty.merge_missing_defaults();
+    assert_eq!(ghostty.terminal_engine, "ghostty");
+
+    let mut unknown = TerminalSettings {
+        terminal_engine: "kitty".to_string(),
+        ..Default::default()
+    };
+    unknown.merge_missing_defaults();
+    assert_eq!(unknown.terminal_engine, "xterm");
+}
+
+#[test]
 fn terminal_merge_missing_defaults_sanitizes_cli_buffer_modes() {
     let mut settings = TerminalSettings::default();
     let mut modes = std::collections::HashMap::new();
