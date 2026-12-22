@@ -224,6 +224,7 @@ pub(crate) fn test_state(name: &str) -> (AppState, std::path::PathBuf) {
 
 fn draft(name: &str, is_default: bool) -> LaunchProfileDraft {
     LaunchProfileDraft {
+        launch_commands: Default::default(),
         name: Some(name.to_string()),
         alias: Some(format!("{name} alias")),
         description: Some("Launch profile test".to_string()),

@@ -50,7 +50,6 @@ pub(super) const MAX_PROVIDER_FIELD_CHARS: usize = 4096;
 pub(super) const MAX_CONFIG_ENV_ITEMS: usize = 64;
 pub(super) const MAX_PROVIDER_COUNT: usize = 256;
 const MAX_PROVIDER_MODELS: usize = 100;
-const MAX_LAUNCH_COMMAND_CHARS: usize = 1024;
 const MAX_PROVIDER_MODEL_ID_CHARS: usize = 256;
 const MAX_PROVIDER_MODEL_LABEL_CHARS: usize = 128;
 const MIN_PROVIDER_CONTEXT_WINDOW_TOKENS: u64 = 1_000;
@@ -974,30 +973,10 @@ impl ProviderService {
                 .any(|character| character.is_ascii_control())
     }
 
-    /// 启动命令：去空白、丢空值；CLI id 只允许短的小写 id，命令不能带控制字符。
     fn normalize_launch_commands(provider: &mut Provider) -> Result<()> {
-        let raw = std::mem::take(&mut provider.launch_commands);
-        for (cli_tool_id, command) in raw {
-            let cli_tool_id = cli_tool_id.trim().to_string();
-            let command = command.trim().to_string();
-            if command.is_empty() {
-                continue;
-            }
-            let valid_id = !cli_tool_id.is_empty()
-                && cli_tool_id.len() <= 32
-                && cli_tool_id.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
-                });
-            if !valid_id {
-                anyhow::bail!("Invalid CLI id in provider launch commands: '{cli_tool_id}'");
-            }
-            if command.chars().count() > MAX_LAUNCH_COMMAND_CHARS
-                || command.chars().any(char::is_control)
-            {
-                anyhow::bail!("Invalid launch command for '{cli_tool_id}'");
-            }
-            provider.launch_commands.insert(cli_tool_id, command);
-        }
+        provider.launch_commands = crate::models::launch_profile::normalize_launch_commands(
+            std::mem::take(&mut provider.launch_commands),
+        )?;
         Ok(())
     }
 

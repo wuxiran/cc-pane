@@ -100,6 +100,9 @@
   "kimiManagedHint": "Explicit Kimi Providers don't fully support model config yet; Provider selection is disabled.",
   "accountLocalOnlyFallback": "This login only works on this machine; WSL / SSH launches fall back to the provider's default account.",
   "fieldDescription": "Description",
+  "fieldLaunchCommand": "{{cli}} launch command",
+  "fieldLaunchCommandHint": "Command or full path to run instead of {{cli}} with this profile (e.g. a wrapper launcher). Leave empty to use the provider's or Settings → CLI launch commands; otherwise the default {{cli}}. Applies to new local sessions only.",
+  "fieldLaunchCommandPlaceholder": "Empty = default",
   "sectionPiTitle": "Pi",
   "fieldPiTransport": "Transport",
   "piTransport": {

@@ -402,6 +402,7 @@ fn apply_to_adapter_options_sets_codex_args_and_claude_context() {
     let mut profile_overrides = BTreeMap::new();
     profile_overrides.insert("codex".to_string(), "service_tier = \"fast\"".to_string());
     let profile = crate::models::LaunchProfile {
+        launch_commands: Default::default(),
         id: "p".into(),
         name: "P".into(),
         alias: None,
@@ -461,6 +462,7 @@ fn apply_to_adapter_options_sets_codex_args_and_claude_context() {
 fn preview_resolves_provider_model_effort_and_runtimes() {
     let provider = openai_provider(Some("disable_response_storage = true"));
     let draft = LaunchProfileDraft {
+        launch_commands: Default::default(),
         name: Some("P".into()),
         alias: None,
         description: None,

@@ -190,3 +190,41 @@ fn successful_mutations_and_default_promotion_survive_restart() {
             .is_default
     );
 }
+
+#[test]
+fn launch_commands_are_normalized_and_kept_when_a_draft_omits_them() {
+    let root = tempfile::tempdir().unwrap();
+    let service = LaunchProfileService::new_with_external_skill_registry(
+        root.path().join("launch-profiles.json"),
+        Arc::new(ExternalSkillRegistry::with_roots_for_test(
+            Vec::new(),
+            root.path().join("plugins"),
+        )),
+    );
+    let mut wrapped = draft("Wrapped", "claude");
+    wrapped.launch_commands = Some(
+        [
+            ("claude".to_string(), "  /opt/wrapper  ".to_string()),
+            ("codex".to_string(), " ".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let created = service.create_profile(wrapped).unwrap();
+    assert_eq!(created.launch_command_for("claude"), Some("/opt/wrapper"));
+    assert!(!created.launch_commands.contains_key("codex"));
+
+    // 旧调用方不带 launchCommands：保留已存的值。
+    let updated = service
+        .update_profile(&created.id, draft("Wrapped", "claude"))
+        .unwrap();
+    assert_eq!(updated.launch_command_for("claude"), Some("/opt/wrapper"));
+
+    let mut bad = draft("Bad", "claude");
+    bad.launch_commands = Some(
+        [("claude".to_string(), "a\nb".to_string())]
+            .into_iter()
+            .collect(),
+    );
+    assert!(service.create_profile(bad).is_err());
+}

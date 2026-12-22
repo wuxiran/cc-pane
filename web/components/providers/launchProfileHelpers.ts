@@ -268,6 +268,7 @@ export function toDraft(profile: LaunchProfile): LaunchProfileDraft {
     mcpPolicy: profile.mcpPolicy,
     skillPolicy: profile.skillPolicy,
     nativeOverrides: { ...(profile.nativeOverrides ?? {}) },
+    launchCommands: { ...(profile.launchCommands ?? {}) },
     isDefault: profile.isDefault,
   };
 }

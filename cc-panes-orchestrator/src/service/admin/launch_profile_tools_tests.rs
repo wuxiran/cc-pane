@@ -88,6 +88,7 @@ fn launch_profile_mcp_list_bind_unbind_and_delete_guard_round_trip() {
 
     let profile = profile_service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Claude YOLO".into()),
             alias: None,
             description: None,

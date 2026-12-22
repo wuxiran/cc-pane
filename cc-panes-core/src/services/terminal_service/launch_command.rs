@@ -692,6 +692,7 @@ impl TerminalService {
                 workspace_path: workspace_path.map(|s| s.to_string()),
                 provider: provider.clone(),
                 executable_override: super::launch_options::effective_executable_override(
+                    resolved_profile.as_ref(),
                     provider_plan.provider.as_ref(),
                     cli_tool_id,
                     self.settings_service

@@ -1810,6 +1810,7 @@ fn mcp_hub_applies_only_for_hub_delivery_on_supported_combinations() {
     let make = |name: &str, mode, delivery| {
         profiles
             .create_profile(crate::models::launch_profile::LaunchProfileDraft {
+                launch_commands: Default::default(),
                 name: Some(name.to_string()),
                 alias: None,
                 description: None,
@@ -1856,6 +1857,7 @@ fn effective_shared_mcp_urls_keep_profile_filtering_for_override() {
     ));
     let profile = profile_service
         .create_profile(crate::models::launch_profile::LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Disable one shared MCP".to_string()),
             alias: None,
             description: None,
@@ -4428,20 +4430,35 @@ fn provider_launch_command_overrides_the_global_launcher_for_its_cli() {
         .insert("claude".to_string(), " claude-wrapper ".to_string());
 
     assert_eq!(
-        effective_executable_override(Some(&provider), "claude", Some("global-claude")),
+        effective_executable_override(None, Some(&provider), "claude", Some("global-claude")),
         Some("claude-wrapper".to_string())
     );
     // 别的 CLI 不受影响，退回全局覆盖 / 默认命令。
     assert_eq!(
-        effective_executable_override(Some(&provider), "codex", Some("global-codex")),
+        effective_executable_override(None, Some(&provider), "codex", Some("global-codex")),
         Some("global-codex".to_string())
     );
     assert_eq!(
-        effective_executable_override(Some(&provider), "codex", None),
+        effective_executable_override(None, Some(&provider), "codex", None),
         None
     );
+    // 运行配置上的启动命令最优先。
+    let profile: crate::models::LaunchProfile = serde_json::from_value(serde_json::json!({
+        "id": "p", "name": "p", "createdAt": "", "updatedAt": "",
+        "launchCommands": { "claude": "profile-wrapper" }
+    }))
+    .unwrap();
     assert_eq!(
-        effective_executable_override(None, "claude", Some("global-claude")),
+        effective_executable_override(
+            Some(&profile),
+            Some(&provider),
+            "claude",
+            Some("global-claude")
+        ),
+        Some("profile-wrapper".to_string())
+    );
+    assert_eq!(
+        effective_executable_override(None, None, "claude", Some("global-claude")),
         Some("global-claude".to_string())
     );
 }

@@ -52,6 +52,7 @@ fn profile_with(
 ) -> LaunchProfile {
     service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Library".into()),
             alias: None,
             description: None,

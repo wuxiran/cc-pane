@@ -89,6 +89,7 @@ fn resolve_profile_defers_provider_projection_to_shared_resolver() {
     let service = test_service();
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Profile".into()),
             alias: None,
             description: None,
@@ -233,6 +234,7 @@ fn preview_keeps_portable_skill_delivery_when_ccpanes_mcp_is_disabled() {
     let service = test_service();
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("No CC-Panes MCP".into()),
             alias: None,
             description: None,
@@ -297,6 +299,7 @@ fn mk_profile(
 ) -> LaunchProfile {
     service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some(name.into()),
             alias: None,
             description: None,
@@ -427,6 +430,7 @@ fn resolve_profile_none_selection_skips_all_provider_fallbacks() {
     let service = test_service();
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Profile".into()),
             alias: None,
             description: None,
@@ -475,6 +479,7 @@ fn resolve_profile_system_default_ignores_custom_default_profile() {
     let service = test_service();
     service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Custom Default".into()),
             alias: None,
             description: None,
@@ -638,6 +643,7 @@ fn bundled_session_prompt_names_follow_the_effective_skill_policy() {
     let service = test_service();
     let mut profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Portable worker".into()),
             alias: None,
             description: None,
@@ -677,6 +683,7 @@ fn resolve_profile_picks_default_for_requested_cli_tool() {
     let service = test_service();
     service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Claude Default".into()),
             alias: None,
             description: None,
@@ -695,6 +702,7 @@ fn resolve_profile_picks_default_for_requested_cli_tool() {
         .unwrap();
     service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Codex Default".into()),
             alias: None,
             description: None,
@@ -772,6 +780,7 @@ fn resolve_profile_picks_default_for_requested_cli_tool() {
 fn migration_drops_runtime_and_keeps_one_default_per_cli() {
     // 旧数据：同一个 codex 按运行位置各存了一份默认，外加一份不限运行位置的普通配置
     let raw = |name: &str, runtime: Option<&str>, is_default: bool| LaunchProfile {
+        launch_commands: Default::default(),
         id: name.to_string(),
         name: name.to_string(),
         alias: None,
@@ -839,6 +848,7 @@ fn resolve_profile_ignores_workspace_profile_when_cli_tool_does_not_match() {
     let service = test_service();
     let claude_profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Claude Workspace".into()),
             alias: None,
             description: None,
@@ -857,6 +867,7 @@ fn resolve_profile_ignores_workspace_profile_when_cli_tool_does_not_match() {
         .unwrap();
     service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Codex Default".into()),
             alias: None,
             description: None,
@@ -907,6 +918,7 @@ fn disabled_mcp_policy_does_not_resolve_or_inject_shared_mcp() {
     let service = test_service();
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("No MCP".into()),
             alias: None,
             description: None,
@@ -967,6 +979,7 @@ fn core_skill_policy_respects_disabled_builtin_ids() {
     let service = test_service();
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Core minus one".into()),
             alias: None,
             description: None,
@@ -1028,6 +1041,7 @@ fn profile_skill_policy_resolves_and_builds_session_prompt() {
     let service = test_service();
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Profile Skill".into()),
             alias: None,
             description: None,
@@ -1113,6 +1127,7 @@ fn selected_user_skill_resolves_and_injects_session_prompt() {
 
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Design Skills".into()),
             alias: None,
             description: None,
@@ -1184,6 +1199,7 @@ fn include_external_claude_skills_false_excludes_claude_skills() {
     );
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("No Claude Skills".into()),
             alias: None,
             description: None,
@@ -1241,6 +1257,7 @@ fn custom_policy_only_resolves_selected_external_skill() {
     );
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Selected External".into()),
             alias: None,
             description: None,
@@ -1303,6 +1320,7 @@ fn disabled_external_skill_id_is_excluded_in_core_mode() {
     );
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Disable One External".into()),
             alias: None,
             description: None,
@@ -1367,6 +1385,7 @@ fn custom_external_skill_prompt_appends_allowed_skills() {
     );
     let profile = service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Allowed External".into()),
             alias: None,
             description: None,

@@ -257,6 +257,19 @@ export default function LaunchProfileBasicsCard({
         </Field>
       </div>
       )}
+      {!providerDisabled && (
+      <div className="mt-3">
+        <Field label={t("fieldLaunchCommand", { cli: activeTool })} hint={t("fieldLaunchCommandHint", { cli: activeTool })}>
+          <input
+            className={`${inputClass} font-mono`}
+            data-testid="profile-launch-command"
+            value={draft.launchCommands?.[activeTool] ?? ""}
+            placeholder={t("fieldLaunchCommandPlaceholder", { cli: activeTool })}
+            onChange={(event) => setDraft((current) => ({ ...current, launchCommands: withLaunchCommand(current.launchCommands, activeTool, event.target.value) }))}
+          />
+        </Field>
+      </div>
+      )}
 
       {activeTool === "pi" && (
         <PiProfileOptions
@@ -325,4 +338,12 @@ export default function LaunchProfileBasicsCard({
       )}
     </section>
   );
+}
+
+/** 改一个 CLI 的启动命令；清空就删掉这一项（留空 = 沿用供应商 / 全局设置）。 */
+function withLaunchCommand(current: Record<string, string> | undefined, cli: string, command: string): Record<string, string> {
+  const next = { ...(current ?? {}) };
+  if (command.trim()) next[cli] = command;
+  else delete next[cli];
+  return next;
 }
