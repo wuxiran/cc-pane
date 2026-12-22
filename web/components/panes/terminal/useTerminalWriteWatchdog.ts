@@ -1,6 +1,6 @@
+import type { TerminalEngine } from "./engine/types";
 import { useEffect } from "react";
 import type { TerminalResyncTrigger } from "@/components/panes/terminalResync";
-import type { Terminal } from "@xterm/xterm";
 import type { TerminalHiddenWriteBuffer } from "../terminalHiddenWriteBuffer";
 import type { createTerminalWriteFlowControl } from "../terminalWriteFlowControl";
 
@@ -10,7 +10,7 @@ interface RefValue<T> {
 
 export interface UseTerminalWriteWatchdogParams {
   isRenderVisible: () => boolean;
-  terminalInstanceRef: RefValue<Terminal | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
   hiddenWriteBufferRef: RefValue<TerminalHiddenWriteBuffer | null>;
   writeFlowControlRef: RefValue<ReturnType<typeof createTerminalWriteFlowControl> | null>;
   resyncInProgressRef: RefValue<boolean>;

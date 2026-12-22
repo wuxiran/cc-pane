@@ -3,14 +3,13 @@ import { registerTerminalParserHandlers } from "./terminalParserHandlers";
 
 function makeTerm() {
   const handlers: { prefix?: string; final: string; fn: (params?: unknown) => boolean }[] = [];
+  // 引擎中立解析钩子：onCsi / onOsc（xterm 实现转发到 term.parser.register*Handler）。
   const term = {
-    parser: {
-      registerCsiHandler: vi.fn((id: { prefix?: string; final: string }, fn: () => boolean) => {
-        handlers.push({ ...id, fn });
-        return { dispose: () => {} };
-      }),
-      registerOscHandler: vi.fn(() => ({ dispose: () => {} })),
-    },
+    onCsi: vi.fn((id: { prefix?: string; final: string }, fn: () => boolean) => {
+      handlers.push({ ...id, fn });
+      return { dispose: () => {} };
+    }),
+    onOsc: vi.fn(() => ({ dispose: () => {} })),
     buffer: { active: { cursorX: 0, cursorY: 0 } },
   };
   return { term, handlers };

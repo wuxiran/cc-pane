@@ -1,6 +1,6 @@
 // 粘贴处理（右键菜单/快捷键/拖放共用的负载解析与写入）。
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）。
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./engine/types";
 import { toast } from "@/components/ui/toast";
 import { getErrorMessage } from "@/utils";
 import { resolveTerminalPastePayload } from "../terminalClipboard";
@@ -14,7 +14,7 @@ interface RefValue<T> {
 }
 
 export interface TerminalPasteHandlersDeps {
-  term: Terminal;
+  term: Pick<TerminalEngine, "focus" | "paste">;
   debugLog: (event: string, payload?: Record<string, unknown>) => void;
   lastShortcutPasteAtRef: RefValue<number>;
   /** 会话运行时，决定粘贴的文件路径如何呈现。缺省 local。 */

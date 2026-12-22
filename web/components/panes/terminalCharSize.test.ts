@@ -1,5 +1,5 @@
+import type { TerminalEngine } from "./terminal/engine/types";
 import { describe, expect, it, vi } from "vitest";
-import type { Terminal } from "@xterm/xterm";
 import {
   bindTerminalFontIfPending,
   bindTerminalFontLoadingDone,
@@ -17,19 +17,15 @@ function fakeFonts(check: (font: string) => boolean) {
   };
 }
 
-const term = { options: { fontSize: 14, fontFamily: "Maple Mono NF CN, Consolas" } } as unknown as Terminal;
+const term = { options: { fontSize: 14, fontFamily: "Maple Mono NF CN, Consolas" } } as unknown as TerminalEngine;
 
 describe("remeasureTerminalCharSize", () => {
-  it("asks xterm's char size service to measure again", () => {
-    const measure = vi.fn();
-    expect(remeasureTerminalCharSize({ _core: { _charSizeService: { measure } } } as unknown as Terminal)).toBe(true);
-    expect(measure).toHaveBeenCalledTimes(1);
-  });
-
-  it("degrades quietly when the private service is missing or throws", () => {
-    expect(remeasureTerminalCharSize({} as Terminal)).toBe(false);
-    const throwing = { _core: { _charSizeService: { measure: () => { throw new Error("disposed"); } } } };
-    expect(remeasureTerminalCharSize(throwing as unknown as Terminal)).toBe(false);
+  // xterm 私有 CharSizeService 的细节测试在 engine/xterm/xtermInternals.test.ts。
+  it("delegates to the engine's cell remeasure", () => {
+    const remeasureCellSize = vi.fn(() => true);
+    expect(remeasureTerminalCharSize({ remeasureCellSize })).toBe(true);
+    expect(remeasureCellSize).toHaveBeenCalledTimes(1);
+    expect(remeasureTerminalCharSize({ remeasureCellSize: () => false })).toBe(false);
   });
 });
 

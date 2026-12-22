@@ -10,7 +10,7 @@
  *   其中 monaco-editor chunk 被 main.tsx 静态引用、随首屏强制下载。
  *   monaco 懒加载后首屏 JS gzip ≈ 941 kB（main 792 + xterm 123 + radix 26）。
  *   xterm 懒加载后首屏 JS gzip ≈ 831 kB（main 805 + radix 26），累计降 ~57%：
- *   @xterm/* 只经 panes/terminal/terminalXtermModules.ts 动态 import，
+ *   @xterm/* 只经 panes/terminal/engine/xterm/xtermRuntime.ts 动态 import，
  *   xterm chunk 不再出现在 index.html modulepreload。
  * 预算取值：
  *   首屏总量 ≤ 1100 kB gzip（实测 831 + ~32% 余量，防自然增长，远低于旧基线）；

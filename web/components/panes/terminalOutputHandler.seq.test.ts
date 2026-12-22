@@ -1,7 +1,7 @@
 // M3b-2：输出写入管线的 seq 记账接线——onWritten 记 written、隐藏积压保守失效。
 // noteReceived 在 service 分发单点发生（见 terminalService.test），这里手动补喂。
+import type { TerminalEngine } from "./terminal/engine/types";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { Terminal } from "@xterm/xterm";
 import { createTerminalOutputHandler } from "./terminalOutputHandler";
 import type { TerminalHiddenWriteBuffer } from "./terminalHiddenWriteBuffer";
 import {
@@ -11,9 +11,9 @@ import {
   reanchorSeq,
 } from "./terminalOutputSeqTracker";
 
-const fakeTerm = { buffer: { active: { type: "normal" } } } as unknown as Terminal;
+const fakeTerm = { buffer: { active: { type: "normal" } } } as unknown as TerminalEngine;
 
-function makeHandler(options: { visible: boolean; term?: Terminal | null }): {
+function makeHandler(options: { visible: boolean; term?: TerminalEngine | null }): {
   handler: (data: string, endSeq?: number) => void;
   writes: string[];
 } {

@@ -4,22 +4,14 @@
 // 启动时等字体有 1.5s 超时，超时后格宽按回退字体量好；目标字体随后到达时，清图集
 // 只会让字形换成新字体，格宽还停在旧字体上——字母挤在一起、右缘被裁、中文重叠。
 // 低配机、机械盘、杀软扫描、同时恢复很多标签时最容易撞上。
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./terminal/engine/types";
 
-interface CharSizeInternals {
-  _core?: { _charSizeService?: { measure?: () => void } };
-}
-
-/** 用当前已加载的字体重新量一次单元格。量到新尺寸时 xterm 自己会通知渲染器。 */
-export function remeasureTerminalCharSize(term: Terminal): boolean {
-  const service = (term as unknown as CharSizeInternals)._core?._charSizeService;
-  if (typeof service?.measure !== "function") return false;
-  try {
-    service.measure();
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * 用当前已加载的字体重新量一次单元格。量到新尺寸时引擎自己会通知渲染器。
+ * xterm 的实现（私有 CharSizeService）见 engine/xterm/xtermInternals.ts。
+ */
+export function remeasureTerminalCharSize(term: Pick<TerminalEngine, "remeasureCellSize">): boolean {
+  return term.remeasureCellSize();
 }
 
 interface FontFaceSetLike {
@@ -34,8 +26,8 @@ interface FontFaceSetLike {
  */
 export function bindTerminalFontLoadingDone(
   fonts: FontFaceSetLike,
-  getTerminal: () => Terminal | null,
-  onFontsLoaded: (term: Terminal) => void,
+  getTerminal: () => TerminalEngine | null,
+  onFontsLoaded: (term: TerminalEngine) => void,
 ): () => void {
   const handleLoadingDone = () => {
     const term = getTerminal();
@@ -60,8 +52,8 @@ export function bindTerminalFontLoadingDone(
  */
 export function bindTerminalFontIfPending(
   fonts: FontFaceSetLike,
-  getTerminal: () => Terminal | null,
-  onFontsLoaded: (term: Terminal) => void,
+  getTerminal: () => TerminalEngine | null,
+  onFontsLoaded: (term: TerminalEngine) => void,
 ): (() => void) | null {
   const term = getTerminal();
   if (!term) return null;

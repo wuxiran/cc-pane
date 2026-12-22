@@ -1,4 +1,4 @@
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./terminal/engine/types";
 
 export interface TerminalContainerSize {
   width: number;
@@ -16,12 +16,12 @@ export interface TerminalLayoutRequestOptions {
   allowInactive?: boolean;
   /** Skip redundant IME fits unless dimensions changed or a sync is pending. */
   skipIfUnchanged?: boolean;
-  onAfterLayout?: (term: Terminal) => void;
+  onAfterLayout?: (term: TerminalEngine) => void;
 }
 
 export interface TerminalLayoutScheduler {
   schedule: (reason: string, options?: TerminalLayoutRequestOptions) => void;
-  flush: (reason: string, options?: TerminalLayoutRequestOptions) => Terminal | null;
+  flush: (reason: string, options?: TerminalLayoutRequestOptions) => TerminalEngine | null;
   cancel: () => void;
   dispose: () => void;
   hasPendingLayout: () => boolean;
@@ -32,7 +32,7 @@ export interface TerminalLayoutScheduler {
 /** The scheduler owns measurement, retries, and the sole backend resize. */
 export function syncTerminalGeometry(
   _sessionId: string,
-  _term: Terminal,
+  _term: TerminalEngine,
   layoutSchedulerRef: { current: TerminalLayoutScheduler | null },
   _drivesBackendPty: boolean,
   _readOnly: boolean,
@@ -63,7 +63,7 @@ export function isSanePtySize(cols: number, rows: number): boolean {
 
 /** Explicit user redraw; the layout scheduler supplies the sole backend write boundary. */
 export function requestTerminalRedraw(
-  getTerminal: () => Terminal | null,
+  getTerminal: () => TerminalEngine | null,
   getSessionId: () => string | null,
   canResize: () => boolean,
   send: (cols: number, rows: number) => void,

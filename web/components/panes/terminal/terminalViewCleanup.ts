@@ -1,9 +1,11 @@
 // 视图销毁：listeners / timers / observers / addons / 终端实例的统一清理。
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）；清理顺序与原 cleanup() 逐行一致。
-import type { IDisposable, Terminal } from "@xterm/xterm";
-import type { FitAddon } from "@xterm/addon-fit";
-import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
-import type { TerminalRendererController } from "../terminalRendererController";
+import type {
+  TerminalDisposable,
+  TerminalEngine,
+  TerminalFitter,
+  TerminalRendererController,
+} from "./engine/types";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
 import type { attachTerminalInputTrace } from "../terminalInputTrace";
 import type { attachTerminalDomInputFallback } from "../terminalDomInputFallback";
@@ -16,12 +18,12 @@ interface RefValue<T> {
 }
 
 export interface TerminalViewDisposableRefs {
-  onDataDisposableRef: RefValue<IDisposable | null>;
+  onDataDisposableRef: RefValue<TerminalDisposable | null>;
   currentSessionIdRef: RefValue<string | null>;
   atlasResetTimerRef: RefValue<ReturnType<typeof setTimeout> | null>;
   layoutSchedulerRef: RefValue<TerminalLayoutScheduler | null>;
   resizeObserverRef: RefValue<ResizeObserver | null>;
-  parserDisposableRefs: RefValue<IDisposable[]>;
+  parserDisposableRefs: RefValue<TerminalDisposable[]>;
   dragDropUnlistenRef: RefValue<(() => void) | null>;
   inputTraceRef: RefValue<ReturnType<typeof attachTerminalInputTrace> | null>;
   domInputFallbackRef: RefValue<ReturnType<typeof attachTerminalDomInputFallback> | null>;
@@ -30,10 +32,9 @@ export interface TerminalViewDisposableRefs {
   nativeMenuCleanupRef: RefValue<(() => void) | null>;
   inputDebugCleanupRef: RefValue<(() => void) | null>;
   pasteRequestRef: RefValue<(() => void) | null>;
-  terminalInstanceRef: RefValue<Terminal | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
   rendererControllerRef: RefValue<TerminalRendererController | null>;
-  fitAddonRef: RefValue<FitAddon | null>;
-  serializeAddonRef: RefValue<SerializeAddon | null>;
+  fitAddonRef: RefValue<TerminalFitter | null>;
   writeFlowControlRef: RefValue<ReturnType<typeof createTerminalWriteFlowControl> | null>;
   trackedBufferTypeRef: RefValue<"unknown" | "normal" | "alternate">;
   focusReportModeRef: RefValue<boolean>;
@@ -109,34 +110,20 @@ export function disposeTerminalView(
   refs.inputDebugCleanupRef.current = null;
   refs.pasteRequestRef.current = null;
 
-  // Dispose addons before the terminal instance.
+  // Dispose the renderer before the engine (engine.dispose = fit addon, then terminal).
   const rendererToDispose = refs.rendererControllerRef.current;
-  const fitToDispose = refs.fitAddonRef.current;
   const termToDispose = refs.terminalInstanceRef.current;
   if (termToDispose) unregisterRecoveryCheckpointSource(termToDispose);
   refs.terminalInstanceRef.current = null;
   refs.rendererControllerRef.current = null;
   refs.fitAddonRef.current = null;
-  refs.serializeAddonRef.current = null;
   refs.writeFlowControlRef.current?.dispose("unmounted"); // 非 reset：后者不清队列 → 信用还不回去
   refs.writeFlowControlRef.current = null;
   refs.trackedBufferTypeRef.current = "unknown";
   refs.focusReportModeRef.current = false;
 
   rendererToDispose?.dispose();
-  if (fitToDispose) {
-    try {
-      fitToDispose.dispose();
-    } catch {
-      // Safe to ignore if the addon is already detached from the DOM.
-    }
-  }
-  if (termToDispose) {
-    try {
-      termToDispose.dispose();
-    } catch {
-      // Safe to ignore if xterm was already detached from the DOM.
-    }
-  }
+  // 各自 try/catch 吞掉「已脱离 DOM」类异常（见 XtermEngine.dispose）。
+  termToDispose?.dispose();
   debugLog("cleanup.end", {});
 }

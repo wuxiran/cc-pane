@@ -1,4 +1,4 @@
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./terminal/engine/types";
 import { deferTerminalReplayGeometryLayout, holdTerminalReplayGeometry, type ReplayGeometryTerminal } from "./terminalReplayGeometry";
 
 /** Structural subset keeps replay usable before open() and in non-DOM consumers. */
@@ -13,11 +13,11 @@ export interface ReplayPresentationTerminal extends ReplayGeometryTerminal {
       getLine?: (line: number) => { translateToString(trimRight?: boolean): string } | undefined;
     };
   };
-  scrollToLine?: Terminal["scrollToLine"];
-  scrollToBottom?: Terminal["scrollToBottom"];
-  refresh?: Terminal["refresh"];
-  onRender?: Terminal["onRender"];
-  options?: Terminal["options"];
+  scrollToLine?: TerminalEngine["scrollToLine"];
+  scrollToBottom?: TerminalEngine["scrollToBottom"];
+  refresh?: TerminalEngine["refresh"];
+  onRender?: TerminalEngine["onRender"];
+  options?: TerminalEngine["options"];
 }
 
 interface FrozenPresentation {

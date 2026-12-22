@@ -1,9 +1,9 @@
 // 终端数据管线：渲染剥色、缓冲类型跟踪、重绘/重排、唯一写入出口、隐藏积压补投。
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）。
+import type { TerminalEngine, TerminalRendererController } from "./engine/types";
 import type { TerminalResyncTrigger } from "@/components/panes/terminalResync";
 import { useCallback, useEffect, useMemo } from "react";
 import { registerTerminalPerformanceSource } from "@/services/performanceMetrics";
-import type { Terminal } from "@xterm/xterm";
 import { captureTerminalWrite } from "@/utils/terminalCast";
 import { getErrorMessage } from "@/utils";
 import {
@@ -16,7 +16,6 @@ import {
 import { detectFocusReportMode } from "../terminalFocusReport";
 import type { TerminalHiddenWriteBuffer } from "../terminalHiddenWriteBuffer";
 import { createHiddenWriteFlusher } from "../terminalSessionBinding";
-import type { TerminalRendererController } from "../terminalRendererController";
 import type { TerminalLayoutRequestOptions, TerminalLayoutScheduler } from "../terminalLayoutScheduler";
 import type { createTerminalWriteFlowControl } from "../terminalWriteFlowControl";
 import type { CliTool } from "@/types";
@@ -28,7 +27,7 @@ interface RefValue<T> {
 export interface UseTerminalDataPipelineParams {
   sessionId: string | null;
   keepCliOutputInNormalBuffer: boolean;
-  terminalInstanceRef: RefValue<Terminal | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
   rendererControllerRef: RefValue<TerminalRendererController | null>;
   layoutSchedulerRef: RefValue<TerminalLayoutScheduler | null>;
   currentSessionIdRef: RefValue<string | null>;
@@ -157,7 +156,7 @@ export function useTerminalDataPipeline({
   const refitAndRepaintTerminal = useCallback((
     reason: string,
     options: TerminalLayoutRequestOptions = {},
-  ): Terminal | null => {
+  ): TerminalEngine | null => {
     return layoutSchedulerRef.current?.flush(reason, options) ?? null;
   }, []);
 

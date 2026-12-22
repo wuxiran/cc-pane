@@ -1,6 +1,6 @@
+import type { TerminalEngine } from "./engine/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
-import type { Terminal } from "@xterm/xterm";
 import { usePanesStore } from "@/stores";
 import { createPanel, collectTerminalLeaves } from "@/lib/paneTree";
 import { resetTestDataCounter } from "@/test/utils/testData";
@@ -40,12 +40,12 @@ function openWithPrompt(prompt: string) {
 
 function runActivation(props: TerminalViewProps) {
   const ref = <T,>(current: T) => ({ current });
-  const term = { cols: 120, rows: 40, writeln: vi.fn() } as unknown as Terminal;
+  const term = { cols: 120, rows: 40, writeln: vi.fn() } as unknown as TerminalEngine;
   renderHook(() => useTerminalDeferredRestore({
     props,
     terminalReady: true,
     drivesBackendPty: true,
-    terminalInstanceRef: ref<Terminal | null>(term),
+    terminalInstanceRef: ref<TerminalEngine | null>(term),
     fitAddonRef: ref(null),
     layoutSchedulerRef: ref(null),
     currentSessionIdRef: ref<string | null>(null),

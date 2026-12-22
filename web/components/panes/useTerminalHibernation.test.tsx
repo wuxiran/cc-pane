@@ -1,9 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Terminal } from "@xterm/xterm";
-import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
+import type { TerminalEngine, TerminalRendererController } from "./terminal/engine/types";
 import { BACKGROUND_PARK_DELAY_MS, BACKGROUND_TIER1_DELAY_MS } from "./terminalBackgroundLifecycle";
-import type { TerminalRendererController } from "./terminalRendererController";
 import { terminalParkingRegistry } from "./terminalParking";
 import { replayHibernationWake, useTerminalHibernation } from "./useTerminalHibernation";
 
@@ -12,12 +10,12 @@ vi.mock("./terminalCheckpointUpload", () => ({
 }));
 
 function createHarness() {
-  const term = { cols: 132, rows: 43 } as unknown as Terminal;
+  // 不声明 serialize 能力：只走停泊（Tier2 休眠需要 snapshot）。
+  const term = { cols: 132, rows: 43, capabilities: { serialize: false } } as unknown as TerminalEngine;
   const renderer = { suspendWebgl: vi.fn(), resumeWebgl: vi.fn() } as unknown as TerminalRendererController;
   const options = {
-    terminalInstanceRef: { current: term as Terminal | null },
+    terminalInstanceRef: { current: term as TerminalEngine | null },
     currentSessionIdRef: { current: "sess-1" as string | null },
-    serializeAddonRef: { current: null as SerializeAddon | null },
     hiddenWriteBufferRef: { current: null },
     rendererControllerRef: { current: renderer as TerminalRendererController | null },
     isReconnectingRef: { current: false },

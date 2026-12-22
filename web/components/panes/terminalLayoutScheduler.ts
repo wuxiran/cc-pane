@@ -1,9 +1,8 @@
+import type { TerminalEngine, TerminalFitter } from "./terminal/engine/types";
 import type { TerminalContainerSize, TerminalLayoutRequestOptions, TerminalLayoutScheduler } from "./terminalSessionGeometry";
 export type { TerminalContainerSize, TerminalLayoutRequestOptions, TerminalLayoutScheduler } from "./terminalSessionGeometry";
 import { isTerminalHostRenderable, isSanePtySize, requestTerminalRedraw } from "./terminalSessionGeometry";
 export { isTerminalHostRenderable } from "./terminalSessionGeometry";
-import type { FitAddon } from "@xterm/addon-fit";
-import type { Terminal } from "@xterm/xterm";
 import { deferTerminalLayoutDuringReplay } from "./terminalReplayPresentation";
 import {
   bindTerminalCompositionRecovery,
@@ -13,8 +12,8 @@ import {
 type LayoutLogger = (event: string, payload?: Record<string, unknown>) => void;
 
 interface CreateTerminalLayoutSchedulerOptions {
-  getTerminal: () => Terminal | null;
-  getFitAddon: () => FitAddon | null;
+  getTerminal: () => TerminalEngine | null;
+  getFitAddon: () => TerminalFitter | null;
   getHost: () => HTMLElement | null;
   getSessionId: () => string | null;
   isActive: () => boolean;
@@ -59,7 +58,7 @@ const NOT_RENDERABLE_RETRY_MAX = 8;
 const BACKEND_RESIZE_DEBOUNCE_MS = 250;
 
 function readProposedDimensions(
-  fitAddon: FitAddon,
+  fitAddon: TerminalFitter,
 ): { cols: number; rows: number } | null {
   if (typeof fitAddon.proposeDimensions !== "function") return null;
   try {
@@ -71,7 +70,7 @@ function readProposedDimensions(
   }
 }
 
-function proposedSizeMatchesTerminal(term: Terminal, fitAddon: FitAddon): boolean {
+function proposedSizeMatchesTerminal(term: TerminalEngine, fitAddon: TerminalFitter): boolean {
   const proposed = readProposedDimensions(fitAddon);
   return proposed !== null && proposed.cols === term.cols && proposed.rows === term.rows;
 }
@@ -176,7 +175,7 @@ export function createTerminalLayoutScheduler({
   const applyLayout = (
     reason: string,
     options: TerminalLayoutRequestOptions = {},
-  ): Terminal | null => {
+  ): TerminalEngine | null => {
     if (disposed) return null;
     // Preserve pending PTY synchronization through visibility and IME deferrals.
     if (pendingBackendSync) {
@@ -422,7 +421,7 @@ export function createTerminalLayoutScheduler({
   const flush = (
     reason: string,
     options: TerminalLayoutRequestOptions = {},
-  ): Terminal | null => {
+  ): TerminalEngine | null => {
     pendingBackendSync ||= Boolean(options.forceBackendSync);
     pendingSyncAllowsInactive ||= Boolean(options.forceBackendSync && options.allowInactive);
     cancel();

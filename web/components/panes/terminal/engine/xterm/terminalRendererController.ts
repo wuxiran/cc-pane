@@ -1,16 +1,21 @@
 import { WebglAddon } from "@xterm/addon-webgl";
-import { terminalWebglBudget } from "./terminalWebglBudget";
-import { createTerminalWebglContextLossRetry } from "./terminalWebglContextLossRetry";
+import { terminalWebglBudget } from "../../../terminalWebglBudget";
+import { createTerminalWebglContextLossRetry } from "../../../terminalWebglContextLossRetry";
 import { configureTransparentWebglAlpha } from "./terminalWebglAlpha";
 import type { IDisposable, Terminal } from "@xterm/xterm";
 import type { TerminalRendererMode } from "@/types/settings";
+import type {
+  TerminalRendererController,
+  TerminalRendererControllerOptions,
+  TerminalRendererDiagnostics,
+} from "../types";
 import {
   decideTerminalRenderer,
   normalizeTerminalRendererMode,
   resetTerminalWebglProbe,
   type ActiveTerminalRenderer,
   type TerminalRendererDecision,
-} from "./terminalRenderer";
+} from "../../../terminalRenderer";
 import {
   createAtlasRefreshCoordinator,
   invalidateWebglGlyphModel,
@@ -18,7 +23,6 @@ import {
   type AtlasRefreshCoordinator,
 } from "./terminalAtlasRefresh";
 
-type RendererLogger = (event: string, payload?: Record<string, unknown>) => void;
 
 type ReleasableWebglContext = {
   getExtension(name: "WEBGL_lose_context"): { loseContext(): void } | null;
@@ -65,46 +69,11 @@ function collectTerminalCanvases(term: Terminal): HTMLCanvasElement[] {
   );
 }
 
-export interface TerminalRendererDiagnostics {
-  activeRenderer: ActiveTerminalRenderer;
-  requestedMode: TerminalRendererMode;
-  decisionReason: string;
-  contextLossCount: number;
-  atlasClearCount: number;
-  atlasChangeCount: number;
-  atlasCanvasCount: number;
-  /** 因当时画不出来而被推迟、尚未补上的 atlas 重绘次数（>0 说明存在花屏风险窗口）。 */
-  atlasRefreshDeferredCount: number;
-  webglRecreateCount: number;
-  lastError: string | null;
-  lastDevicePixelRatio: number;
-  webglRenderer: string | null;
-  webglVendor: string | null;
-  webglDisabledAfterContextLoss: boolean;
-}
+// 接口类型的真源在 engine/types.ts（引擎中立）；这里再导出，兼容既有导入。
+export type { TerminalRendererController, TerminalRendererDiagnostics };
 
-export interface TerminalRendererController {
-  configure: (mode: TerminalRendererMode) => void;
-  dispose: () => void;
-  repaint: (reason: string) => void;
-  /** 切布局等：丢掉 WebGL skip 缓存再整屏 refresh，避免隐藏期间的旧 UV。 */
-  refreshDisplay: (reason: string) => boolean;
-  clearTextureAtlas: (reason: string) => boolean;
-  recreateWebgl: (reason: string) => boolean;
-  /**
-   * 后台降档：释放 WebGL context（含 16 上限的槽位），保持 DOM 渲染。
-   * 挂起期间 `configure` 只记账不重建 WebGL（防设置变更/壁纸翻转打穿挂起）。
-   */
-  suspendWebgl: (reason: string) => void;
-  resumeWebgl: (reason: string) => void;
-  getDiagnostics: () => TerminalRendererDiagnostics;
-  getActiveRenderer: () => ActiveTerminalRenderer;
-}
-
-interface CreateTerminalRendererControllerOptions {
+interface CreateTerminalRendererControllerOptions extends TerminalRendererControllerOptions {
   term: Terminal;
-  logger: RendererLogger;
-  onRendererChanged: (reason: string, diagnostics: TerminalRendererDiagnostics) => void;
 }
 
 function getDevicePixelRatio(): number {

@@ -1,5 +1,4 @@
-import type { FitAddon } from "@xterm/addon-fit";
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine, TerminalFitter } from "./terminal/engine/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTerminalLayoutScheduler } from "./terminalLayoutScheduler";
 import { bindTerminalWindowRecovery } from "./terminalWindowRecovery";
@@ -10,7 +9,7 @@ function setup({ mirror = false, webgl = false } = {}) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   host.getBoundingClientRect = () => ({ width: 960, height: 480 } as DOMRect);
-  const term = { cols: 120, rows: 30, focus: vi.fn() } as unknown as Terminal;
+  const term = { cols: 120, rows: 30, focus: vi.fn() } as unknown as TerminalEngine;
   const fit = {
     fit: vi.fn(),
     proposeDimensions: () => ({ cols: term.cols, rows: term.rows }),
@@ -19,7 +18,7 @@ function setup({ mirror = false, webgl = false } = {}) {
   const repaint = vi.fn();
   const scheduler = createTerminalLayoutScheduler({
     getTerminal: () => term,
-    getFitAddon: () => fit as unknown as FitAddon,
+    getFitAddon: () => fit as unknown as TerminalFitter,
     getHost: () => host,
     getSessionId: () => "session-1",
     // 模拟当前布局里可见但未聚焦的分屏，同样需要恢复。

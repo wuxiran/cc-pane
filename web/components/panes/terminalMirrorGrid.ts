@@ -6,8 +6,7 @@
 //   1. term.resize(PTY cols, rows)——只动本地 xterm，绝不写回 PTY；
 //   2. 在 [min, base] 内挑能装下整个网格的最大字号（同 iOS TerminalCellMetrics.fittingFontSize）；
 //   3. 最小字号仍装不下时允许宿主滚动，而不是重新折行。
-import type { FitAddon } from "@xterm/addon-fit";
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine, TerminalFitter } from "./terminal/engine/types";
 import { getPtyGeometry, subscribePtyGeometry, type PtyGeometry } from "@/services/terminalPtyGeometry";
 
 /** 镜像缩放的字号下限（px）。再小就看不清了，改为允许滚动。 */
@@ -69,15 +68,12 @@ export function linearCellEstimator(measured: CellSize, measuredFontSize: number
   });
 }
 
-interface RenderDimensionsInternals {
-  _core?: { _renderService?: { dimensions?: { css?: { cell?: CellSize } } } };
-}
-
-/** xterm 当前字号下的单元格 CSS 尺寸（私有 API，与 FitAddon 同源）；不可用返回 null。 */
-export function readTerminalCellSize(term: Terminal): CellSize | null {
-  const cell = (term as unknown as RenderDimensionsInternals)._core?._renderService?.dimensions?.css?.cell;
-  if (!cell || !(cell.width > 0) || !(cell.height > 0)) return null;
-  return { width: cell.width, height: cell.height };
+/**
+ * 引擎当前字号下的单元格 CSS 尺寸（xterm 实现读私有渲染尺寸，见 engine/xterm/xtermInternals.ts）；
+ * 不可用或对象不是引擎（测试替身）返回 null。
+ */
+export function readTerminalCellSize(term: object): CellSize | null {
+  return (term as Partial<Pick<TerminalEngine, "getCellSize">>).getCellSize?.() ?? null;
 }
 
 export interface MirrorGridHost {
@@ -122,9 +118,9 @@ function setFontSize(term: MirrorGridTerminal, fontSize: number): void {
  */
 export function applyMirrorGrid(
   term: MirrorGridTerminal,
-  fitAddon: Pick<FitAddon, "fit">,
+  fitAddon: Pick<TerminalFitter, "fit">,
   host: MirrorGridHost,
-  { geometry, baseFontSize, minFontSize = MIRROR_MIN_FONT_SIZE, measureCell = (t) => readTerminalCellSize(t as Terminal) }: ApplyMirrorGridOptions,
+  { geometry, baseFontSize, minFontSize = MIRROR_MIN_FONT_SIZE, measureCell = readTerminalCellSize }: ApplyMirrorGridOptions,
 ): MirrorGridResult {
   if (!geometry) {
     setFontSize(term, baseFontSize);
@@ -199,14 +195,14 @@ interface RefValue<T> {
  * 非被动（主视图、画布镜像）原样返回真 FitAddon，行为不变。
  */
 export function mirrorAwareFitAddon(
-  fitAddonRef: RefValue<FitAddon | null>,
+  fitAddonRef: RefValue<TerminalFitter | null>,
   hostRef: RefValue<HTMLElement | null>,
   sessionIdRef: RefValue<string | null>,
   baseFontSizeRef: RefValue<number>,
   isPassiveMirror: () => boolean,
-  getTerminal: () => Terminal | null,
+  getTerminal: () => TerminalEngine | null,
   log?: (event: string, payload?: Record<string, unknown>) => void,
-): () => FitAddon | null {
+): () => TerminalFitter | null {
   return () => {
     const fitAddon = fitAddonRef.current;
     if (!fitAddon || !isPassiveMirror()) return fitAddon;
@@ -222,6 +218,6 @@ export function mirrorAwareFitAddon(
         log?.("mirror.grid", { ...result });
       },
       proposeDimensions: () => undefined,
-    } as unknown as FitAddon;
+    } as unknown as TerminalFitter;
   };
 }

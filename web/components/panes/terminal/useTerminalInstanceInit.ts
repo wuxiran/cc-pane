@@ -1,9 +1,8 @@
 import { noteTerminalReplayProgress, registerTerminalReplayFailureHandler } from "../terminalReplayPresentation";
 import { useEffect } from "react";
-// xterm 类型静态导入，实例装配通过 loadXtermRuntime 懒加载。
-import type { Terminal, IDisposable } from "@xterm/xterm";
-import type { FitAddon } from "@xterm/addon-fit";
-import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
+// 引擎经 engine/ 注册表取回（xterm 实现随之懒加载）；这里只依赖引擎中立接口。
+import type { TerminalDisposable, TerminalEngine, TerminalFitter, TerminalRendererController } from "./engine/types";
+import { loadTerminalEngineFactory } from "./engine";
 import type { TFunction } from "i18next";
 import { terminalService } from "@/services";
 import { isTauriRuntime } from "@/services/runtime";
@@ -16,7 +15,6 @@ import {
 import { createTerminalSlotHolder } from "@/lib/terminalSlot";
 import { collectHibernatedOutput } from "../useTerminalHibernation";
 import type { HibernatedTerminalState } from "../terminalHibernation";
-import { attachTerminalTuiWheelMultiplier } from "../terminalTuiWheelMultiplier";
 import { createTerminalWriteFlowControl } from "../terminalWriteFlowControl";
 import { registerRecoveryCheckpointSource } from "../terminalRecoveryCheckpoint";
 import { markSecondaryTerminalView } from "../terminalViewOwnership";
@@ -24,8 +22,6 @@ import {
   createTerminalLayoutScheduler,
   type TerminalLayoutScheduler,
 } from "../terminalLayoutScheduler";
-import type { TerminalRendererController } from "../terminalRendererController"; // WebGL 随 xterm 懒加载；这里仅导入类型。
-import { loadXtermRuntime } from "./terminalXtermModules";
 import { getCachedWindowsBuildNumber } from "../terminalWindows";
 import { createTerminalPathLinkIntegration } from "../terminalPathLinkRegistration";
 import {
@@ -42,7 +38,6 @@ import type { CliTool, TerminalRendererMode } from "@/types";
 import type { RestoreLaunchState } from "../terminalRestoreQueue";
 import { registerTerminalParserHandlers } from "./terminalParserHandlers";
 import { attachTerminalInputIntegration } from "./terminalInputIntegration";
-import { attachTerminalImageAddon } from "./terminalImageAddon";
 import { createTerminalOnDataHandler } from "./terminalOnDataHandler";
 import { createTerminalResizeObserver } from "./terminalResizeObserver";
 import { launchOrAttachTerminalSession } from "./terminalSessionLaunch";
@@ -67,14 +62,13 @@ export interface UseTerminalInstanceInitParams {
   drivesBackendPty: boolean;
   terminalRef: RefValue<HTMLDivElement | null>;
   terminalFontSizeRef: RefValue<number>;
-  terminalInstanceRef: RefValue<Terminal | null>;
-  fitAddonRef: RefValue<FitAddon | null>;
-  serializeAddonRef: RefValue<SerializeAddon | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
+  fitAddonRef: RefValue<TerminalFitter | null>;
   rendererControllerRef: RefValue<TerminalRendererController | null>;
   terminalRendererModeRef: RefValue<TerminalRendererMode>;
   lastAppearanceFontRef: RefValue<string | null>;
   layoutSchedulerRef: RefValue<TerminalLayoutScheduler | null>;
-  onDataDisposableRef: RefValue<IDisposable | null>;
+  onDataDisposableRef: RefValue<TerminalDisposable | null>;
   resizeObserverRef: RefValue<ResizeObserver | null>;
   currentSessionIdRef: RefValue<string | null>;
   geometryEpochRef: RefValue<number>;
@@ -88,7 +82,7 @@ export interface UseTerminalInstanceInitParams {
   inputTraceRef: RefValue<ReturnType<typeof attachTerminalInputTrace> | null>;
   domInputFallbackRef: RefValue<ReturnType<typeof attachTerminalDomInputFallback> | null>;
   imeGuardRef: RefValue<ReturnType<typeof attachTerminalImeGuard> | null>;
-  parserDisposableRefs: RefValue<IDisposable[]>;
+  parserDisposableRefs: RefValue<TerminalDisposable[]>;
   writeFlowControlRef: RefValue<ReturnType<typeof createTerminalWriteFlowControl> | null>;
   isDisconnectedRef: RefValue<boolean>;
   isReconnectingRef: RefValue<boolean>;
@@ -130,7 +124,7 @@ export interface UseTerminalInstanceInitParams {
 }
 
 /**
- * Initialize xterm and create or attach the backend session.
+ * Initialize the terminal engine (xterm) and create or attach the backend session.
  * 依赖 instanceEpoch：休眠/唤醒通过 epoch 自增触发整轮 teardown + 重建。
  */
 export function useTerminalInstanceInit({
@@ -145,7 +139,6 @@ export function useTerminalInstanceInit({
   terminalFontSizeRef,
   terminalInstanceRef,
   fitAddonRef,
-  serializeAddonRef,
   rendererControllerRef,
   terminalRendererModeRef,
   lastAppearanceFontRef,
@@ -231,8 +224,8 @@ export function useTerminalInstanceInit({
     const slot = createTerminalSlotHolder();
 
     const init = async () => {
-      // xterm 加载与 Windows 版本、字体等待并行。
-      const xtermRuntimePromise = loadXtermRuntime();
+      // 引擎（xterm）加载与 Windows 版本、字体等待并行。
+      const engineFactoryPromise = loadTerminalEngineFactory("xterm");
 
       // Read the Windows build number once so xterm can enable ConPTY tuning.
       let buildNumber = 0;
@@ -252,13 +245,7 @@ export function useTerminalInstanceInit({
         if (!isMounted || !terminalRef.current) return;
       }
 
-      const {
-        Terminal,
-        FitAddon,
-        SerializeAddon,
-        Unicode11Addon,
-        createTerminalRendererController,
-      } = await xtermRuntimePromise;
+      const engineFactory = await engineFactoryPromise;
       if (!isMounted || !terminalRef.current) return;
 
       const termSettings = useSettingsStore.getState().settings?.terminal;
@@ -276,43 +263,22 @@ export function useTerminalInstanceInit({
         () => useSettingsStore.getState().settings?.terminal.pathLinksEnabled ?? true,
         t,
       );
-      const term = new Terminal({
-        allowProposedApi: true,
-        // 无条件常量化：若随壁纸设置开关，切壁纸就得重建终端（渲染生命周期红线）。
-        // 恒开后开关壁纸只改主题 alpha；代价是不透明时的微小合成开销。
-        allowTransparency: true,
+      // 构造选项与默认值（allowTransparency / fastScrollSensitivity / ConPTY 等）的
+      // 实现细节见 engine/xterm/XtermEngine.ts；构造期即装 Fit + Serialize 两个 addon。
+      const term = engineFactory.create({
         cursorBlink,
         cursorStyle,
-        fastScrollSensitivity: 5,
         fontSize,
-        // F7.1：xterm 按背景动态把跌破阈值的文字色推离背景，达标颜色保持原样——
-        // 浅色主题下大量 ANSI 色（亮黄/亮青/亮白等）本就不可读，全靠此项兜底。
-        // 阈值真源在 terminalContrast.ts，配套审计单测防止被调低或误删。
+        // F7.1 对比度兜底阈值真源在 terminalContrast.ts，配套审计单测防止被调低或误删。
         minimumContrastRatio: MINIMUM_TERMINAL_CONTRAST_RATIO,
-        rescaleOverlappingGlyphs: true,
-        smoothScrollDuration: 0,
         scrollback,
         fontFamily,
-        ...(navigator.platform.startsWith('Win') && buildNumber && buildNumber > 0 && {
-          windowsPty: {
-            backend: 'conpty' as const,
-            buildNumber,
-          },
-        }),
-        theme: xtermTheme, linkHandler: pathLinkIntegration.linkHandler,
+        windowsConptyBuildNumber: buildNumber,
+        theme: xtermTheme, osc8LinkHandler: pathLinkIntegration.linkHandler,
       });
-      const fit = new FitAddon();
-      term.loadAddon(fit);
-      // 休眠（Tier2）时把整个缓冲序列化成 VT 字符串（含全部 scrollback 与颜色）。
-      const serialize = new SerializeAddon();
-      term.loadAddon(serialize);
-      serializeAddonRef.current = serialize;
-      if (drivesBackendPty) registerRecoveryCheckpointSource(term, serialize, () => isMounted && !readOnlyRef.current);
+      if (drivesBackendPty) registerRecoveryCheckpointSource(term, term, () => isMounted && !readOnlyRef.current);
       else markSecondaryTerminalView(term); // 副视图：不碰共享 seq 账本、不上传 checkpoint
-      term.open(terminalRef.current);
-      // 给开了鼠标上报的全屏 TUI 补足滚轮距离（xterm 会抑制小像素增量）。
-      // 走官方钩子而不是自己挂监听——理由见 terminalTuiWheelMultiplier.ts。
-      attachTerminalTuiWheelMultiplier(term);
+      term.open(terminalRef.current); // xterm：open 之后立即挂 TUI 滚轮补发（见 XtermEngine.open）
       applyTerminalElementTheme(term, xtermTheme);
       focusReportModeRef.current = false;
       const onFailure = (error: Error) => {
@@ -326,7 +292,7 @@ export function useTerminalInstanceInit({
       });
       parserDisposableRefs.current.push({ dispose: registerTerminalReplayFailureHandler(term, onFailure) });
       terminalInstanceRef.current = term;
-      fitAddonRef.current = fit;
+      fitAddonRef.current = term.fitter;
       const isPassiveMirror = () => !drivesBackendPty && !resizeBackendPtyRef.current; // 星标镜像：按 PTY 网格渲染（terminalMirrorGrid.ts）
       layoutSchedulerRef.current = createTerminalLayoutScheduler({
         getTerminal: () => terminalInstanceRef.current,
@@ -371,12 +337,9 @@ export function useTerminalInstanceInit({
       if (!drivesBackendPty) parserDisposableRefs.current.push({ dispose: followPtyGeometry(() => currentSessionIdRef.current, () => isMounted && isPassiveMirror(), () => void layoutSchedulerRef.current?.flush("pty.geometry", { force: true })) }); // PTY resize → 镜像跟随
 
       // Use Unicode 11 widths so CJK and emoji render correctly.
-      const unicode11 = new Unicode11Addon();
-      term.loadAddon(unicode11);
-      term.unicode.activeVersion = "11";
+      term.enableUnicode11();
 
-      rendererControllerRef.current = createTerminalRendererController({
-        term,
+      rendererControllerRef.current = term.createRendererController({
         logger: debugLog,
         onRendererChanged: (reason, diagnostics) => {
           debugLog("renderer.changed", {
@@ -390,8 +353,8 @@ export function useTerminalInstanceInit({
 
       // F7.4：内联图片（OSC 1337 / SIXEL）按开关懒加载，默认关闭。
       // fire-and-forget：~700KB chunk 不阻塞启动；落定时已卸载则不附着，addon 随 term.dispose() 销毁（见 terminalImageAddon.ts）。
-      if (useSettingsStore.getState().settings?.terminal.inlineImagesEnabled) {
-        void attachTerminalImageAddon({ term, isMounted: () => isMounted, debugLog });
+      if (useSettingsStore.getState().settings?.terminal.inlineImagesEnabled && term.capabilities.inlineImages) {
+        void term.attachInlineImages({ isMounted: () => isMounted, debugLog });
       }
 
       // 输入装配（粘贴 / 文本域+原生菜单 / 拖放 / 自定义键）集中到独立模块，
@@ -491,7 +454,7 @@ export function useTerminalInstanceInit({
       // 槽位不得比组件活得长：create 永不落定时 finally 不会执行，只有这里能收。
       slot.release();
       // 卸载前拍照，须在 cleanup 销毁 xterm 之前（见 captureCheckpointOnUnmount）。
-      captureCheckpointOnUnmount(currentSessionIdRef.current, terminalInstanceRef.current, serializeAddonRef.current);
+      captureCheckpointOnUnmount(currentSessionIdRef.current, terminalInstanceRef.current, terminalInstanceRef.current);
       cleanup();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

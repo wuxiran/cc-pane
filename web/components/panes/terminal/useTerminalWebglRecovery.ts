@@ -2,7 +2,7 @@
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）。ref 全部由调用方持有，
 // cleanup() 清理计时器的顺序与原实现一致。
 import { useCallback } from "react";
-import type { TerminalRendererController } from "../terminalRendererController";
+import type { TerminalRendererController } from "./engine/types";
 import type { TerminalLayoutScheduler } from "../terminalLayoutScheduler";
 
 const IS_WINDOWS = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");

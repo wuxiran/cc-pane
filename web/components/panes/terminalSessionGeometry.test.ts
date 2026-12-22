@@ -1,6 +1,5 @@
+import type { TerminalEngine, TerminalFitter } from "./terminal/engine/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Terminal } from "@xterm/xterm";
-import type { FitAddon } from "@xterm/addon-fit";
 import { createTerminalLayoutScheduler } from "./terminalLayoutScheduler";
 import { syncTerminalGeometry } from "./terminalSessionGeometry";
 
@@ -11,12 +10,12 @@ describe("bound session geometry", () => {
     const host = document.createElement("div");
     document.body.append(host);
     host.getBoundingClientRect = () => ({ width: 160, height: 70 } as DOMRect);
-    const term = { cols: 80, rows: 24 } as Terminal;
+    const term = { cols: 80, rows: 24 } as TerminalEngine;
     const resize = vi.fn();
     const scheduler = createTerminalLayoutScheduler({
       getTerminal: () => term, getHost: () => host, getSessionId: () => "s1",
       getFitAddon: () => ({ proposeDimensions: () => ({ cols: 18, rows: 4 }),
-        fit: () => Object.assign(term, { cols: 18, rows: 4 }) }) as unknown as FitAddon,
+        fit: () => Object.assign(term, { cols: 18, rows: 4 }) }) as unknown as TerminalFitter,
       isActive: () => true, canResizeBackend: () => !readOnly,
       repaint: vi.fn(), resizeBackend: resize, logger: vi.fn(),
     });
@@ -30,7 +29,7 @@ describe("bound session geometry", () => {
   });
   it("does not let a stale binding override a newer geometry", () => {
     const flush = vi.fn();
-    syncTerminalGeometry("old", {} as Terminal, { current: { flush } as unknown as ReturnType<typeof createTerminalLayoutScheduler> }, true, false, "old", () => false);
+    syncTerminalGeometry("old", {} as TerminalEngine, { current: { flush } as unknown as ReturnType<typeof createTerminalLayoutScheduler> }, true, false, "old", () => false);
     expect(flush).not.toHaveBeenCalled();
   });
 });
@@ -38,7 +37,7 @@ describe("bound session geometry", () => {
 it("an explicit redraw restores current geometry and disposal cancels its remaining resize", async () => {
   vi.useFakeTimers();
   try {
-    const term = { cols: 80, rows: 24 } as Terminal;
+    const term = { cols: 80, rows: 24 } as TerminalEngine;
     const resize = vi.fn();
     const scheduler = createTerminalLayoutScheduler({
       getTerminal: () => term, getHost: () => null, getFitAddon: () => null,

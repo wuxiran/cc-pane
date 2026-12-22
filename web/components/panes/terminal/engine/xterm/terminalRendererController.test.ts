@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
 import { createTerminalRendererController } from "./terminalRendererController";
-import { terminalWebglBudget } from "./terminalWebglBudget";
-import { WEBGL_CONTEXT_LOSS_RETRY_DELAY_MS } from "./terminalWebglContextLossRetry";
+import { terminalWebglBudget } from "../../../terminalWebglBudget";
+import { WEBGL_CONTEXT_LOSS_RETRY_DELAY_MS } from "../../../terminalWebglContextLossRetry";
 
 const webglMock = vi.hoisted(() => {
   const instances: MockWebglAddon[] = [];
@@ -65,8 +65,8 @@ vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: webglMock.MockWebglAddon,
 }));
 
-vi.mock("./terminalRenderer", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./terminalRenderer")>();
+vi.mock("../../../terminalRenderer", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../../terminalRenderer")>();
   return {
     ...original,
     resetTerminalWebglProbe: rendererProbeMock.reset,

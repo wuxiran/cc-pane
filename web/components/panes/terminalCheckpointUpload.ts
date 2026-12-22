@@ -17,7 +17,6 @@ import { uploadCheckpoint } from "@/services/terminalCheckpoint";
 import { registerSessionScopedResource } from "@/lib/tabLifecycle/sessionScopedResources";
 import { anchorCandidate, invalidateSeq } from "./terminalOutputSeqTracker";
 import { noteCheckpointResult } from "@/services/performanceRecoveryMetrics";
-import { serializeTerminalSnapshot } from "./terminalSnapshotModes";
 
 /** 每会话上传去抖：18 个标签同时过隐藏边沿也只各打一次（M3b 风险表）。 */
 export const CHECKPOINT_UPLOAD_DEBOUNCE_MS = 60_000;
@@ -26,15 +25,16 @@ const lastAttemptAtMs = new Map<string, number>();
 const inFlight = new Map<string, { done: Promise<void>; finish: () => void }>();
 const acceptedAnchors = new Map<string, { epoch: string; seq: number }>();
 
-/** xterm Terminal 的结构子集（测试可注入假实现）。 */
+/** TerminalEngine 的结构子集（测试可注入假实现）。 */
 export interface CheckpointTerminal {
   cols: number;
   rows: number;
   buffer: { active: { type: "normal" | "alternate" } };
 }
 
+/** 全量 VT 快照来源（= TerminalEngine.snapshot；测试可注入假实现）。 */
 export interface CheckpointSerializer {
-  serialize(): string;
+  snapshot(): string;
 }
 
 export interface CaptureCheckpointOptions {
@@ -112,7 +112,7 @@ export async function captureAndUploadCheckpoint(
 
   let snapshotAnsi: string;
   try {
-    snapshotAnsi = options.snapshotAnsi ?? serializeTerminalSnapshot(term, serializeAddon!);
+    snapshotAnsi = options.snapshotAnsi ?? serializeAddon!.snapshot();
   } catch (error) {
     devDebugLog("terminal-checkpoint", "serialize failed", {
       sessionId,

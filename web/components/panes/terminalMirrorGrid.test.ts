@@ -1,6 +1,5 @@
+import type { TerminalEngine, TerminalFitter } from "./terminal/engine/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FitAddon } from "@xterm/addon-fit";
-import type { Terminal } from "@xterm/xterm";
 import { _resetPtyGeometryForTest, notePtyGeometry } from "@/services/terminalPtyGeometry";
 import { createTerminalLayoutScheduler } from "./terminalLayoutScheduler";
 import {
@@ -141,20 +140,18 @@ describe("passive mirror layout wiring", () => {
       proposeDimensions: vi.fn(() => ({ cols: 100, rows: 30 })),
     };
     const host = renderableHost(614, 600);
-    // 假 xterm 没有渲染尺寸：给它挂上随字号变化的单元格（同 readTerminalCellSize 读的私有字段）。
-    Object.defineProperty(term, "_core", {
-      get: () => ({ _renderService: { dimensions: { css: { cell: measure(term) } } } }),
-    });
+    // 假终端没有渲染尺寸：给它挂上随字号变化的单元格（readTerminalCellSize 读引擎的 getCellSize）。
+    Object.defineProperty(term, "getCellSize", { value: () => measure(term) });
     const resizeBackend = vi.fn();
     const scheduler = createTerminalLayoutScheduler({
-      getTerminal: () => term as unknown as Terminal,
+      getTerminal: () => term as unknown as TerminalEngine,
       getFitAddon: mirrorAwareFitAddon(
-        { current: fitAddon as unknown as FitAddon },
+        { current: fitAddon as unknown as TerminalFitter },
         { current: host },
         { current: "session-1" },
         { current: 14 },
         () => passive,
-        () => term as unknown as Terminal,
+        () => term as unknown as TerminalEngine,
       ),
       getHost: () => host,
       getSessionId: () => "session-1",

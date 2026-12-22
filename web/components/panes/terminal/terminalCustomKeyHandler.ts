@@ -1,6 +1,6 @@
 // xterm 自定义键盘事件处理：IME 守卫、粘贴/复制快捷键拦截、全局快捷键让路。
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）。
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./engine/types";
 import { toast } from "@/components/ui/toast";
 import { getErrorMessage } from "@/utils";
 import { shouldTerminalHandleKey } from "@/stores";
@@ -10,7 +10,7 @@ import { isTerminalCopyShortcut, isTerminalPasteShortcut } from "../terminalKeyb
 import { IS_MAC, IS_WINDOWS } from "../terminalViewHelpers";
 
 export interface TerminalCustomKeyHandlerDeps {
-  term: Terminal;
+  term: Pick<TerminalEngine, "getSelection" | "clearSelection" | "focus">;
   getImeGuard: () => ReturnType<typeof attachTerminalImeGuard> | null;
   debugLog: (event: string, payload?: Record<string, unknown>) => void;
   pasteTerminalPayload: (clipboardData?: DataTransfer | null) => void;
