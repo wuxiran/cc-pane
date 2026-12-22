@@ -3,8 +3,7 @@ import {
   useTerminalInputActivityStore,
 } from "@/stores/useTerminalInputActivityStore";
 import { useCallback, useEffect, useRef } from "react";
-import type { Terminal } from "@xterm/xterm";
-import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
+import type { TerminalEngine, TerminalRendererController } from "./terminal/engine/types";
 
 import { getErrorMessage } from "@/utils";
 import { terminalService } from "@/services/terminalService";
@@ -18,14 +17,12 @@ import {
 import { captureAndUploadCheckpoint } from "./terminalCheckpointUpload";
 import { parkTerminal, terminalParkingRegistry } from "./terminalParking";
 import { getParkDelayMs } from "./terminalParkingSettings";
-import { serializeTerminalSnapshot } from "./terminalSnapshotModes";
 import {
   createHibernatedTerminalState,
   type HibernatedTerminalState,
 } from "./terminalHibernation";
 import type { TerminalHiddenWriteBuffer } from "./terminalHiddenWriteBuffer";
-import type { TerminalRendererController } from "./terminalRendererController";
-import { withTerminalReplayPresentation } from "./terminalReplayPresentation";
+import { withTerminalReplayPresentation, type ReplayPresentationTerminal } from "./terminalReplayPresentation";
 import { restoreTerminalReplayGeometry, type ReplayGeometryTerminal } from "./terminalReplayGeometry";
 
 interface RefValue<T> {
@@ -34,9 +31,8 @@ interface RefValue<T> {
 type HibernationLogger = (event: string, payload?: Record<string, unknown>) => void;
 
 interface UseTerminalHibernationOptions {
-  terminalInstanceRef: RefValue<Terminal | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
   currentSessionIdRef: RefValue<string | null>;
-  serializeAddonRef: RefValue<SerializeAddon | null>;
   hiddenWriteBufferRef: RefValue<TerminalHiddenWriteBuffer | null>;
   rendererControllerRef: RefValue<TerminalRendererController | null>;
   isReconnectingRef: RefValue<boolean>;
@@ -67,7 +63,6 @@ export interface TerminalHibernationHandle {
 export function useTerminalHibernation({
   terminalInstanceRef,
   currentSessionIdRef,
-  serializeAddonRef,
   hiddenWriteBufferRef,
   rendererControllerRef,
   isReconnectingRef,
@@ -82,8 +77,8 @@ export function useTerminalHibernation({
   const hibernateNow = useCallback(() => {
     const term = terminalInstanceRef.current;
     const sessionId = currentSessionIdRef.current;
-    const serialize = serializeAddonRef.current;
-    if (!term || !sessionId || !serialize || hibernatedStateRef.current) return;
+    // 不支持全量快照的引擎不做 Tier2 休眠（停泊仍可用：它不序列化）。
+    if (!term || !sessionId || !term.capabilities.serialize || hibernatedStateRef.current) return;
     // 重连中 / 已断开的 SSH 视图不休眠：doReconnect 持有 term 引用，销毁会竞态。
     if (isReconnectingRef.current || isDisconnectedRef.current) return;
     // 轴1 输入豁免（docs/78 归段设计）：落在忙碌段的近期输入是**草稿**——
@@ -98,7 +93,7 @@ export function useTerminalHibernation({
 
     let base: string;
     try {
-      base = serializeTerminalSnapshot(term, serialize);
+      base = term.snapshot();
     } catch (error) {
       debugLog("hibernate.serialize.failed", { error: getErrorMessage(error) });
       return;
@@ -106,7 +101,7 @@ export function useTerminalHibernation({
     // M3b-2 触发点①：休眠 Tier2，serialize 已在手，fire-and-forget 上传（不阻塞
     // 休眠）。照片必须是拼接积压**之前**的产物——积压是尚未写入 xterm 的字节，
     // 不属于「seq ≤ anchor 的渲染效果」；有积压时 seq 记账已失效，内部自动 skip。
-    void captureAndUploadCheckpoint(sessionId, term, serialize, {
+    void captureAndUploadCheckpoint(sessionId, term, term, {
       reason: "hibernate-tier2",
       snapshotAnsi: base,
     });
@@ -140,7 +135,6 @@ export function useTerminalHibernation({
     hiddenWriteBufferRef,
     isDisconnectedRef,
     isReconnectingRef,
-    serializeAddonRef,
     terminalInstanceRef,
   ]);
 
@@ -213,7 +207,7 @@ export function useTerminalHibernation({
             void captureAndUploadCheckpoint(
               checkpointSessionId,
               terminalInstanceRef.current,
-              serializeAddonRef.current,
+              terminalInstanceRef.current,
               { reason: "hidden-tier1-edge" },
             );
           }
@@ -224,7 +218,7 @@ export function useTerminalHibernation({
       });
       backgroundLifecycleRef.current.notifyVisibility(visible);
     },
-    [currentSessionIdRef, rendererControllerRef, serializeAddonRef, terminalInstanceRef],
+    [currentSessionIdRef, rendererControllerRef, terminalInstanceRef],
   );
 
   // 组件级定时器随卸载销毁（React 19 dev 双挂载下重建无害：notifyVisibility 幂等）。
@@ -308,7 +302,7 @@ export function collectHibernatedOutput({
 interface ReplayHibernationWakeOptions {
   canWrite?: () => boolean;
   wake: HibernatedTerminalState;
-  term: Pick<Terminal, "writeln"> & ReplayGeometryTerminal;
+  term: Pick<TerminalEngine, "writeln"> & ReplayGeometryTerminal;
   /** 已是成品 VT 流，不可二次渲染。 */
   writeTerminalData: (data: string) => Promise<void>;
   syncTrackedBufferType: (reason: string) => void;
@@ -362,7 +356,8 @@ export async function replayHibernationWake({
 
 interface ReplayAttachOrWakeOptions {
   canWrite?: () => boolean;
-  term: Terminal;
+  /** 结构子集：回放只需写入 / 缓冲读取 / 几何（真 xterm 与引擎都满足）。 */
+  term: ReplayPresentationTerminal & Pick<TerminalEngine, "writeln">;
   sessionId: string;
   /** 休眠唤醒交接；普通 attach 传 null。 */
   wake: HibernatedTerminalState | null;

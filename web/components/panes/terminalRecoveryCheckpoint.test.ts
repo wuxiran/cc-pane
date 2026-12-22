@@ -18,7 +18,7 @@ beforeEach(() => { vi.clearAllMocks(); _resetSeqTrackersForTest(); _resetCheckpo
 
 function setup() {
   const term = { cols: 100, rows: 30, buffer: { active: { type: "normal" as const } }, reset: vi.fn() };
-  const serializer = { serialize: vi.fn(() => "FINAL STATE") };
+  const serializer = { snapshot: vi.fn(() => "FINAL STATE") };
   return { term, serializer };
 }
 
@@ -51,7 +51,7 @@ describe("checkpoint after recovery", () => {
     const { term, serializer } = setup();
     reanchorSeq("s1", 100, "7");
     checkpointRecoveredTerminal(term, "s1");
-    expect(serializer.serialize).not.toHaveBeenCalled();
+    expect(serializer.snapshot).not.toHaveBeenCalled();
     expect(uploadCheckpoint).not.toHaveBeenCalled();
   });
 
@@ -61,7 +61,7 @@ describe("checkpoint after recovery", () => {
     reanchorSeq("s1", 100, "7");
     noteReceived("s1", 120);
     checkpointRecoveredTerminal(term, "s1");
-    expect(serializer.serialize).not.toHaveBeenCalled();
+    expect(serializer.snapshot).not.toHaveBeenCalled();
     expect(uploadCheckpoint).not.toHaveBeenCalled();
   });
 
@@ -81,7 +81,7 @@ describe("checkpoint after recovery", () => {
     reanchorSeq("s1", 100, "7");
     writable = false;
     checkpointRecoveredTerminal(term, "s1");
-    expect(serializer.serialize).not.toHaveBeenCalled();
+    expect(serializer.snapshot).not.toHaveBeenCalled();
     expect(uploadCheckpoint).not.toHaveBeenCalled();
     writable = true;
     checkpointRecoveredTerminal(term, "s1");

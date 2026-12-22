@@ -72,22 +72,26 @@ describe("heavy dependency lazy boundaries", () => {
   });
 
   it("xterm runtime loads only through the terminal dynamic-import boundary", () => {
-    const boundary = readWebFile("components/panes/terminal/terminalXtermModules.ts");
+    const boundary = readWebFile("components/panes/terminal/engine/xterm/xtermRuntime.ts");
     expect(boundary).toContain('import("@xterm/xterm")');
     expect(boundary).toContain('import("@xterm/addon-fit")');
     expect(boundary).toContain('import("@/lib/vendor/xterm-serialize/SerializeAddon")');
     expect(boundary).toContain('import("@xterm/addon-unicode11")');
     // 渲染器控制器静态值引用 @xterm/addon-webgl，必须随边界一起动态装载。
-    expect(boundary).toContain('import("../terminalRendererController")');
+    expect(boundary).toContain('import("./terminalRendererController")');
   });
 
   it("terminal image addon stays behind its own gated lazy boundary", () => {
-    // F7.4：addon-image 是 beta、默认关闭、独立懒加载，不并入 terminalXtermModules。
-    const boundary = readWebFile("components/panes/terminal/terminalImageAddon.ts");
+    // F7.4：addon-image 是 beta、默认关闭、独立懒加载，不并入 xtermRuntime。
+    const boundary = readWebFile("components/panes/terminal/engine/xterm/terminalImageAddon.ts");
     expect(boundary).toContain('import("@xterm/addon-image")');
-    // 唯一运行时取值入口：除边界自身外，终端 init 只能静态引用本地 attach 封装。
+    // 唯一运行时取值入口：引擎只经本地 attach 封装附着；终端 init 只走引擎接口（按设置门控）。
+    const engine = readWebFile("components/panes/terminal/engine/xterm/XtermEngine.ts");
+    expect(engine).toContain('attachTerminalImageAddon');
+    expect(staticValueImports(engine, "@xterm/addon-image")).toEqual([]);
     const init = readWebFile("components/panes/terminal/useTerminalInstanceInit.ts");
-    expect(init).toContain('attachTerminalImageAddon');
+    expect(init).toContain('inlineImagesEnabled');
+    expect(init).toContain('attachInlineImages');
     expect(staticValueImports(init, "@xterm/addon-image")).toEqual([]);
   });
 
@@ -129,7 +133,9 @@ describe("heavy dependency lazy boundaries", () => {
     for (const file of [
       "components/panes/TerminalView.tsx",
       "components/panes/terminal/useTerminalInstanceInit.ts",
-      "components/panes/terminal/terminalXtermModules.ts",
+      "components/panes/terminal/engine/index.ts",
+      "components/panes/terminal/engine/xterm/xtermRuntime.ts",
+      "components/panes/terminal/engine/xterm/XtermEngine.ts",
     ]) {
       const source = readWebFile(file);
       for (const specifier of xtermSpecifiers) {
@@ -140,8 +146,10 @@ describe("heavy dependency lazy boundaries", () => {
 
   it("the webgl renderer controller is only dynamically reachable from the terminal view", () => {
     const init = readWebFile("components/panes/terminal/useTerminalInstanceInit.ts");
-    expect(staticValueImports(init, "../terminalRendererController")).toEqual([]);
+    expect(staticValueImports(init, "./engine/xterm/terminalRendererController")).toEqual([]);
     const view = readWebFile("components/panes/TerminalView.tsx");
-    expect(staticValueImports(view, "./terminalRendererController")).toEqual([]);
+    expect(staticValueImports(view, "./terminal/engine/xterm/terminalRendererController")).toEqual([]);
+    const engine = readWebFile("components/panes/terminal/engine/xterm/XtermEngine.ts");
+    expect(staticValueImports(engine, "./terminalRendererController")).toEqual([]);
   });
 });

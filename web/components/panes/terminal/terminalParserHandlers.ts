@@ -1,7 +1,7 @@
-// xterm parser 应答处理器装配（CPR / DA / Kitty keyboard / OSC 颜色查询）。
+// 终端解析钩子应答处理器装配（CPR / DA / Kitty keyboard / OSC 颜色查询）。
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）：init 闭包里按 term 注册，
 // 返回的 disposables 由调用方放进 parserDisposableRefs 统一销毁。
-import type { IDisposable, Terminal } from "@xterm/xterm";
+import type { TerminalDisposable, TerminalEngine } from "./engine/types";
 import { useSettingsStore, useThemeStore } from "@/stores";
 import { terminalService } from "@/services";
 import { buildCursorPositionReport } from "../terminalCpr";
@@ -19,7 +19,7 @@ interface RefValue<T> {
 }
 
 export interface TerminalParserHandlersDeps {
-  term: Terminal;
+  term: TerminalEngine;
   currentSessionIdRef: RefValue<string | null>;
   transparentCliSurfaceRef: RefValue<boolean>;
   effectiveCliToolRef: RefValue<CliTool>;
@@ -33,7 +33,7 @@ export function registerTerminalParserHandlers({
   transparentCliSurfaceRef,
   effectiveCliToolRef,
   debugLog,
-}: TerminalParserHandlersDeps): IDisposable[] {
+}: TerminalParserHandlersDeps): TerminalDisposable[] {
   const handleCursorPositionReport = (prefix?: string) => (params: (number | number[])[]) => {
     const sessionId = currentSessionIdRef.current;
     if (!sessionId) return false;
@@ -133,18 +133,18 @@ export function registerTerminalParserHandlers({
     return true;
   };
   return [
-    term.parser.registerCsiHandler({ final: "n" }, handleCursorPositionReport()),
-    term.parser.registerCsiHandler({ prefix: "?", final: "n" }, handleCursorPositionReport("?")),
-    term.parser.registerCsiHandler({ final: "c" }, handlePrimaryDeviceAttributesReport()),
-    term.parser.registerCsiHandler({ prefix: "?", final: "u" }, handleKittyKeyboardProtocolQuery("?")),
+    term.onCsi({ final: "n" }, handleCursorPositionReport()),
+    term.onCsi({ prefix: "?", final: "n" }, handleCursorPositionReport("?")),
+    term.onCsi({ final: "c" }, handlePrimaryDeviceAttributesReport()),
+    term.onCsi({ prefix: "?", final: "u" }, handleKittyKeyboardProtocolQuery("?")),
     // codex 0.154+ 默认 push kitty keyboard 协议：xterm.js 切到 kitty 编码后 IME
     // 合成路径失效（拼音 raw 文本插进 TUI 输入框、候选窗与正文双写）。
     // 「应答但不启用」：消费 push/pop 让 CLI 以为协商成功，实际保持 legacy 编码
     // （= 0.153 及以前的行为），IME 与普通按键都不受影响。
-    term.parser.registerCsiHandler({ prefix: ">", final: "u" }, () => true),
-    term.parser.registerCsiHandler({ prefix: "<", final: "u" }, () => true),
-    term.parser.registerOscHandler(4, handleOscColorQuery(4)),
-    term.parser.registerOscHandler(10, handleOscColorQuery(10)),
-    term.parser.registerOscHandler(11, handleOscColorQuery(11)),
+    term.onCsi({ prefix: ">", final: "u" }, () => true),
+    term.onCsi({ prefix: "<", final: "u" }, () => true),
+    term.onOsc(4, handleOscColorQuery(4)),
+    term.onOsc(10, handleOscColorQuery(10)),
+    term.onOsc(11, handleOscColorQuery(11)),
   ];
 }

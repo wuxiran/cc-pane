@@ -25,7 +25,7 @@ function fakeTerm(type: "normal" | "alternate" = "normal"): CheckpointTerminal {
   return { cols: 80, rows: 24, buffer: { active: { type } } };
 }
 
-const serializeAddon = { serialize: vi.fn(() => "PHOTO") };
+const serializeAddon = { snapshot: vi.fn(() => "PHOTO") };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -73,7 +73,7 @@ describe("captureAndUploadCheckpoint", () => {
     });
 
     expect(result).toBe("skipped-no-anchor");
-    expect(serializeAddon.serialize).not.toHaveBeenCalled();
+    expect(serializeAddon.snapshot).not.toHaveBeenCalled();
     expect(uploadMock).not.toHaveBeenCalled();
   });
 
@@ -117,7 +117,7 @@ describe("captureAndUploadCheckpoint", () => {
       snapshotAnsi: "PRESET",
     });
 
-    expect(serializeAddon.serialize).not.toHaveBeenCalled();
+    expect(serializeAddon.snapshot).not.toHaveBeenCalled();
     expect(uploadMock.mock.calls[0][1].snapshotAnsi).toBe("PRESET");
   });
 

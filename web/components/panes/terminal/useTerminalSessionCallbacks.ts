@@ -1,9 +1,8 @@
 // 会话回调绑定：输出/退出/desync 订阅的挂接与注销、SSH 重连。
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）。
+import type { TerminalEngine } from "./engine/types";
 import type { TerminalResyncTrigger } from "@/components/panes/terminalResync";
 import { useCallback, useMemo } from "react";
-import type { Terminal } from "@xterm/xterm";
-import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
 import type { TerminalHiddenWriteBuffer } from "../terminalHiddenWriteBuffer";
 import {
   bindTerminalSessionCallbacks,
@@ -19,8 +18,7 @@ interface RefValue<T> {
 }
 
 export interface UseTerminalSessionCallbacksParams {
-  terminalInstanceRef: RefValue<Terminal | null>;
-  serializeAddonRef: RefValue<SerializeAddon | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
   layoutSchedulerRef: RefValue<TerminalLayoutScheduler | null>;
   currentSessionIdRef: RefValue<string | null>;
   hiddenWriteBufferRef: RefValue<TerminalHiddenWriteBuffer | null>;
@@ -49,7 +47,6 @@ export interface UseTerminalSessionCallbacksParams {
 
 export function useTerminalSessionCallbacks({
   terminalInstanceRef,
-  serializeAddonRef,
   layoutSchedulerRef,
   currentSessionIdRef,
   hiddenWriteBufferRef,
@@ -111,7 +108,7 @@ export function useTerminalSessionCallbacks({
   const bindSessionCallbacks = useCallback(async (sessionId: string) => {
     await bindTerminalSessionCallbacks(sessionId, {
       terminalInstanceRef,
-      serializeAddonRef,
+      snapshotSourceRef: terminalInstanceRef, // 引擎自身即快照来源
       hiddenWriteBufferRef,
       layoutSchedulerRef,
       outputUnsubRef,

@@ -1,6 +1,5 @@
+import type { TerminalEngine, TerminalFitter } from "./terminal/engine/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FitAddon } from "@xterm/addon-fit";
-import type { Terminal } from "@xterm/xterm";
 import {
   createTerminalLayoutScheduler,
   isTerminalHostRenderable,
@@ -39,14 +38,14 @@ function createRenderableHost(width = 640, height = 360): HTMLElement {
   return createResizableHost(width, height).host;
 }
 
-function setDims(term: Terminal, cols: number, rows: number) {
+function setDims(term: TerminalEngine, cols: number, rows: number) {
   (term as unknown as MutableDims).cols = cols;
   (term as unknown as MutableDims).rows = rows;
 }
 
 interface SchedulerFixture extends Partial<SchedulerOptions> {
-  term?: Terminal;
-  fitAddon?: FitAddon;
+  term?: TerminalEngine;
+  fitAddon?: TerminalFitter;
   host?: HTMLElement;
 }
 
@@ -55,8 +54,8 @@ interface SchedulerFixture extends Partial<SchedulerOptions> {
  * 任意 scheduler 选项都可通过 overrides 覆盖。
  */
 function makeScheduler({
-  term = { cols: 80, rows: 24 } as Terminal,
-  fitAddon = { fit: vi.fn() } as unknown as FitAddon,
+  term = { cols: 80, rows: 24 } as TerminalEngine,
+  fitAddon = { fit: vi.fn() } as unknown as TerminalFitter,
   host = createRenderableHost(),
   ...overrides
 }: SchedulerFixture = {}) {
@@ -117,7 +116,7 @@ describe("terminal layout scheduler", () => {
       fitAddon: {
         proposeDimensions: vi.fn(() => ({ cols: 1, rows: 0 })),
         fit: vi.fn(),
-      } as unknown as FitAddon,
+      } as unknown as TerminalFitter,
       resizeBackend,
       logger,
     });
@@ -140,12 +139,12 @@ describe("terminal layout scheduler", () => {
         rows: 24,
         textarea,
         focus: vi.fn(() => textarea.focus()),
-      } as unknown as Terminal,
+      } as unknown as TerminalEngine,
       fitAddon: {
         fit: vi.fn(() => {
           textarea.blur();
         }),
-      } as unknown as FitAddon,
+      } as unknown as TerminalFitter,
     });
 
     textarea.focus();
@@ -166,7 +165,7 @@ describe("terminal layout scheduler", () => {
         rows: 24,
         textarea: document.createElement("textarea"),
         focus: vi.fn(),
-      } as unknown as Terminal,
+      } as unknown as TerminalEngine,
     });
 
     other.focus();
@@ -177,12 +176,12 @@ describe("terminal layout scheduler", () => {
   });
 
   it("fits, repaints, and resizes the backend when visible", () => {
-    const term = { cols: 80, rows: 24, focus: vi.fn() } as unknown as Terminal;
+    const term = { cols: 80, rows: 24, focus: vi.fn() } as unknown as TerminalEngine;
     const repaint = vi.fn();
     const resizeBackend = vi.fn();
     const { scheduler, fitAddon } = makeScheduler({
       term,
-      fitAddon: { fit: vi.fn(() => setDims(term, 100, 30)) } as unknown as FitAddon,
+      fitAddon: { fit: vi.fn(() => setDims(term, 100, 30)) } as unknown as TerminalFitter,
       repaint,
       resizeBackend,
     });
@@ -263,11 +262,11 @@ describe("terminal layout scheduler", () => {
     const repaint = vi.fn();
     const logger = vi.fn();
     const { scheduler, fitAddon } = makeScheduler({
-      term: { cols: 80, rows: 24, textarea } as unknown as Terminal,
+      term: { cols: 80, rows: 24, textarea } as unknown as TerminalEngine,
       fitAddon: {
         fit: vi.fn(),
         proposeDimensions: vi.fn(() => ({ cols: 80, rows: 24 })),
-      } as unknown as FitAddon,
+      } as unknown as TerminalFitter,
       compositionFrameScheduler,
       repaint,
       logger,
@@ -298,8 +297,8 @@ describe("terminal layout scheduler", () => {
     const textarea = document.createElement("textarea");
     const { compositionFrameScheduler, flushFrame } = createCompositionFrameScheduler();
     const { scheduler, fitAddon } = makeScheduler({
-      term: { cols: 80, rows: 24, textarea } as unknown as Terminal,
-      fitAddon: { fit: vi.fn(), proposeDimensions } as unknown as FitAddon,
+      term: { cols: 80, rows: 24, textarea } as unknown as TerminalEngine,
+      fitAddon: { fit: vi.fn(), proposeDimensions } as unknown as TerminalFitter,
       compositionFrameScheduler,
     });
 
@@ -316,7 +315,7 @@ describe("terminal layout scheduler", () => {
   it("still fits after IME recovery when proposed dimensions differ", () => {
     vi.useFakeTimers();
     const textarea = document.createElement("textarea");
-    const term = { cols: 80, rows: 24, textarea } as unknown as Terminal;
+    const term = { cols: 80, rows: 24, textarea } as unknown as TerminalEngine;
     const { compositionFrameScheduler, flushFrame } = createCompositionFrameScheduler();
     const repaint = vi.fn();
     const { scheduler, fitAddon } = makeScheduler({
@@ -324,7 +323,7 @@ describe("terminal layout scheduler", () => {
       fitAddon: {
         fit: vi.fn(() => setDims(term, 100, 30)),
         proposeDimensions: vi.fn(() => ({ cols: 100, rows: 30 })),
-      } as unknown as FitAddon,
+      } as unknown as TerminalFitter,
       compositionFrameScheduler,
       repaint,
     });
@@ -347,11 +346,11 @@ describe("terminal layout scheduler", () => {
     const { compositionFrameScheduler, flushFrame } = createCompositionFrameScheduler();
     const resizeBackend = vi.fn();
     const { scheduler, fitAddon } = makeScheduler({
-      term: { cols: 80, rows: 24, textarea } as unknown as Terminal,
+      term: { cols: 80, rows: 24, textarea } as unknown as TerminalEngine,
       fitAddon: {
         fit: vi.fn(),
         proposeDimensions: vi.fn(() => ({ cols: 80, rows: 24 })),
-      } as unknown as FitAddon,
+      } as unknown as TerminalFitter,
       compositionFrameScheduler,
       resizeBackend,
     });
@@ -370,7 +369,7 @@ describe("terminal layout scheduler", () => {
   it("can layout a visible inactive pane when explicitly allowed", () => {
     const onAfterLayout = vi.fn();
     const { scheduler, term, fitAddon } = makeScheduler({
-      term: { cols: 80, rows: 24, focus: vi.fn() } as unknown as Terminal,
+      term: { cols: 80, rows: 24, focus: vi.fn() } as unknown as TerminalEngine,
       isActive: () => false,
     });
 
@@ -436,14 +435,14 @@ describe("terminal layout scheduler", () => {
     ["an inactive pane (keeps allowInactive permission)", false, { allowInactive: true }],
   ] as const)("verify pass refits once on a dimension mismatch for %s", (_label, active, request) => {
     vi.useFakeTimers();
-    const term = { cols: 80, rows: 24 } as Terminal;
+    const term = { cols: 80, rows: 24 } as TerminalEngine;
     let proposed = { cols: 100, rows: 30 };
     const { scheduler, fitAddon } = makeScheduler({
       term,
       fitAddon: {
         fit: vi.fn(() => setDims(term, proposed.cols, proposed.rows)),
         proposeDimensions: vi.fn(() => proposed),
-      } as unknown as FitAddon,
+      } as unknown as TerminalFitter,
       isActive: () => active,
     });
 
@@ -465,14 +464,14 @@ describe("terminal layout scheduler", () => {
   it("debounces rapid backend resizes to leading and trailing sends", () => {
     vi.useFakeTimers();
     vi.setSystemTime(60_000);
-    const term = { cols: 80, rows: 24 } as Terminal;
+    const term = { cols: 80, rows: 24 } as TerminalEngine;
     const resizeBackend = vi.fn();
     const { scheduler } = makeScheduler({
       term,
       fitAddon: {
         fit: vi.fn(),
         proposeDimensions: vi.fn(() => ({ cols: term.cols, rows: term.rows })),
-      } as unknown as FitAddon,
+      } as unknown as TerminalFitter,
       resizeBackend,
     });
 
@@ -499,7 +498,7 @@ describe("terminal layout scheduler", () => {
   it("fits a mirror view without resizing the shared backend PTY", () => {
     const resizeBackend = vi.fn();
     const { scheduler, term, fitAddon } = makeScheduler({
-      term: { cols: 100, rows: 30 } as Terminal,
+      term: { cols: 100, rows: 30 } as TerminalEngine,
       getSessionId: () => "shared-session",
       canResizeBackend: () => false,
       resizeBackend,

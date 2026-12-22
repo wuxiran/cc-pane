@@ -1,8 +1,7 @@
 // 激活兜底：布局翻活时 refit，并为隐藏挂载的恢复标签补建延迟 PTY。
 // 从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）。effect 依赖与原实现逐项一致。
+import type { TerminalEngine, TerminalFitter } from "./engine/types";
 import { useEffect } from "react";
-import type { Terminal } from "@xterm/xterm";
-import type { FitAddon } from "@xterm/addon-fit";
 import { sessionRestoreService, terminalService, getRecoverySnapshot } from "@/services";
 import { ensureListeners } from "@/services/terminalService";
 import { getErrorMessage, toTerminalLaunchError } from "@/utils";
@@ -42,8 +41,8 @@ export interface UseTerminalDeferredRestoreParams {
   props: TerminalViewProps;
   terminalReady: boolean;
   drivesBackendPty: boolean;
-  terminalInstanceRef: RefValue<Terminal | null>;
-  fitAddonRef: RefValue<FitAddon | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
+  fitAddonRef: RefValue<TerminalFitter | null>;
   layoutSchedulerRef: RefValue<TerminalLayoutScheduler | null>;
   currentSessionIdRef: RefValue<string | null>;
   deferredRestoreRef: RefValue<boolean>;

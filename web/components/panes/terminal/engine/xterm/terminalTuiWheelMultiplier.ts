@@ -6,7 +6,7 @@ import {
   resolveTerminalTuiWheelReportCount,
   resolveTerminalWheelDirection,
   type TerminalTuiWheelDistanceState,
-} from "./terminalTuiWheelReports";
+} from "../../../terminalTuiWheelReports";
 
 /**
  * 给**自己处理滚动的全屏 TUI** 补足滚轮距离。

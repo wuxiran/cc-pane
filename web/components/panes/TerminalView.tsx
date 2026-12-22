@@ -1,13 +1,11 @@
+import type { TerminalDisposable, TerminalEngine, TerminalFitter, TerminalRendererController } from "./terminal/engine/types";
 import { useOwnershipView } from "./terminal/sessionOwnershipGuard";
 import { useShallow } from "zustand/react/shallow";
 import { TERMINAL_REBUILD_DISPLAY_EVENT, TERMINAL_REPAIR_DISPLAY_EVENT } from "./terminalFitEvents";
 import { isSecondaryTerminalView } from "./terminalViewOwnership";
 import type { TerminalResyncTrigger } from "@/components/panes/terminalResync";
 import { useRef, useEffect, useCallback, useMemo, useState, forwardRef, useImperativeHandle, type CSSProperties } from "react";
-// xterm 只作类型引用；构造器与 css 经 terminal/terminalXtermModules 动态装载。
-import type { Terminal, IDisposable } from "@xterm/xterm";
-import type { FitAddon } from "@xterm/addon-fit";
-import type { SerializeAddon } from "@/lib/vendor/xterm-serialize/SerializeAddon";
+// 终端只依赖引擎中立接口；xterm 构造器与 css 经 terminal/engine/xterm/xtermRuntime 动态装载。
 import { useTranslation } from "react-i18next";
 import { terminalService } from "@/services";
 import type { TerminalHiddenWriteBuffer } from "./terminalHiddenWriteBuffer";
@@ -38,7 +36,6 @@ import type { attachTerminalImeGuard } from "./terminalImeGuard";
 import { createTerminalWriteFlowControl } from "./terminalWriteFlowControl";
 import { resolveCliTool } from "./terminalLaunchIdentity";
 import type { TerminalLayoutScheduler } from "./terminalLayoutScheduler";
-import type { TerminalRendererController } from "./terminalRendererController";
 import { resolveTerminalRendererModeForSession } from "./terminalRenderer";
 import {
   getTerminalTheme,
@@ -69,7 +66,7 @@ import { findTabAcrossLayouts } from "@/stores/panes/crossLayoutSearch";
 import { findTerminalPane } from "@/lib/paneSessions";
 import { useTerminalDeferredRestore } from "./terminal/useTerminalDeferredRestore";
 import { useTerminalInstanceInit } from "./terminal/useTerminalInstanceInit";
-// 注意：@xterm/xterm/css/xterm.css 不再静态引入——它随 terminal/terminalXtermModules
+// 注意：@xterm/xterm/css/xterm.css 不再静态引入——它随 terminal/engine/xterm/xtermRuntime
 // 的动态 import 与 xterm JS 同 chunk 取回，在构造 Terminal 前就绪，加载完成后样式一致。
 
 import type { TerminalRendererMode, TerminalThemeMode } from "@/types";
@@ -136,19 +133,18 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
     const terminalFontSize = useTerminalWheelZoom(terminalRef, configuredTerminalFontSize, { initialFontSize: props.initialTerminalFontSize, persistenceKey: props.terminalZoomPersistenceKey });
     const terminalFontSizeRef = useRef(terminalFontSize);
     terminalFontSizeRef.current = terminalFontSize;
-    const terminalInstanceRef = useRef<Terminal | null>(null);
-    const fitAddonRef = useRef<FitAddon | null>(null);
+    const terminalInstanceRef = useRef<TerminalEngine | null>(null);
+    const fitAddonRef = useRef<TerminalFitter | null>(null);
     const [terminalReady, setTerminalReady] = useState(false);
     // 后台休眠（docs/71 §3.1）：epoch 自增触发 init effect 重跑——休眠态跳过构造、
     // 唤醒态全量重建。休眠/唤醒状态机在 useTerminalHibernation。
     const [instanceEpoch, setInstanceEpoch] = useState(0);
     const [rendererFailed, setRendererFailed] = useState(false);
     const rendererRecoveryRef = useRef<{ sessionId: string; attempts: number } | null>(null);
-    const serializeAddonRef = useRef<SerializeAddon | null>(null);
     const rendererControllerRef = useRef<TerminalRendererController | null>(null);
     const lastAppearanceFontRef = useRef<string | null>(null);
     const layoutSchedulerRef = useRef<TerminalLayoutScheduler | null>(null);
-    const onDataDisposableRef = useRef<IDisposable | null>(null);
+    const onDataDisposableRef = useRef<TerminalDisposable | null>(null);
     const resizeObserverRef = useRef<ResizeObserver | null>(null);
     const currentSessionIdRef = useRef<string | null>(null);
     const geometryEpochRef = useRef(0); const markExplicitGeometryChange = useCallback(() => { geometryEpochRef.current += 1; }, []);
@@ -168,7 +164,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
     const inputTraceRef = useRef<ReturnType<typeof attachTerminalInputTrace> | null>(null);
     const domInputFallbackRef = useRef<ReturnType<typeof attachTerminalDomInputFallback> | null>(null);
     const imeGuardRef = useRef<ReturnType<typeof attachTerminalImeGuard> | null>(null);
-    const parserDisposableRefs = useRef<IDisposable[]>([]);
+    const parserDisposableRefs = useRef<TerminalDisposable[]>([]);
     const writeFlowControlRef = useRef<ReturnType<typeof createTerminalWriteFlowControl> | null>(null);
     const atlasResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastDevicePixelRatioRef = useRef(
@@ -392,7 +388,6 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
     const { hibernatedStateRef, wakeStateRef, notifyVisibility } = useTerminalHibernation({
       terminalInstanceRef,
       currentSessionIdRef,
-      serializeAddonRef,
       hiddenWriteBufferRef,
       rendererControllerRef,
       isReconnectingRef,
@@ -485,7 +480,6 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
       doReconnect,
     } = useTerminalSessionCallbacks({
       terminalInstanceRef,
-      serializeAddonRef,
       layoutSchedulerRef,
       currentSessionIdRef,
       hiddenWriteBufferRef,
@@ -591,7 +585,6 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
           terminalInstanceRef,
           rendererControllerRef,
           fitAddonRef,
-          serializeAddonRef,
           writeFlowControlRef,
           trackedBufferTypeRef,
           focusReportModeRef,
@@ -616,7 +609,6 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
       terminalFontSizeRef,
       terminalInstanceRef,
       fitAddonRef,
-      serializeAddonRef,
       rendererControllerRef,
       terminalRendererModeRef,
       lastAppearanceFontRef,

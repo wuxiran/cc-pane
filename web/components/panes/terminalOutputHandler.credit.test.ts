@@ -3,18 +3,18 @@
 // 与 terminalOutputHandler.seq.test.ts（checkpoint 锚点账）刻意分开：两本账语义
 // 相反——锚点账在丢弃时禁拍（保守才安全），信用账在丢弃时照样归还（不还就卡死）。
 // 放一起容易被后来的改动"顺手统一"，那一统一就是生产事故。
+import type { TerminalEngine } from "./terminal/engine/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Terminal } from "@xterm/xterm";
 import { createTerminalOutputHandler } from "./terminalOutputHandler";
 import type { TerminalHiddenWriteBuffer } from "./terminalHiddenWriteBuffer";
 import { deliverTerminalDataWithDeferredCredit } from "./terminalDeliveryCredit";
 import { _resetSeqTrackersForTest } from "./terminalOutputSeqTracker";
 
-const fakeTerm = { buffer: { active: { type: "normal" } } } as unknown as Terminal;
+const fakeTerm = { buffer: { active: { type: "normal" } } } as unknown as TerminalEngine;
 
 interface HarnessOptions {
   visible: boolean;
-  term?: Terminal | null;
+  term?: TerminalEngine | null;
   /** 让 writeTerminalData 走失败分支。 */
   failWrite?: boolean;
   /** 不同步回调 onWritten，模拟写队列悬挂。 */

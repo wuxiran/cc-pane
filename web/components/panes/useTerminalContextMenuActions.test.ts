@@ -3,9 +3,9 @@
 // 背景（docs/73 + 2026-08-31 实测）：inline CLI（grok）收到重绘信号只补画底部
 // 活动区，历史归终端保管——裸 reset 对 inline 会话等于清空全部历史且不可恢复。
 // 用户后台切回花屏 → 被迫重置 → 历史全灭，就是这条链。
+import type { TerminalEngine } from "./terminal/engine/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
-import type { Terminal } from "@xterm/xterm";
 
 const toastWarning = vi.fn();
 vi.mock("@/components/ui/toast", () => ({
@@ -41,7 +41,7 @@ function setup(requestBufferResync?: () => Promise<boolean>) {
   const term = createTerm();
   const { result } = renderHook(() =>
     useTerminalContextMenuActions({
-      terminalRef: { current: term as unknown as Terminal },
+      terminalRef: { current: term as unknown as TerminalEngine },
       rendererControllerRef: { current: null },
       pasteRequestRef: { current: null },
       currentSessionIdRef: { current: "sess-1" },

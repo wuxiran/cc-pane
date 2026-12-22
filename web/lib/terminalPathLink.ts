@@ -1,4 +1,12 @@
-import type { IBufferLine, ILink, ILinkProvider, Terminal as XtermTerminal } from "@xterm/xterm";
+import type {
+  TerminalBufferLine,
+  TerminalEngine,
+  TerminalLink,
+  TerminalLinkProvider,
+} from "@/components/panes/terminal/engine/types";
+
+/** 链接识别只需读缓冲与列数（引擎中立）。 */
+type LinkHostTerminal = Pick<TerminalEngine, "buffer" | "cols">;
 
 export interface TerminalPathReference {
   text: string;
@@ -228,7 +236,7 @@ export function classifyOsc8TerminalLink(
   }
 }
 
-function lineEndsAtRightEdge(terminal: XtermTerminal, line: IBufferLine): boolean {
+function lineEndsAtRightEdge(terminal: LinkHostTerminal, line: TerminalBufferLine): boolean {
   const cell = terminal.buffer.active.getNullCell();
   for (let column = line.length - 1; column >= 0; column -= 1) {
     line.getCell(column, cell);
@@ -238,9 +246,9 @@ function lineEndsAtRightEdge(terminal: XtermTerminal, line: IBufferLine): boolea
   return false;
 }
 
-function getSoftWrappedChunks(terminal: XtermTerminal, viewportLine: number): BufferWindow {
+function getSoftWrappedChunks(terminal: LinkHostTerminal, viewportLine: number): BufferWindow {
   const buffer = terminal.buffer.active;
-  const lineCache = new Map<number, IBufferLine>();
+  const lineCache = new Map<number, TerminalBufferLine>();
   const getLine = (lineIndex: number) => {
     const cached = lineCache.get(lineIndex);
     if (cached) return cached;
@@ -288,7 +296,7 @@ function getSoftWrappedChunks(terminal: XtermTerminal, viewportLine: number): Bu
   return { chunks, truncatedStart, truncatedEnd };
 }
 
-function positionWithinLine(terminal: XtermTerminal, bufferLine: number, index: number) {
+function positionWithinLine(terminal: LinkHostTerminal, bufferLine: number, index: number) {
   const line = terminal.buffer.active.getLine(bufferLine);
   if (!line) return null;
   const cell = terminal.buffer.active.getNullCell();
@@ -312,7 +320,7 @@ function positionWithinLine(terminal: XtermTerminal, bufferLine: number, index: 
 }
 
 function bufferPosition(
-  terminal: XtermTerminal,
+  terminal: LinkHostTerminal,
   chunks: BufferChunk[],
   index: number,
   affinity: "start" | "end",
@@ -330,16 +338,16 @@ function bufferPosition(
   return null;
 }
 
-export class TerminalPathLinkProvider implements ILinkProvider {
+export class TerminalPathLinkProvider implements TerminalLinkProvider {
   constructor(
-    private readonly terminal: XtermTerminal,
+    private readonly terminal: LinkHostTerminal,
     private readonly onActivate: (reference: TerminalPathReference) => void,
     private readonly options: TerminalPathLinkOptions,
     private readonly isEnabled: () => boolean = () => true,
     private readonly validate?: TerminalPathLinkValidator,
   ) {}
 
-  provideLinks(viewportLine: number, callback: (links: ILink[] | undefined) => void): void {
+  provideLinks(viewportLine: number, callback: (links: TerminalLink[] | undefined) => void): void {
     if (!this.isEnabled()) {
       callback(undefined);
       return;
@@ -351,7 +359,7 @@ export class TerminalPathLinkProvider implements ILinkProvider {
       if (window.truncatedStart && reference.startIndex === 0) return false;
       return !window.truncatedEnd || reference.endIndex < source.length;
     });
-    const entries = candidates.flatMap((reference): Array<{ link: ILink; reference: TerminalPathLink }> => {
+    const entries = candidates.flatMap((reference): Array<{ link: TerminalLink; reference: TerminalPathLink }> => {
       const start = bufferPosition(this.terminal, chunks, reference.startIndex, "start");
       const end = bufferPosition(this.terminal, chunks, reference.endIndex, "end");
       if (!start || !end) return [];

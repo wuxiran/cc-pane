@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
-import { Unicode11Addon } from "@xterm/addon-unicode11";
-import "@xterm/xterm/css/xterm.css";
+// 逃生口：诊断台刻意绕过 TerminalEngine，直接驱动裸 xterm + 生产 WebGL 控制器
+// （它要复现的正是 xterm WebGL 图集问题）。xterm 细节全在 engine/xterm/webglLabTerminal.ts。
 import {
-  createTerminalRendererController,
-  type TerminalRendererController,
-  type TerminalRendererDiagnostics,
-} from "@/components/panes/terminalRendererController";
+  makeWebglLabTerminal,
+  type WebglLabTerminalHandle as TermHandle,
+} from "@/components/panes/terminal/engine/xterm/webglLabTerminal";
+import type { TerminalRendererDiagnostics } from "@/components/panes/terminal/engine/types";
 import { captureGpuDiagnostics, type GpuDiagnostics } from "@/utils/gpuDiagnostics";
 import { parseCast, type TerminalCast } from "@/utils/terminalCast";
 
@@ -26,36 +25,10 @@ const DEFAULT_FONT =
 
 type ReplayState = "idle" | "playing" | "paused" | "done";
 
-interface TermHandle {
-  term: Terminal;
-  controller: TerminalRendererController;
-  hostEl: HTMLDivElement;
-}
-
-function noopLogger() {
-  /* 诊断台不需要把渲染器日志外发 */
-}
+const LAB_THEME = { background: "#0b0e14", foreground: "#d7dae0" };
 
 function makeTerm(host: HTMLDivElement, font: string, fontSize: number, cols: number, rows: number): TermHandle {
-  const term = new Terminal({
-    cols,
-    rows,
-    fontFamily: font,
-    fontSize,
-    allowProposedApi: true,
-    scrollback: 2000,
-    theme: { background: "#0b0e14", foreground: "#d7dae0" },
-  });
-  const unicode11 = new Unicode11Addon();
-  term.loadAddon(unicode11);
-  term.unicode.activeVersion = "11";
-  term.open(host);
-  const controller = createTerminalRendererController({
-    term,
-    logger: noopLogger,
-    onRendererChanged: () => {},
-  });
-  return { term, controller, hostEl: host };
+  return makeWebglLabTerminal(host, font, fontSize, cols, rows, LAB_THEME);
 }
 
 /** 生成 N 个互不相同的 CJK 字形（撑爆字形图集，复现「用量触发」的花屏） */

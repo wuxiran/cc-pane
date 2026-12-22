@@ -1,7 +1,7 @@
 // 终端输入装配（F2 拖放/粘贴 + 文本域集成 + 自定义键）从 useTerminalInstanceInit
 // 抽离，保持初始化 hook 在行数红线内。逻辑与原内联块逐行等价：
 // 拖放、粘贴、原生菜单/文本域、IME 守卫与快捷键拦截集中在此装配。
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./engine/types";
 import type { TFunction } from "i18next";
 import { toast } from "@/components/ui/toast";
 import { createTerminalPasteHandlers } from "./terminalPaste";
@@ -21,7 +21,7 @@ export interface TerminalInputIntegrationParams {
   /** 仅按真值判定运行时类型（ssh/wsl）；与 TerminalViewProps 结构兼容。 */
   props: { ssh?: unknown; wsl?: unknown };
   t: TFunction<"panes">;
-  term: Terminal;
+  term: TerminalEngine;
   debugLog: (event: string, payload?: Record<string, unknown>) => void;
   getHost: () => HTMLDivElement | null;
   isMounted: () => boolean;

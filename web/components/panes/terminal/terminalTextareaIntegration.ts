@@ -1,7 +1,7 @@
 // textarea 集成：原生菜单压制、焦点上报、粘贴事件、输入诊断/trace、
 // DOM 兜底与 IME 守卫的装配。从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）；
 // 各诊断句柄仍写回调用方持有的 ref，清理顺序与原 cleanup() 完全一致。
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./engine/types";
 import { useShortcutsStore } from "@/stores";
 import { terminalService } from "@/services";
 import { TERMINAL_APP_MENU_PASTE_EVENT } from "@/utils/appMenuPaste";
@@ -27,7 +27,7 @@ interface RefValue<T> {
 }
 
 export interface TerminalTextareaIntegrationDeps {
-  term: Terminal;
+  term: TerminalEngine;
   host: HTMLDivElement;
   debugLog: (event: string, payload?: Record<string, unknown>) => void;
   pasteTerminalPayload: (clipboardData?: DataTransfer | null) => void;

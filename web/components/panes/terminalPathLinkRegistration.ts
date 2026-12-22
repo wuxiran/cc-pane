@@ -1,4 +1,4 @@
-import type { IDisposable, Terminal } from "@xterm/xterm";
+import type { TerminalDisposable, TerminalEngine } from "./terminal/engine/types";
 import type { TFunction } from "i18next";
 import { toast } from "@/components/ui/toast";
 
@@ -149,7 +149,7 @@ export function createTerminalPathLinkIntegration(
       },
     },
     /** 本地会话注册路径链接；SSH 会话（远端路径本机打不开）改注册 localhost 预览链接。 */
-    register: (terminal: Terminal): IDisposable =>
+    register: (terminal: TerminalEngine): TerminalDisposable =>
       isSsh()
         ? terminal.registerLinkProvider(new LocalhostPreviewLinkProvider(terminal, preview, previewEnabled))
         : terminal.registerLinkProvider(new TerminalPathLinkProvider(terminal, activate, options, isEnabled, validate)),

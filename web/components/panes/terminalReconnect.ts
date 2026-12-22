@@ -1,5 +1,5 @@
-import type { Terminal } from "@xterm/xterm";
 
+import type { TerminalEngine } from "./terminal/engine/types";
 import { getErrorMessage } from "@/utils";
 
 interface RefValue<T> {
@@ -7,7 +7,7 @@ interface RefValue<T> {
 }
 
 interface ReconnectTerminalSessionOptions {
-  terminalInstanceRef: RefValue<Terminal | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
   isReconnectingRef: RefValue<boolean>;
   isDisconnectedRef: RefValue<boolean>;
   currentSessionIdRef: RefValue<string | null>;

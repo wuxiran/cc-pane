@@ -1,4 +1,4 @@
-import type { IDisposable, Terminal } from "@xterm/xterm";
+import type { TerminalDisposable, TerminalEngine } from "../components/panes/terminal/engine/types";
 
 type Kind = "key" | "composition-update" | "composition-commit" | "data-to-parsed-render";
 interface Sample {
@@ -12,7 +12,7 @@ interface Sample {
   parsedRenderMs?: number;
 }
 interface ProbeOptions {
-  terminals?: Array<Pick<Terminal, "textarea" | "onData" | "onRender" | "onWriteParsed">>;
+  terminals?: Array<Pick<TerminalEngine, "textarea" | "onData" | "onRender" | "onWriteParsed">>;
   durationMs?: number;
   capacity?: number;
 }
@@ -117,7 +117,7 @@ function attachGeometryTiming(state: ProbeState) {
 
 function attachTerminal(state: ProbeState, term: ObservedTerminal) {
   let waiting: Array<{ sample: Sample; parsed: boolean }> = [];
-  const disposables: IDisposable[] = [];
+  const disposables: TerminalDisposable[] = [];
   disposables.push(term.onData(() => {
     const input = term.textarea && state.lastInput.get(term.textarea);
     const at = performance.now();

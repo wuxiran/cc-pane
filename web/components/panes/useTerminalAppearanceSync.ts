@@ -1,18 +1,17 @@
+import type { TerminalEngine, TerminalRendererController } from "./terminal/engine/types";
 import { bindTerminalFontIfPending, remeasureTerminalCharSize } from "./terminalCharSize";
 import { useEffect, useRef } from "react";
-import type { Terminal } from "@xterm/xterm";
 
 import { applyTerminalElementTheme, waitForTerminalFont } from "./terminalViewHelpers";
 import type { TerminalThemePalette } from "./terminalTheme";
 import type { TerminalLayoutScheduler } from "./terminalLayoutScheduler";
-import type { TerminalRendererController } from "./terminalRendererController";
 
 interface RefValue<T> {
   current: T;
 }
 
 interface UseTerminalAppearanceSyncOptions {
-  terminalInstanceRef: RefValue<Terminal | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
   layoutSchedulerRef: RefValue<TerminalLayoutScheduler | null>;
   rendererControllerRef: RefValue<TerminalRendererController | null>;
   /** 构造时播种的字体签名基线（`${fontSize}|${fontFamily}`）。 */

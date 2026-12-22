@@ -1,5 +1,5 @@
-import type { Terminal } from "@xterm/xterm";
 
+import type { TerminalEngine } from "./terminal/engine/types";
 import { getErrorMessage } from "@/utils";
 import { detectAlternateBufferTransitions } from "./terminalBufferMode";
 import {
@@ -21,7 +21,7 @@ interface RefValue<T> {
 export interface CreateTerminalOutputHandlerOptions {
   /** 事件源会话 id：日志归因 + seq 记账（noteWritten/invalidate）的键。 */
   sessionId: string;
-  terminalRef: RefValue<Terminal | null>;
+  terminalRef: RefValue<TerminalEngine | null>;
   hiddenWriteBufferRef: RefValue<TerminalHiddenWriteBuffer | null>;
   /** 本终端当前是否值得渲染（可见 且 所在布局是当前布局）。 */
   isRenderVisible: () => boolean;
@@ -40,7 +40,7 @@ export interface CreateTerminalOutputHandlerOptions {
 }
 
 interface FlushHiddenOutputBeforeExitOptions {
-  term: Pick<Terminal, "writeln">;
+  term: Pick<TerminalEngine, "writeln">;
   exitCode: number;
   hiddenWriteBuffer: TerminalHiddenWriteBuffer | null;
   writeTerminalData: (data: string, onWritten?: () => void) => Promise<void>;

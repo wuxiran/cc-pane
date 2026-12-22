@@ -1,6 +1,6 @@
 // 重同步闸门期的实时输出与快照对账（端到端走 bindTerminalSessionCallbacks）。
+import type { TerminalEngine } from "./terminal/engine/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Terminal } from "@xterm/xterm";
 import type { TerminalRecoverySnapshot } from "@/types";
 
 const service = vi.hoisted(() => ({
@@ -57,7 +57,7 @@ async function bind(overrides: BindOverrides = {}) {
   const term = { reset: vi.fn(() => writes.push("<reset>")), buffer: { active: { type: "normal" } } };
   overrides.prepareTerm?.(term);
   await bindTerminalSessionCallbacks("s-gate", {
-    terminalInstanceRef: { current: term as unknown as Terminal },
+    terminalInstanceRef: { current: term as unknown as TerminalEngine },
     hiddenWriteBufferRef: { current: null },
     layoutSchedulerRef: { current: null },
     outputUnsubRef: { current: null },

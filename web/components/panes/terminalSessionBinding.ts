@@ -1,5 +1,5 @@
-import type { Terminal } from "@xterm/xterm";
 
+import type { TerminalEngine } from "./terminal/engine/types";
 import type { TerminalResyncTrigger } from "./terminalResync";
 import { registerCheckpointRequest } from "@/services/terminalCheckpoint";
 import { getRecoverySnapshot } from "@/services/terminalRecovery";
@@ -32,7 +32,7 @@ export interface PendingSessionExit {
 }
 
 interface CreateTerminalExitHandlerOptions {
-  terminalInstanceRef: RefValue<Terminal | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
   hiddenWriteBufferRef: RefValue<TerminalHiddenWriteBuffer | null>;
   writeTerminalData: (data: string, onWritten?: () => void) => Promise<void>;
   syncTrackedBufferType: (reason: string) => void;
@@ -86,9 +86,9 @@ export function createTerminalExitHandler({
 }
 
 export interface BindTerminalSessionCallbacksOptions {
-  terminalInstanceRef: RefValue<Terminal | null>;
-  /** 拍照用 serialize addon（M3b-2 daemon 补拍触发点）；不传 = 本视图不响应补拍。 */
-  serializeAddonRef?: RefValue<CheckpointSerializer | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
+  /** 拍照来源（TerminalEngine.snapshot，M3b-2 daemon 补拍触发点）；不传 = 本视图不响应补拍。 */
+  snapshotSourceRef?: RefValue<CheckpointSerializer | null>;
   hiddenWriteBufferRef: RefValue<TerminalHiddenWriteBuffer | null>;
   layoutSchedulerRef: RefValue<TerminalLayoutScheduler | null>;
   outputUnsubRef: RefValue<(() => void) | null>;
@@ -222,7 +222,7 @@ export async function bindTerminalSessionCallbacks(
   sessionId: string,
   {
     terminalInstanceRef,
-    serializeAddonRef,
+    snapshotSourceRef,
     hiddenWriteBufferRef,
     layoutSchedulerRef,
     outputUnsubRef,
@@ -429,7 +429,7 @@ export async function bindTerminalSessionCallbacks(
     void captureAndUploadCheckpoint(
       sessionId,
       terminalInstanceRef.current,
-      serializeAddonRef?.current ?? null,
+      snapshotSourceRef?.current ?? null,
       { reason: "daemon-request" },
     );
   });

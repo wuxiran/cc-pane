@@ -21,7 +21,7 @@ function makeTerm() {
   return {
     focus: vi.fn(),
     paste: vi.fn(),
-  } as unknown as import("@xterm/xterm").Terminal & {
+  } as unknown as import("./engine/types").TerminalEngine & {
     focus: ReturnType<typeof vi.fn>;
     paste: ReturnType<typeof vi.fn>;
   };

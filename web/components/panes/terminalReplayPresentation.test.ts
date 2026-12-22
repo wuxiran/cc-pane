@@ -1,3 +1,4 @@
+import type { TerminalEngine, TerminalFitter } from "./terminal/engine/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   _setPresentationWatchdogMsForTest,
@@ -9,8 +10,6 @@ import {
 } from "./terminalReplayPresentation";
 import { createTerminalLayoutScheduler } from "./terminalLayoutScheduler";
 import { createTerminalWriteFlowControl } from "./terminalWriteFlowControl";
-import type { Terminal } from "@xterm/xterm";
-import type { FitAddon } from "@xterm/addon-fit";
 
 function deferred() {
   let resolve!: () => void;
@@ -174,8 +173,8 @@ describe("static replay presentation", () => {
     host.getBoundingClientRect = element.getBoundingClientRect;
     const fit = { fit: vi.fn(), proposeDimensions: () => ({ cols: 80, rows: 20 }) };
     const scheduler = createTerminalLayoutScheduler({
-      getTerminal: () => Object.assign(term, { cols: 80 }) as unknown as Terminal,
-      getHost: () => host, getFitAddon: () => fit as unknown as FitAddon,
+      getTerminal: () => Object.assign(term, { cols: 80 }) as unknown as TerminalEngine,
+      getHost: () => host, getFitAddon: () => fit as unknown as TerminalFitter,
       getSessionId: () => "s1", isActive: () => true,
       repaint: vi.fn(), resizeBackend: vi.fn(), logger: vi.fn(),
     });

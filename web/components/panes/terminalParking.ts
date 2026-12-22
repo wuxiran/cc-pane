@@ -9,7 +9,7 @@
  * `replayHibernationWake` 见 wakeData() 为 null 即走 `replayFromSnapshot`
  * （checkpoint + delta，带几何）。进度 / 等待输入 / 完成信号由后端解析，不受影响。
  */
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./terminal/engine/types";
 import {
   inputBlocksHibernation,
   useTerminalInputActivityStore,
@@ -44,7 +44,7 @@ export function createParkedTerminalState({
 }
 
 export interface ParkTerminalContext {
-  terminalInstanceRef: RefValue<Pick<Terminal, "cols" | "rows"> | null>;
+  terminalInstanceRef: RefValue<Pick<TerminalEngine, "cols" | "rows"> | null>;
   currentSessionIdRef: RefValue<string | null>;
   hibernatedStateRef: RefValue<HibernatedTerminalState | null>;
   isReconnectingRef: RefValue<boolean>;

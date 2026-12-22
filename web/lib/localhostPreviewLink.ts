@@ -1,4 +1,12 @@
-import type { IBufferLine, ILink, ILinkProvider, Terminal as XtermTerminal } from "@xterm/xterm";
+import type {
+  TerminalBufferLine,
+  TerminalEngine,
+  TerminalLink,
+  TerminalLinkProvider,
+} from "@/components/panes/terminal/engine/types";
+
+/** 链接识别只需读缓冲与列数（引擎中立）。 */
+type LinkHostTerminal = Pick<TerminalEngine, "buffer" | "cols">;
 
 /**
  * 远程（SSH）终端输出里的回环地址链接：`localhost:3000`、`http://127.0.0.1:5173/app`、
@@ -66,7 +74,7 @@ export function localPreviewUrl(link: Pick<LocalhostPreviewLink, "scheme" | "pat
 }
 
 /** 字符串下标 → 1 基列号（宽字符占两列，组合字符串占多个下标）。 */
-function columnIndex(terminal: XtermTerminal, line: IBufferLine): number[] {
+function columnIndex(terminal: LinkHostTerminal, line: TerminalBufferLine): number[] {
   const cell = terminal.buffer.active.getNullCell();
   const columns: number[] = [];
   for (let column = 0; column < line.length; column += 1) {
@@ -79,14 +87,14 @@ function columnIndex(terminal: XtermTerminal, line: IBufferLine): number[] {
 }
 
 /** 单行扫描即可：dev server 的地址行很短，不需要像路径链接那样拼接软折行。 */
-export class LocalhostPreviewLinkProvider implements ILinkProvider {
+export class LocalhostPreviewLinkProvider implements TerminalLinkProvider {
   constructor(
-    private readonly terminal: XtermTerminal,
+    private readonly terminal: LinkHostTerminal,
     private readonly onActivate: (link: LocalhostPreviewLink) => void,
     private readonly isEnabled: () => boolean,
   ) {}
 
-  provideLinks(viewportLine: number, callback: (links: ILink[] | undefined) => void): void {
+  provideLinks(viewportLine: number, callback: (links: TerminalLink[] | undefined) => void): void {
     const line = this.isEnabled() ? this.terminal.buffer.active.getLine(viewportLine - 1) : undefined;
     if (!line) {
       callback(undefined);
@@ -95,7 +103,7 @@ export class LocalhostPreviewLinkProvider implements ILinkProvider {
     const text = line.translateToString(true);
     const found = findLocalhostPreviewLinks(text);
     const columns = found.length > 0 ? columnIndex(this.terminal, line) : [];
-    const links = found.flatMap((link): ILink[] => {
+    const links = found.flatMap((link): TerminalLink[] => {
       const start = columns[link.startIndex];
       const end = columns[link.endIndex - 1];
       if (start === undefined || end === undefined) return [];

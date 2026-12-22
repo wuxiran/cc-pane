@@ -3,8 +3,8 @@
 // 见 web/test/lineRatchet.test.ts），与同目录既有的 terminalXxx.ts 一脉。
 //
 // 判据：只依赖入参与全局单例、不碰组件内 ref/state 的才放这里。
+import type { TerminalEngine } from "./terminal/engine/types";
 import { invoke } from "@tauri-apps/api/core";
-import type { Terminal } from "@xterm/xterm";
 
 import { terminalService } from "@/services";
 import { isTauriRuntime } from "@/services/runtime";
@@ -153,7 +153,7 @@ export function writeTerminalReply(
 }
 
 export function applyTerminalElementTheme(
-  term: Terminal | null,
+  term: TerminalEngine | null,
   theme: TerminalThemePalette,
 ) {
   if (!term?.element) return;

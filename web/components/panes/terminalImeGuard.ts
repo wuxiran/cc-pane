@@ -1,11 +1,11 @@
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./terminal/engine/types";
 import { summarizeTerminalInputData, type TerminalInputTraceLogger } from "./terminalInputTrace";
 
 const SELECTION_SPACE_SUPPRESS_MS = 250;
 const SELECTION_SPACE_FOLLOWUP_SUPPRESS_MS = 100;
 const SKIPPED_COMPOSITION_KEYDOWN_MS = 1000;
 
-type TerminalInputTarget = Pick<Terminal, "input">;
+type TerminalInputTarget = Pick<TerminalEngine, "input">;
 
 interface TerminalImeGuardOptions {
   textarea: HTMLTextAreaElement;

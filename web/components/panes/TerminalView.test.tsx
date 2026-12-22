@@ -19,7 +19,7 @@ import {
 import { useTabViewStateStore } from "@/stores/useTabViewStateStore";
 import { historyService, sessionRestoreService, terminalService } from "@/services";
 import { getRecoverySnapshot as getRecoverySnapshotFn } from "@/services/terminalRecovery";
-import { createTerminalRendererController } from "./terminalRendererController";
+import { createTerminalRendererController } from "./terminal/engine/xterm/terminalRendererController";
 import { createTerminalLayoutScheduler } from "./terminalLayoutScheduler";
 import { TERMINAL_FIT_ALL_EVENT } from "./terminalFitEvents";
 import { terminalRestoreLaunchQueue } from "./terminalRestoreQueue";
@@ -149,7 +149,7 @@ vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 /* heavy collaborator mocks                                            */
 /* ------------------------------------------------------------------ */
 
-vi.mock("./terminalRendererController", () => ({
+vi.mock("./terminal/engine/xterm/terminalRendererController", () => ({
   createTerminalRendererController: vi.fn(() => ({
     configure: vi.fn(),
     dispose: vi.fn(),

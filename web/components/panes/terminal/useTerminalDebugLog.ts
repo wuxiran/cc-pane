@@ -1,9 +1,8 @@
 // dev 侧 terminal-debug 事件日志。从 TerminalView.tsx 拆出（纯代码移动，逻辑不变）。
+import type { TerminalEngine, TerminalRendererController } from "./engine/types";
 import { useCallback } from "react";
-import type { Terminal } from "@xterm/xterm";
 import { devDebugLog } from "@/utils/devLogger";
 import { logInfoSafe } from "@/services/runtime";
-import type { TerminalRendererController } from "../terminalRendererController";
 import type { CliTool } from "@/types";
 
 const TERMINAL_DEBUG = import.meta.env.DEV;
@@ -66,7 +65,7 @@ export interface UseTerminalDebugLogParams {
   debugInstanceIdRef: RefValue<string>;
   currentSessionIdRef: RefValue<string | null>;
   rendererControllerRef: RefValue<TerminalRendererController | null>;
-  terminalInstanceRef: RefValue<Terminal | null>;
+  terminalInstanceRef: RefValue<TerminalEngine | null>;
 }
 
 export function useTerminalDebugLog({

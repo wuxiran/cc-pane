@@ -1,5 +1,5 @@
+import type { TerminalEngine, TerminalRendererController } from "./terminal/engine/types";
 import { useCallback } from "react";
-import type { Terminal } from "@xterm/xterm";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/components/ui/toast";
@@ -10,14 +10,13 @@ import { getErrorMessage } from "@/utils";
 import { buildTerminalExportFileName, serializeTerminalBuffer } from "./terminalBufferSnapshot";
 import { copyTerminalSelection } from "./terminalClipboard";
 import { requestTerminalFitAll } from "./terminalFitEvents";
-import type { TerminalRendererController } from "./terminalRendererController";
 
 interface RefValue<T> {
   current: T;
 }
 
 interface UseTerminalContextMenuActionsOptions {
-  terminalRef: RefValue<Terminal | null>;
+  terminalRef: RefValue<TerminalEngine | null>;
   rendererControllerRef: RefValue<TerminalRendererController | null>;
   pasteRequestRef: RefValue<(() => void) | null>;
   currentSessionIdRef: RefValue<string | null>;

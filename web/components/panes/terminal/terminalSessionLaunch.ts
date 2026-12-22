@@ -1,6 +1,6 @@
 // 后端会话创建/挂接：冷恢复回放、attach 既有会话、restore 队列化创建、
 // 失败降级文案。从 TerminalView.tsx 的 init effect 拆出（纯代码移动，逻辑不变）。
-import type { Terminal } from "@xterm/xterm";
+import type { TerminalEngine } from "./engine/types";
 import { sessionRestoreService, terminalService, getRecoverySnapshot } from "@/services";
 import { ensureListeners } from "@/services/terminalService";
 import { getErrorMessage, toTerminalLaunchError } from "@/utils";
@@ -47,7 +47,7 @@ interface RefValue<T> {
 
 export interface LaunchTerminalSessionDeps {
   props: TerminalViewProps;
-  term: Terminal;
+  term: TerminalEngine;
   slot: TerminalSlotHolder;
   isMounted: () => boolean;
   initGeometryEpoch: number;
