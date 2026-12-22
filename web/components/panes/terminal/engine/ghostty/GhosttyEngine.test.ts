@@ -244,4 +244,29 @@ describe("GhosttyEngine (real ghostty-web + WASM)", () => {
     engine.options.theme = { ...DARK_TERMINAL_THEME, background: "#000000" };
     expect(engine.options.theme?.background).toBe("#000000");
   });
+
+  it("keeps the viewport on the same lines while output arrives, and returns to bottom on input", async () => {
+    const engine = open(20, 3);
+    for (let i = 0; i < 10; i++) await writeAndWait(engine, `row${i}\r\n`);
+    engine.scrollToLine(2);
+    expect(engine.buffer.active.viewportY).toBe(2);
+    await writeAndWait(engine, "more\r\nlines\r\n");
+    expect(engine.buffer.active.viewportY).toBe(2);
+    engine.input("x", true);
+    expect(engine.buffer.active.viewportY).toBe(engine.buffer.active.baseY);
+    engine.scrollToLine(2);
+    await writeAndWait(engine, "\x1b[?1049h");
+    expect(engine.raw.getViewportY()).toBe(0);
+  });
+
+  it("applies the whole backlog before snapshot and resize", () => {
+    const engine = open(40, 6);
+    for (let i = 0; i < 400; i++) engine.write(`${"x".repeat(1024)}\r\n`);
+    engine.write("THE-END");
+    expect(engine.snapshot()).toContain("THE-END");
+    for (let i = 0; i < 400; i++) engine.write(`${"y".repeat(1024)}\r\n`);
+    engine.write("AFTER");
+    engine.resize(50, 6);
+    expect(lines(engine).join("\n")).toContain("AFTER");
+  });
 });
