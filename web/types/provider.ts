@@ -242,6 +242,8 @@ export interface Provider {
   nativeOverrides?: NativeOverrides;
   /** 只读本地数据的提醒开关；缺省 = 全开。不带它保存时后端沿用已存的值。 */
   alerts?: import("./providerAlerts").ProviderAlerts | null;
+  /** 用这个供应商启动时替换的可执行程序：CLI id（如 claude）→ 命令名或路径。 */
+  launchCommands?: Record<string, string>;
 }
 
 /** 供应商的默认账号（`defaultAccountId` 失效时退回第一个）。 */

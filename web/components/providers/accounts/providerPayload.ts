@@ -107,6 +107,7 @@ export function buildProviderPayload(
     nativeOverrides: form.nativeOverrides,
     ...(source ? { source } : {}),
     alerts: form.alerts,
+    launchCommands: launchCommandsPayload(form.launchCommands),
   };
   if (!manageAccounts) return provider;
   return {
@@ -115,4 +116,9 @@ export function buildProviderPayload(
     accounts: accountsForSave(form),
     defaultAccountId: effectiveDefaultAccountId(form),
   };
+}
+
+/** 去掉空白命令；后端同样会 trim，这里只是不把空值存进去。 */
+function launchCommandsPayload(commands: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(commands).map(([cli, command]) => [cli, command.trim()]).filter(([, command]) => command));
 }

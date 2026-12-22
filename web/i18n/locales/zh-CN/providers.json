@@ -659,6 +659,10 @@
     "groups": "Magpie 路由组（实时）",
     "models": "Magpie 模型（实时）"
   },
+  "launchCommand": {
+    "label": "{{cli}} 启动命令",
+    "hint": "用这个供应商启动 {{cli}} 时改用的命令或路径（如包了一层的启动器）。留空则沿用「设置 → CLI 启动命令」或默认的 {{cli}}。只影响新启动的本机会话。"
+  },
   "alerts": {
     "title": "提醒",
     "cacheLow": "缓存命中率偏低",

@@ -434,6 +434,10 @@ pub struct Provider {
     /// 只读本地数据的提醒开关。缺省 = 全开；更新时不带它就沿用已存的值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerts: Option<ProviderAlerts>,
+    /// 用这个供应商启动时替换的可执行程序：CLI id（如 `claude`）→ 命令名或路径。
+    /// 用于账号切换器之类包了一层的启动器；没填就沿用「设置 → CLI 启动器」或默认命令。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub launch_commands: std::collections::BTreeMap<String, String>,
 }
 
 /// 供应商级提醒：只看本地会话日志和已有的纯度检测结果，不发请求、不改 CLI 环境。
@@ -463,6 +467,14 @@ impl Default for ProviderAlerts {
 }
 
 impl Provider {
+    /// 这个供应商为某个 CLI 指定的启动命令（已去空白，空串视为没填）。
+    pub fn launch_command_for(&self, cli_tool_id: &str) -> Option<&str> {
+        self.launch_commands
+            .get(cli_tool_id)
+            .map(|command| command.trim())
+            .filter(|command| !command.is_empty())
+    }
+
     /// 这个类型的「主接口」：旧 `base_url` 迁移后放进它，兼容视图也镜像它。
     pub fn primary_endpoint_kind(&self) -> EndpointKind {
         match self.provider_type {
