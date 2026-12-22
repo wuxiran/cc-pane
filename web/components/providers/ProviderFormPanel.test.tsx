@@ -499,4 +499,19 @@ describe("ProviderFormPanel", () => {
     await user.click(screen.getByRole("button", { name: i18n.t("common:discardChanges") }));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
+  it("saves a per-provider launch command for the provider's CLI and keeps an existing one", async () => {
+    const user = userEvent.setup();
+    const actions = renderEdit(makeProvider({ launchCommands: { claude: "wrapper-a" } }));
+
+    const input = screen.getByTestId("provider-launch-command") as HTMLInputElement;
+    expect(input.value).toBe("wrapper-a");
+    await user.clear(input);
+    await user.type(input, "  wrapper-b ");
+    await clickSave(user);
+    await waitFor(() => {
+      expect(actions.updateProvider).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "p-1", launchCommands: { claude: "wrapper-b" } })
+      );
+    });
+  });
 });

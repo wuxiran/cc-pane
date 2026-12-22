@@ -32,6 +32,8 @@ export interface FormState {
   nativeOverrides: NativeOverrides;
   /** 缓存低 / 提示词注入提醒，默认全开。 */
   alerts: ProviderAlerts;
+  /** 启动命令覆盖（CLI id → 命令）。 */
+  launchCommands: Record<string, string>;
 }
 
 export const emptyForm: FormState = {
@@ -52,6 +54,7 @@ export const emptyForm: FormState = {
   defaultAccountId: null,
   nativeOverrides: {},
   alerts: DEFAULT_PROVIDER_ALERTS,
+  launchCommands: {},
 };
 
 /** 根据当前 Tab 推导手动创建时的默认 ProviderType */
@@ -116,6 +119,7 @@ export function formFromProvider(seed: Provider, asCopy = false): FormState {
     defaultAccountId: asCopy ? null : seed.defaultAccountId ?? null,
     nativeOverrides: { ...(seed.nativeOverrides ?? {}) },
     alerts: providerAlerts(seed),
+    launchCommands: { ...(seed.launchCommands ?? {}) },
   };
 }
 

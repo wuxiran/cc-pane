@@ -271,12 +271,14 @@ impl TerminalService {
                 .provider
                 .clone()
                 .map(|provider| to_cli_provider(provider, &provider_launch_env)),
-            executable_override: self
-                .settings_service
-                .get_settings()
-                .cli_launchers
-                .command_for(cli_tool.as_id())
-                .map(str::to_string),
+            executable_override: super::launch_options::effective_executable_override(
+                provider_plan.provider.as_ref(),
+                cli_tool.as_id(),
+                self.settings_service
+                    .get_settings()
+                    .cli_launchers
+                    .command_for(cli_tool.as_id()),
+            ),
             adapter_options,
             resume_id: resume_id.map(str::to_string),
             issued_session_id: None,

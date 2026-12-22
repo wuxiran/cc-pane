@@ -4415,3 +4415,33 @@ fn test_ssh_session_options_include_keepalive_and_timeout() {
         .windows(2)
         .any(|pair| pair[0] == "-o" && pair[1] == "TCPKeepAlive=yes"));
 }
+
+#[test]
+fn provider_launch_command_overrides_the_global_launcher_for_its_cli() {
+    use super::launch_options::effective_executable_override;
+    let mut provider = Provider {
+        id: "wrapped".to_string(),
+        ..Provider::default()
+    };
+    provider
+        .launch_commands
+        .insert("claude".to_string(), " claude-wrapper ".to_string());
+
+    assert_eq!(
+        effective_executable_override(Some(&provider), "claude", Some("global-claude")),
+        Some("claude-wrapper".to_string())
+    );
+    // 别的 CLI 不受影响，退回全局覆盖 / 默认命令。
+    assert_eq!(
+        effective_executable_override(Some(&provider), "codex", Some("global-codex")),
+        Some("global-codex".to_string())
+    );
+    assert_eq!(
+        effective_executable_override(Some(&provider), "codex", None),
+        None
+    );
+    assert_eq!(
+        effective_executable_override(None, "claude", Some("global-claude")),
+        Some("global-claude".to_string())
+    );
+}

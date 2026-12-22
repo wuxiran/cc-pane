@@ -1405,3 +1405,31 @@ fn config_profile_filters_invalid_env_keys_and_rejects_too_many_items() {
     std::fs::write(&config_file, serde_json::json!({ "env": env }).to_string()).unwrap();
     assert!(ProviderService::parse_env_config_file(&config_file).is_err());
 }
+
+#[test]
+fn normalizes_launch_commands_and_rejects_bad_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = new_service(&dir);
+    let mut provider = make_provider("launcher", false);
+    provider.launch_commands = [
+        ("claude".to_string(), "  claude-wrapper  ".to_string()),
+        ("codex".to_string(), "   ".to_string()),
+    ]
+    .into_iter()
+    .collect();
+    service.add_provider(provider).unwrap();
+    let stored = service.get_provider("launcher").unwrap();
+    assert_eq!(stored.launch_command_for("claude"), Some("claude-wrapper"));
+    assert!(!stored.launch_commands.contains_key("codex"));
+
+    let mut bad = make_provider("launcher-bad", false);
+    bad.launch_commands
+        .insert("claude".to_string(), "wrapper\nrm -rf".to_string());
+    assert!(service.add_provider(bad).is_err());
+
+    let mut bad_id = make_provider("launcher-bad-id", false);
+    bad_id
+        .launch_commands
+        .insert("Claude Code".to_string(), "wrapper".to_string());
+    assert!(service.add_provider(bad_id).is_err());
+}

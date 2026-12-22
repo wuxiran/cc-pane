@@ -31,6 +31,7 @@ import {
 import ProviderModelsEditor from "./ProviderModelsEditor";
 import ProviderAlertsField, { providerTypeHasAlerts } from "./ProviderAlertsField";
 import CodexWireApiField from "./CodexWireApiField";
+import ProviderLaunchCommandField from "./ProviderLaunchCommandField";
 import { ProviderNativeOverrideSection } from "./NativeOverrideEditor";
 import EndpointsField from "./accounts/EndpointsField";
 import ProviderAccountSections from "./accounts/ProviderAccountSections";
@@ -341,6 +342,7 @@ export default function ProviderFormPanel({ editProvider, duplicateSeed, preset,
             )}
 
             {form.providerType === "open_ai" && <CodexWireApiField value={form.codexWireApi} onChange={(codexWireApi) => updateForm(withPrimaryMoved({ codexWireApi }))} />}
+            <ProviderLaunchCommandField providerType={form.providerType} value={form.launchCommands} onChange={(launchCommands) => updateForm({ launchCommands })} />
             {providerTypeHasAlerts(form.providerType) && <ProviderAlertsField value={form.alerts} onChange={(alerts) => updateForm({ alerts })} />}
             {shouldShowField("region") && (
               <FormField label={t("region")} className="flex flex-col gap-1.5" labelClassName="text-xs font-medium">

@@ -659,6 +659,10 @@
     "groups": "Magpie routing groups (live)",
     "models": "Magpie models (live)"
   },
+  "launchCommand": {
+    "label": "{{cli}} launch command",
+    "hint": "Command or path to run instead of {{cli}} when launching with this provider (e.g. a wrapper launcher). Leave empty to use Settings → CLI launch commands or the default {{cli}}. Applies to new local sessions only."
+  },
   "alerts": {
     "title": "Alerts",
     "cacheLow": "Low cache hit rate",

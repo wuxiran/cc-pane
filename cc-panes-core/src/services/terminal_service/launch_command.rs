@@ -691,12 +691,14 @@ impl TerminalService {
                 project_path: project_path.to_string(),
                 workspace_path: workspace_path.map(|s| s.to_string()),
                 provider: provider.clone(),
-                executable_override: self
-                    .settings_service
-                    .get_settings()
-                    .cli_launchers
-                    .command_for(cli_tool_id)
-                    .map(str::to_string),
+                executable_override: super::launch_options::effective_executable_override(
+                    provider_plan.provider.as_ref(),
+                    cli_tool_id,
+                    self.settings_service
+                        .get_settings()
+                        .cli_launchers
+                        .command_for(cli_tool_id),
+                ),
                 adapter_options: local_adapter_options,
                 resume_id: resume_id.map(|s| s.to_string()),
                 issued_session_id: issued_session_id.clone(),
