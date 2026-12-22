@@ -19,6 +19,7 @@ import ShortcutCheatsheet from "@/components/ShortcutCheatsheet";
 import TerminalPathLinkDialog from "@/components/panes/TerminalPathLinkDialog";
 import LeaseReclaimDialog from "@/components/panes/LeaseReclaimDialog";
 import TrayQuitConfirmDialog from "@/components/tray/TrayQuitConfirmDialog";
+import UsageStatsDialog from "@/components/statusbar/UsageStatsDialog";
 import { useDialogStore } from "@/stores";
 
 // 桌面设置在独立窗口里，只有 Web 壳和建窗失败时才用到，不进入口 chunk。
@@ -137,6 +138,8 @@ export default function AppDialogs({ recentFilesOpen, onCloseRecentFiles, onOpen
       <LeaseReclaimDialog />
       {/* 托盘退出确认（tray-action/confirm-quit 触发，确认后回调 Rust 退出） */}
       <TrayQuitConfirmDialog />
+      {/* 详细使用统计（状态栏用量预览「更多」） */}
+      <UsageStatsDialog />
 
       {/* 最近文件选择器（Ctrl+E） */}
       <RecentFilesPicker open={recentFilesOpen} onClose={onCloseRecentFiles} />

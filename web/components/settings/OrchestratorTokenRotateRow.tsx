@@ -39,7 +39,7 @@ export default function OrchestratorTokenRotateRow() {
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="secondary"
           disabled={busy}
           onClick={() => void rotate()}
           data-testid="orchestrator-rotate-token"

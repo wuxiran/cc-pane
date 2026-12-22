@@ -1,31 +1,21 @@
-// 语音设置的版式：分组卡片 + 行（左标题说明、右控件、下方可挂内容），参照 t3code。
+// 语音设置的版式：分组与行直接复用 ../layout 的 SettingsSection / SettingsRow，
+// 这里只保留语音专属的行内面板、电平条与按钮样式。
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { SearchableSetting } from "../SettingsSearchContext";
+import { SettingsRow, SettingsSection } from "../layout";
 
 export function VoiceGroup({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
     <SearchableSetting sectionId={id}>
-      <section className="flex flex-col gap-1.5" aria-label={title}>
-        <h4
-          className="px-1 text-[length:var(--text-caption)] font-semibold"
-          style={{ color: "var(--app-text-secondary)" }}
-        >
-          {title}
-        </h4>
-        <div
-          className="flex flex-col divide-y divide-[var(--app-border)] rounded-lg border"
-          style={{ borderColor: "var(--app-border)", background: "var(--app-content)" }}
-        >
-          {children}
-        </div>
-      </section>
+      <SettingsSection title={title}>{children}</SettingsSection>
     </SearchableSetting>
   );
 }
 
+/** 语音设置的一行：与其他设置页同一套 SettingsRow（左标题说明、右控件、下方可挂内容）。 */
 export function VoiceRow({
   title,
   description,
@@ -40,28 +30,10 @@ export function VoiceRow({
   /** 控件是单个表单元素时，标题做成它的 label。 */
   htmlFor?: string;
 }) {
-  const Title = htmlFor ? "label" : "div";
   return (
-    <div className="px-3.5 py-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="min-w-[12rem] flex-1">
-          <Title
-            {...(htmlFor ? { htmlFor } : {})}
-            className="block text-[length:var(--text-row)] font-medium"
-            style={{ color: "var(--app-text-primary)" }}
-          >
-            {title}
-          </Title>
-          {description ? (
-            <p className="m-0 mt-0.5 text-[length:var(--text-small)] leading-5" style={{ color: "var(--app-text-tertiary)" }}>
-              {description}
-            </p>
-          ) : null}
-        </div>
-        {control ? <div className="flex shrink-0 items-center gap-1.5">{control}</div> : null}
-      </div>
+    <SettingsRow title={title} description={description} control={control} htmlFor={htmlFor}>
       {children}
-    </div>
+    </SettingsRow>
   );
 }
 

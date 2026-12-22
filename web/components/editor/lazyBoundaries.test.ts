@@ -54,16 +54,15 @@ describe("heavy dependency lazy boundaries", () => {
   });
 
   it("recharts stays behind the HomeUsageStats lazy boundary", () => {
-    // 设置页经 UsageStatsSettings 包装层间接引入 HomeUsageStats（及其 recharts），
-    // 懒加载边界落在 SettingsPaneContent 对包装层的动态 import 上。
+    // 详细使用统计在状态栏「更多」打开的 UsageStatsDialog 里（已移出设置），
+    // 懒加载边界落在弹窗对 HomeUsageStats 的动态 import 上；全局挂载点 AppDialogs 静态引入弹窗外壳。
+    const dialog = readWebFile("components/statusbar/UsageStatsDialog.tsx");
+    expect(dialog).toContain('import("@/components/home/HomeUsageStats")');
+    expect(staticValueImports(dialog, "@/components/home/HomeUsageStats")).toEqual([]);
+    expect(staticValueImports(dialog, "recharts")).toEqual([]);
     const settings = readWebFile("components/settings/SettingsPaneContent.tsx");
-    expect(settings).toContain('import("./UsageStatsSettings")');
-    expect(staticValueImports(settings, "./UsageStatsSettings")).toEqual([]);
-    expect(staticValueImports(settings, "@/components/home/HomeUsageStats")).toEqual([]);
+    expect(settings).not.toContain("HomeUsageStats");
     expect(staticValueImports(settings, "recharts")).toEqual([]);
-    const wrapper = readWebFile("components/settings/UsageStatsSettings.tsx");
-    expect(wrapper).toContain('from "@/components/home/HomeUsageStats"');
-    expect(staticValueImports(wrapper, "recharts")).toEqual([]);
   });
 
   it("mermaid is only dynamically imported", () => {

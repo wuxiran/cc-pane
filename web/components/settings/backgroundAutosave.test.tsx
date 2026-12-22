@@ -88,12 +88,12 @@ describe("explicit background changes from settings to IPC", () => {
     expect(writes()[0]).toHaveProperty("backgroundChanges", { im: true, host: "auto", daemonEnabled: false });
     act(() => {
       const defaults = createSettingsDraft(getDefaults());
-      result.current.updateDraft(resetSettingsSection(result.current.draft, defaults, "web-access"));
+      result.current.updateDraft(resetSettingsSection(result.current.draft, defaults, "background-services"));
     });
     await act(async () => { await result.current.flush(); });
     expect(writes()[1]).toHaveProperty("backgroundChanges", { im: false, host: "desktop" });
     act(() => {
-      result.current.updateDraft(resetSettingsSection(result.current.draft, createSettingsDraft(getDefaults()), "terminal"));
+      result.current.updateDraft(resetSettingsSection(result.current.draft, createSettingsDraft(getDefaults()), "terminal-daemon"));
     });
     await act(async () => { await result.current.flush(); });
     expect(writes()[2]).toHaveProperty("backgroundChanges", { daemonEnabled: true });
@@ -138,8 +138,11 @@ describe("explicit background changes from settings to IPC", () => {
     try {
       const { result } = renderHook(() => useSettingsAutosave(true));
       act(() => {
-        const next = resetSettingsSection(result.current.draft, defaults, "terminal");
-        result.current.updateDraft(resetSettingsSection(next, defaults, "web-access"));
+        const next = ["terminal", "terminal-daemon", "web-access", "background-services"] as const;
+        result.current.updateDraft(next.reduce(
+          (draft, paneId) => resetSettingsSection(draft, defaults, paneId),
+          result.current.draft,
+        ));
       });
       await act(async () => { await result.current.flush(); });
       expect(save).toHaveBeenCalledWith(expect.objectContaining({

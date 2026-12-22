@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   BROWSER_IMPORT_ERROR_CODES,
@@ -13,6 +12,7 @@ import {
 } from "@/services/browserImportService";
 import { getErrorMessage } from "@/utils";
 import { getErrorCode } from "@/utils/errorTranslation";
+import { SettingsBlock, SettingsHint, SettingsRow, SettingsSection } from "./layout";
 
 type LoadState =
   | { status: "loading" }
@@ -86,39 +86,35 @@ export default function BrowserImportSection() {
 
   const sourceName = source?.name ?? "Chrome";
 
+  const selectClass = "w-56 shrink-0 bg-[var(--app-content)] text-[length:var(--text-row)]";
+
+  // 分区标题/说明由多分区页的分区头承担（settingsPanes: browser）
   return (
-    <div className="flex flex-col gap-3">
-      <h3 className="text-[length:var(--text-title)] font-semibold mb-1" style={{ color: "var(--app-text-primary)" }}>
-        {t("browserImport.title")}
-      </h3>
-      <p className="text-xs mb-3" style={{ color: "var(--app-text-tertiary)" }}>
-        {t("browserImport.description")}
-      </p>
+    <SettingsSection
+      sectionId="browser-import-sources"
+      title={t("browserImport.importTitle")}
+      description={t("browserImport.importHint")}
+    >
+      {load.status === "loading" && (
+        <SettingsBlock className="py-3"><SettingsHint>{t("browserImport.loading")}</SettingsHint></SettingsBlock>
+      )}
+      {load.status === "error" && (
+        <SettingsBlock className="py-3">
+          <p role="alert" className="m-0 text-[length:var(--text-small)] text-[var(--app-status-danger)]">{load.message}</p>
+        </SettingsBlock>
+      )}
+      {load.status === "ready" && sources.length === 0 && (
+        <SettingsBlock className="py-3"><SettingsHint>{t("browserImport.noSources")}</SettingsHint></SettingsBlock>
+      )}
 
-      <div data-settings-section="browser-import-sources" className="flex flex-col gap-3">
-        <div>
-          <Label>{t("browserImport.importTitle")}</Label>
-          <p className="text-xs mt-0.5" style={{ color: "var(--app-text-tertiary)" }}>
-            {t("browserImport.importHint")}
-          </p>
-        </div>
-
-        {load.status === "loading" && (
-          <p className="text-xs" style={{ color: "var(--app-text-tertiary)" }}>{t("browserImport.loading")}</p>
-        )}
-        {load.status === "error" && (
-          <p role="alert" className="text-xs" style={{ color: "var(--app-status-danger)" }}>{load.message}</p>
-        )}
-        {load.status === "ready" && sources.length === 0 && (
-          <p className="text-xs" style={{ color: "var(--app-text-tertiary)" }}>{t("browserImport.noSources")}</p>
-        )}
-
-        {load.status === "ready" && sources.length > 0 && (
-          <>
-            <div className="flex items-center justify-between gap-3">
-              <Label htmlFor="browser-import-source">{t("browserImport.browser")}</Label>
+      {load.status === "ready" && sources.length > 0 && (
+        <>
+          <SettingsRow
+            title={t("browserImport.browser")}
+            htmlFor="browser-import-source"
+            control={(
               <Select value={sourceId} onValueChange={selectSource}>
-                <SelectTrigger id="browser-import-source" aria-label={t("browserImport.browser")} className="w-56 shrink-0 bg-[var(--app-content)] text-[length:var(--text-row)]">
+                <SelectTrigger id="browser-import-source" aria-label={t("browserImport.browser")} className={selectClass}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -127,11 +123,14 @@ export default function BrowserImportSection() {
                   ))}
                 </SelectContent>
               </Select>
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <Label htmlFor="browser-import-profile">{t("browserImport.profile")}</Label>
+            )}
+          />
+          <SettingsRow
+            title={t("browserImport.profile")}
+            htmlFor="browser-import-profile"
+            control={(
               <Select value={profileId} onValueChange={(next) => { setProfileId(next); setImportState({ status: "idle" }); }}>
-                <SelectTrigger id="browser-import-profile" aria-label={t("browserImport.profile")} className="w-56 shrink-0 bg-[var(--app-content)] text-[length:var(--text-row)]">
+                <SelectTrigger id="browser-import-profile" aria-label={t("browserImport.profile")} className={selectClass}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -142,17 +141,18 @@ export default function BrowserImportSection() {
                   ))}
                 </SelectContent>
               </Select>
-            </div>
-
-            <ul className="list-disc pl-5 text-xs leading-relaxed" style={{ color: "var(--app-text-secondary)" }}>
+            )}
+          />
+          <SettingsBlock className="flex flex-col gap-3">
+            <ul className="m-0 list-disc pl-5 text-[length:var(--text-small)] leading-5 text-[var(--app-text-secondary)]">
               <li>{t("browserImport.noteQuit", { browser: sourceName })}</li>
               <li>{t("browserImport.noteKeychain")}</li>
               <li>{t("browserImport.noteOneTime")}</li>
               <li>{t("browserImport.noteRelogin")}</li>
             </ul>
-
-            <div className="flex items-center justify-end gap-3">
+            <div className="flex items-center justify-end">
               <Button
+                variant="secondary"
                 size="sm"
                 onClick={runImport}
                 disabled={!profileId || importState.status === "running"}
@@ -162,9 +162,8 @@ export default function BrowserImportSection() {
                   : t("browserImport.importButton", { browser: sourceName })}
               </Button>
             </div>
-
             {importState.status === "done" && (
-              <p role="status" className="text-xs" style={{ color: "var(--app-text-secondary)" }}>
+              <p role="status" className="m-0 text-[length:var(--text-small)] text-[var(--app-text-secondary)]">
                 {t("browserImport.result", {
                   imported: importState.result.imported,
                   domains: importState.result.domains,
@@ -174,13 +173,13 @@ export default function BrowserImportSection() {
               </p>
             )}
             {importState.status === "error" && (
-              <p role="alert" className="text-xs" style={{ color: "var(--app-status-danger)" }}>
+              <p role="alert" className="m-0 text-[length:var(--text-small)] text-[var(--app-status-danger)]">
                 {importState.message}
               </p>
             )}
-          </>
-        )}
-      </div>
-    </div>
+          </SettingsBlock>
+        </>
+      )}
+    </SettingsSection>
   );
 }

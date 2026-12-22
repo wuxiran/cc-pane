@@ -135,7 +135,8 @@ export default function WallpaperSection({ value, onChange }: WallpaperSectionPr
 
   return (
     <>
-      <SettingsSection title={t("wallpaper")} description={t("wallpaperDesc")}>
+      {/* 分区标题与说明由多分区页的分区头承担（settingsPanes），这里不重复 */}
+      <SettingsSection>
         <SettingsSwitchRow
           id="wallpaper-enabled"
           title={t("wallpaperEnabled")}

@@ -11,6 +11,9 @@ import { useDialogStore, useSettingsStore } from "@/stores";
 import { useCliTools } from "@/hooks/useCliTools";
 import type { DataDirInfo, GeneralSettings } from "@/types";
 import GeneralSection from "./GeneralSection";
+import AdvancedOptionsSection from "./AdvancedOptionsSection";
+import AiToolDefaultsSection from "./AiToolDefaultsSection";
+import OnboardingRestartSection from "./OnboardingRestartSection";
 
 vi.mock("@/services/runtime", () => ({
   isTauriRuntime: vi.fn(() => true),
@@ -107,7 +110,6 @@ describe("GeneralSection", () => {
   it.each<[RegExp, Partial<GeneralSettings>]>([
     [/关闭窗口时最小化到托盘|Minimize to tray on close/i, { closeToTray: false }],
     [/开机自启|Start on boot/i, { autoStart: true }],
-    [/状态栏显示系统资源|Show system resources in the status bar/i, { showSystemResources: false }],
     [/托盘菜单显示会话状态|Show session status in tray menu/i, { trayShowSessionStatus: false }],
     [/托盘悬停提示显示状态摘要|Show status summary in tray tooltip/i, { trayTooltipSummary: false }],
     [/退出前确认|Confirm before quitting/i, { trayConfirmQuit: false }],
@@ -141,7 +143,7 @@ describe("GeneralSection", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("emits language changes and lists CLI tools from the hook", async () => {
+  it("emits language changes and keeps only the basics on 常规", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(<GeneralSection value={createValue()} onChange={onChange} />);
@@ -151,6 +153,21 @@ describe("GeneralSection", () => {
     await user.click(screen.getByRole("option", { name: "English" }));
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ language: "en" }));
 
+    // 已搬走的行：默认 CLI / Agent 浏览器 → AI 工具；系统资源 → 终端；记忆库 / WSL → 性能；新手引导 → 关于
+    expect(screen.queryByRole("combobox", { name: /默认 AI 工具|Default AI tool/i })).toBeNull();
+    expect(screen.queryByTestId("agent-browser-setting")).toBeNull();
+    expect(screen.queryByRole("switch", { name: /状态栏显示系统资源|Show system resources/i })).toBeNull();
+    expect(document.getElementById("general-memory-db-path")).toBeNull();
+    expect(document.getElementById("general-disable-wsl-usage-scan")).toBeNull();
+    expect(screen.queryByRole("button", { name: /重新查看新手引导|onboarding/i })).toBeNull();
+  });
+
+  it("lists CLI tools from the hook on the AI tool defaults pane", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<AiToolDefaultsSection value={createValue()} onChange={onChange} />);
+
+    expect(screen.getByTestId("agent-browser-setting")).toBeInTheDocument();
     await user.click(screen.getByRole("combobox", { name: /默认 AI 工具|Default AI tool/i }));
     expect(screen.getByRole("option", { name: "Codex CLI" })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "Codex CLI" }));
@@ -230,13 +247,23 @@ describe("GeneralSection", () => {
     expect(settingsService.migrateDataDir).not.toHaveBeenCalled();
   });
 
+  it("edits memory DB path and WSL scan on the advanced options pane", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<AdvancedOptionsSection value={createValue()} onChange={onChange} />);
+
+    await user.click(document.getElementById("general-disable-wsl-usage-scan")!);
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ disableWslUsageScan: true }));
+    await user.type(document.getElementById("general-memory-db-path")!, "x");
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ memoryDbPath: "x" }));
+  });
+
   it("restarts onboarding by resetting the flag and opening the dialog", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
-    render(<GeneralSection value={createValue()} onChange={onChange} />);
+    render(<OnboardingRestartSection value={createValue()} onChange={onChange} />);
 
-    const buttons = screen.getAllByRole("button");
-    await user.click(buttons[buttons.length - 1]);
+    await user.click(screen.getByRole("button"));
 
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ onboardingCompleted: false }));
     expect(openOnboardingMock).toHaveBeenCalled();

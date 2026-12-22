@@ -1,13 +1,10 @@
 import DefaultWorkspaceDirSetting from "./DefaultWorkspaceDirSetting";
-import AgentBrowserSetting from "./AgentBrowserSetting";
-import { isSettingsWindow, sendActionToMainWindow } from "@/services/settingsWindowService";
 import { useState, useEffect } from "react";
 import { toastInfo, toastOk, toastErr } from "@/lib/feedback";
 import { useTranslation } from "react-i18next";
 import { handleErrorSilent, isTauriRuntime } from "@/utils";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -17,13 +14,11 @@ import {
 } from "@/components/ui/select";
 import { settingsService } from "@/services";
 import { useSettingsStore } from "@/stores";
-import { useDialogStore } from "@/stores";
 import {
   TRAY_MAX_PENDING_ENTRIES_DEFAULT,
   TRAY_MAX_PENDING_ENTRIES_MAX,
   TRAY_MAX_PENDING_ENTRIES_MIN,
 } from "@/stores/useSettingsStore";
-import { useCliTools } from "@/hooks/useCliTools";
 import type { GeneralSettings, DataDirInfo, SearchScope } from "@/types";
 import { formatSize } from "@/utils";
 import {
@@ -67,7 +62,6 @@ export default function GeneralSection({
   const [migrating, setMigrating] = useState(false);
   const isDesktopRuntime = isTauriRuntime();
   const loadSettings = useSettingsStore((s) => s.loadSettings);
-  const { tools: cliTools } = useCliTools();
 
   useEffect(() => {
     if (!isDesktopRuntime) return;
@@ -155,28 +149,6 @@ export default function GeneralSection({
             </Select>
           )}
         />
-        <SettingsRow
-          title={t("defaultCliTool")}
-          description={t("defaultCliToolDesc")}
-          htmlFor="general-default-cli-tool"
-          control={(
-            <Select value={value.defaultCliTool ?? "claude"} onValueChange={(next) => update("defaultCliTool", next)}>
-              <SelectTrigger id="general-default-cli-tool" aria-label={t("defaultCliTool")} className={selectTriggerClass}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {cliTools.map((tool) => (
-                  <SelectItem key={tool.id} value={tool.id}>{tool.displayName}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        />
-        <AgentBrowserSetting
-          value={value.agentBrowser}
-          onChange={(next) => update("agentBrowser", next)}
-          selectTriggerClass={selectTriggerClass}
-        />
         <SettingsSwitchRow
           id="general-auto-start"
           title={t("autoStart")}
@@ -188,12 +160,6 @@ export default function GeneralSection({
           title={t("closeToTray")}
           checked={value.closeToTray}
           onCheckedChange={(checked) => update("closeToTray", checked)}
-        />
-        <SettingsSwitchRow
-          id="general-show-system-resources"
-          title={t("showSystemResources")}
-          checked={value.showSystemResources ?? true}
-          onCheckedChange={(checked) => update("showSystemResources", checked)}
         />
         <SettingsSwitchRow
           id="general-update-notify-enabled"
@@ -300,9 +266,16 @@ export default function GeneralSection({
             title={t("dataDir")}
             description={t("dataDirDesc")}
             control={(
-              <Button variant="secondary" size="sm" onClick={handleBrowse} disabled={migrating}>
-                {migrating ? t("migrating") : t("browse", { ns: "common" })}
-              </Button>
+              <>
+                {dataDirInfo && !dataDirInfo.isDefault && (
+                  <Button variant="secondary" size="sm" onClick={handleResetDataDir} disabled={migrating}>
+                    {t("resetDataDir")}
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={handleBrowse} disabled={migrating}>
+                  {migrating ? t("migrating") : t("browse", { ns: "common" })}
+                </Button>
+              </>
             )}
           >
             <SettingsValue title={dataDirInfo?.currentPath}>
@@ -310,66 +283,12 @@ export default function GeneralSection({
             </SettingsValue>
             <SettingsHint>
               {dataDirInfo && t("dataSize", { size: formatSize(dataDirInfo.sizeBytes) })}
-              {dataDirInfo && !dataDirInfo.isDefault && (
-                <>
-                  {" · "}
-                  <button
-                    type="button"
-                    className="underline cursor-default rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
-                    style={{ color: "var(--app-accent)" }}
-                    onClick={handleResetDataDir}
-                  >
-                    {t("resetDataDir")}
-                  </button>
-                </>
-              )}
               {dataDirInfo && " · "}
               {t("dataDirRestartHint")}
             </SettingsHint>
           </SettingsRow>
         )}
         {isDesktopRuntime && <DefaultWorkspaceDirSetting />}
-        {/* 记忆库路径：允许 dev / release 共用一份记忆 */}
-        <SettingsRow
-          title={t("memoryDbPath")}
-          description={`${t("memoryDbPathDesc")} ${t("dataDirRestartHint")}`}
-          htmlFor="general-memory-db-path"
-        >
-          <Input
-            id="general-memory-db-path"
-            value={value.memoryDbPath ?? ""}
-            onChange={(e) => update("memoryDbPath", e.target.value.trim() ? e.target.value : null)}
-            placeholder={t("memoryDbPathPlaceholder")}
-            className="h-8 font-mono text-xs"
-          />
-        </SettingsRow>
-      </SettingsSection>
-
-      <SettingsSection title={t("advancedSettings")} sectionId="general-advanced">
-        <SettingsSwitchRow
-          id="general-disable-wsl-usage-scan"
-          title={t("disableWslUsageScan")}
-          description={t("disableWslUsageScanDesc")}
-          checked={value.disableWslUsageScan ?? false}
-          onCheckedChange={(checked) => update("disableWslUsageScan", checked)}
-        />
-        <SettingsRow
-          title={t("restartOnboarding", { ns: "onboarding" })}
-          description={t("restartOnboardingDesc", { ns: "onboarding" })}
-          control={(
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                onChange({ ...value, onboardingCompleted: false });
-                if (isSettingsWindow()) void sendActionToMainWindow({ type: "openOnboarding" });
-                else useDialogStore.getState().openOnboarding();
-              }}
-            >
-              {t("restartOnboarding", { ns: "onboarding" })}
-            </Button>
-          )}
-        />
       </SettingsSection>
     </>
   );

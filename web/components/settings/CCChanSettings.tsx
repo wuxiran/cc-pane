@@ -209,7 +209,7 @@ export default function CCChanSettings({ value, onChange }: CCChanSettingsProps)
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant="secondary"
                 disabled={value.petSize === CCCHAN_PET_SIZE_DEFAULT}
                 onClick={() => update("petSize", CCCHAN_PET_SIZE_DEFAULT)}
               >
@@ -226,7 +226,7 @@ export default function CCChanSettings({ value, onChange }: CCChanSettingsProps)
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant="secondary"
                 onClick={() => void invokeIfTauri("open_ccchan_pets_dir").catch(() => {})}
               >
                 <FolderOpen size={13} className="mr-1" />
@@ -235,7 +235,7 @@ export default function CCChanSettings({ value, onChange }: CCChanSettingsProps)
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
+                variant="secondary"
                 onClick={() => void load()}
               >
                 <RefreshCw size={13} className="mr-1" />
@@ -252,7 +252,7 @@ export default function CCChanSettings({ value, onChange }: CCChanSettingsProps)
             <Button
               type="button"
               size="sm"
-              variant="outline"
+              variant="secondary"
               onClick={() => onChange({ ...value, windowX: null, windowY: null, windowPosPhysical: true })}
             >
               {t("ccchanResetPosition")}

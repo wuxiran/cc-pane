@@ -65,8 +65,9 @@ export default function QuickTerminalSection({ value, onChange }: QuickTerminalS
   // heightFraction 以 0..1 存储，UI 用百分比展示
   const heightPercent = Math.round(value.heightFraction * 100);
 
+  // 分区标题与说明由多分区页的分区头承担（settingsPanes），这里不重复
   return (
-    <SettingsSection title={t("quickTerminalTitle")} description={t("quickTerminalDesc")}>
+    <SettingsSection>
       <SettingsSwitchRow
         id="quick-terminal-enabled"
         title={t("quickTerminalEnabled")}

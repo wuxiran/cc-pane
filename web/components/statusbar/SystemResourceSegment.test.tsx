@@ -18,6 +18,7 @@ import {
 import type { ResourceTree } from "@/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { navigateToSettings } from "@/components/settings/settingsNavigation";
+import { useUsageStatsDialogStore } from "./usageStatsDialogStore";
 import SystemResourceSegment, {
   resolveAdoptRuntime,
 } from "./SystemResourceSegment";
@@ -273,13 +274,15 @@ describe("SystemResourceSegment", () => {
     expect(screen.queryByTestId("usage-stats-hover-preview")).toBeNull();
   });
 
-  it("使用统计预览的更多按钮跳转到设置页", async () => {
+  it("使用统计预览的更多按钮打开详细统计弹窗（不再跳设置页）", async () => {
+    useUsageStatsDialogStore.setState({ open: false });
     render(<UsageStatsHoverPreview open />);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /更多|more/i }));
     });
 
-    expect(navigateToSettings).toHaveBeenCalledWith({ paneId: "usage-stats" });
+    expect(useUsageStatsDialogStore.getState().open).toBe(true);
+    expect(navigateToSettings).not.toHaveBeenCalled();
   });
 
   it("弹层打开时立即枚举且每 3 秒刷新，关闭后停止枚举", async () => {

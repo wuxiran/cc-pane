@@ -61,8 +61,9 @@ export default function ScreenshotSection({ value, onChange }: ScreenshotSection
     setPendingShortcut("");
   }
 
+  // 分区标题与说明由多分区页的分区头承担（settingsPanes），这里不重复
   return (
-    <SettingsSection title={t("screenshot")} description={t("screenshotDesc")}>
+    <SettingsSection>
       {/* 快捷键：不做 htmlFor 关联——按钮态的可访问名就是它显示的快捷键本身，
           关联 label 反而会覆盖；编辑态输入框用 aria-label 命名。 */}
       <SettingsRow
