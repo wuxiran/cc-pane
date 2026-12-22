@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { settingsService } from "@/services";
 import type { TailscaleCredentialMode, TailscaleStatus } from "@/types";
 import { SettingsBlock, SettingsHint, SettingsSection } from "./layout";
+import { SettingsMoreInfo } from "./SettingsMoreInfo";
 import TailscaleCredentialControls from "./TailscaleCredentialControls";
 import TailscaleServeControls from "./TailscaleServeControls";
 
@@ -66,7 +67,11 @@ export default function WebAccessTailscaleSection({
       )}
     >
       <SettingsBlock className="flex flex-col gap-2 py-3">
-        <SettingsHint>{t("webAccessSection.tailscale.description")}</SettingsHint>
+        <SettingsHint>
+          <SettingsMoreInfo detail={t("webAccessSection.tailscale.descriptionDetail")}>
+            {t("webAccessSection.tailscale.description")}
+          </SettingsMoreInfo>
+        </SettingsHint>
         {tailscale && !tailscale.installed && (
           <p className={STATUS_LINE_CLASS} style={{ color: "var(--app-text-secondary)" }}>
             {t("webAccessSection.tailscale.cliNotFound")}

@@ -43,7 +43,8 @@ describe("PrivacySection", () => {
     await user.click(toggle);
     expect(onChange).toHaveBeenCalledWith({ ...DEFAULT_PRIVACY_SETTINGS, redactGateway: true });
     for (const lng of ["zh-CN", "en"]) {
-      const desc = String(i18n.t("settings:privacy.redactGatewayDesc", { lng }));
+      // 一行短说明 + ⓘ 里的覆盖范围细节
+      const desc = String(i18n.t("settings:privacy.redactGatewayDetail", { lng }));
       expect(desc).toMatch(/Claude Code/);
       expect(desc).toMatch(/Codex/);
       expect(desc).toMatch(/WSL/);

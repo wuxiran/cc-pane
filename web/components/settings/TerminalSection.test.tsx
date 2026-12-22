@@ -117,8 +117,6 @@ describe("TerminalSection", () => {
     [/允许完成任务自动收窗|Allow completed tasks/i, "autoCloseCompletedTasks", false],
     // F7.4：beta 能力默认关闭，必须显式开启。
     [/终端内联图片|Terminal inline images/i, "inlineImagesEnabled", false],
-    // resumeIdBackfill 为 null 视为未勾选
-    [/Resume ID 回填|legacy resume id backfill/i, "resumeIdBackfillEnabled", false],
   ])("switch %s toggles %s (initially on: %s)", async (name, field, initiallyOn) => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -166,10 +164,29 @@ describe("TerminalSection", () => {
     }
   });
 
+  it("keeps the legacy resume backfill toggle in a collapsed troubleshooting disclosure", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const value = createValue();
+    render(<TerminalSection value={value} onChange={onChange} />);
+
+    const name = /旧版会话 ID 自动补全|Legacy session ID backfill/i;
+    expect(screen.queryByRole("switch", { name })).toBeNull();
+    const disclosure = screen.getByRole("button", { name: /高级 \/ 排障|Advanced \/ troubleshooting/i });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await user.click(disclosure);
+
+    // resumeIdBackfill 为 null 视为未勾选
+    const toggle = screen.getByRole("switch", { name });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith({ ...value, resumeIdBackfillEnabled: true });
+  });
+
   it("disables orphan reaper controls while the daemon is off", () => {
     render(<TerminalSection value={createValue({ daemonEnabled: false })} onChange={vi.fn()} />);
 
-    expect(screen.getByRole("switch", { name: /永不回收孤儿会话|Never reclaim orphaned sessions/i })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: /永不自动关闭无人查看的会话|Never auto-close unwatched sessions/i })).toBeDisabled();
     expect(screen.getByDisplayValue("1440")).toBeDisabled();
   });
 

@@ -10,6 +10,7 @@ import {
   normalizeTerminalScrollback,
 } from "@/lib/terminalScrollback";
 import type { ShellInfo, TerminalSettings } from "@/types";
+import { SettingsAdvancedDisclosure } from "./SettingsAdvancedDisclosure";
 import { SearchableSetting } from "./SettingsSearchContext";
 import TerminalVisibilitySettings from "./TerminalVisibilitySettings";
 import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./layout";
@@ -290,13 +291,16 @@ export default function TerminalSection({ value, onChange }: TerminalSectionProp
 
       {/* 专家项：排障与 daemon 孤儿回收，平铺在页尾独立分区（不再折叠） */}
       <SettingsSection title={t("advancedSettings")}>
-        <SettingsSwitchRow
-          id="terminal-resume-id-backfill"
-          title={t("resumeIdBackfill")}
-          description={t("resumeIdBackfillHint")}
-          checked={value.resumeIdBackfillEnabled ?? false}
-          onCheckedChange={(checked) => update("resumeIdBackfillEnabled", checked)}
-        />
+        {/* 排障项默认收起：只包 Resume ID 回填这一行 */}
+        <SettingsAdvancedDisclosure variant="row" data-testid="terminal-troubleshoot" title={t("terminalTroubleshootTitle")}>
+          <SettingsSwitchRow
+            id="terminal-resume-id-backfill"
+            title={t("resumeIdBackfill")}
+            description={t("resumeIdBackfillHint")}
+            checked={value.resumeIdBackfillEnabled ?? false}
+            onCheckedChange={(checked) => update("resumeIdBackfillEnabled", checked)}
+          />
+        </SettingsAdvancedDisclosure>
         <SettingsSwitchRow
           id="terminal-daemon-orphan-reaper-disabled"
           title={t("daemonOrphanReaperDisabled")}
