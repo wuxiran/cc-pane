@@ -33,6 +33,10 @@ pub struct LaunchProfile {
     /// 叠在中转站片段之上、CC-Panes 显式字段之下，见 `services::native_config`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub native_overrides: BTreeMap<String, String>,
+    /// 用这条运行配置启动时替换的可执行程序：CLI id（如 `claude`）→ 命令名或路径。
+    /// 优先于供应商与全局「CLI 启动命令」；没填就沿用它们。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch_commands: BTreeMap<String, String>,
     #[serde(default)]
     pub is_default: bool,
     pub created_at: String,
@@ -70,6 +74,9 @@ pub struct LaunchProfileDraft {
     /// `None` = 不改动已保存的片段（旧调用方不带这个字段时不会把它清空）；`Some` = 整体替换。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_overrides: Option<BTreeMap<String, String>>,
+    /// `None` = 不改动已保存的启动命令；`Some` = 整体替换。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_commands: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub is_default: bool,
 }
@@ -378,3 +385,45 @@ fn default_schema_version() -> u32 {
 #[cfg(test)]
 #[path = "launch_profile_tests.rs"]
 mod tests;
+
+impl LaunchProfile {
+    /// 这条运行配置为某个 CLI 指定的启动命令（已去空白，空串视为没填）。
+    pub fn launch_command_for(&self, cli_tool_id: &str) -> Option<&str> {
+        self.launch_commands
+            .get(cli_tool_id)
+            .map(|command| command.trim())
+            .filter(|command| !command.is_empty())
+    }
+}
+
+const MAX_LAUNCH_COMMAND_CHARS: usize = 1024;
+
+/// 启动命令表的规范化（供应商与运行配置共用）：去空白、丢空值；
+/// CLI id 只允许短的小写 id，命令不能带控制字符。
+pub fn normalize_launch_commands(
+    raw: BTreeMap<String, String>,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for (cli_tool_id, command) in raw {
+        let cli_tool_id = cli_tool_id.trim().to_string();
+        let command = command.trim().to_string();
+        if command.is_empty() {
+            continue;
+        }
+        let valid_id = !cli_tool_id.is_empty()
+            && cli_tool_id.len() <= 32
+            && cli_tool_id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+        if !valid_id {
+            anyhow::bail!("Invalid CLI id in launch commands: '{cli_tool_id}'");
+        }
+        if command.chars().count() > MAX_LAUNCH_COMMAND_CHARS
+            || command.chars().any(char::is_control)
+        {
+            anyhow::bail!("Invalid launch command for '{cli_tool_id}'");
+        }
+        out.insert(cli_tool_id, command);
+    }
+    Ok(out)
+}

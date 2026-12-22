@@ -28,15 +28,17 @@ pub(super) fn to_cli_provider(
     }
 }
 
-/// 这次启动实际用的可执行程序覆盖：供应商为该 CLI 指定的启动命令优先，
-/// 其次是全局「CLI 启动器」覆盖，都没有就用适配器默认命令。
+/// 这次启动实际用的可执行程序覆盖：运行配置 > 供应商 > 全局「CLI 启动命令」，
+/// 都没有就用适配器默认命令。
 pub(super) fn effective_executable_override(
+    profile: Option<&crate::models::LaunchProfile>,
     provider: Option<&crate::models::provider::Provider>,
     cli_tool_id: &str,
     global_override: Option<&str>,
 ) -> Option<String> {
-    provider
-        .and_then(|provider| provider.launch_command_for(cli_tool_id))
+    profile
+        .and_then(|profile| profile.launch_command_for(cli_tool_id))
+        .or_else(|| provider.and_then(|provider| provider.launch_command_for(cli_tool_id)))
         .or(global_override)
         .map(str::to_string)
 }

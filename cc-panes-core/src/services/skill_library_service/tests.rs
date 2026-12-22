@@ -692,6 +692,7 @@ async fn folder_install_links_without_copying() {
     let profile = fixture
         .profiles
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("p".into()),
             alias: None,
             description: None,
@@ -747,6 +748,7 @@ async fn remove_moves_to_backup_and_strips_profile_ids() {
         .set_github("anthropics/skills", anthropic_repo("c1"));
     install_all(&fixture, "anthropics/skills").await;
     let draft = |enabled: Vec<&str>, disabled: Vec<&str>| LaunchProfileDraft {
+        launch_commands: Default::default(),
         name: Some("p".into()),
         alias: None,
         description: None,

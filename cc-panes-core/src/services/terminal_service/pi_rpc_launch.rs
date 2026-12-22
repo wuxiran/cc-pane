@@ -272,6 +272,7 @@ impl TerminalService {
                 .clone()
                 .map(|provider| to_cli_provider(provider, &provider_launch_env)),
             executable_override: super::launch_options::effective_executable_override(
+                resolved_profile.as_ref(),
                 provider_plan.provider.as_ref(),
                 cli_tool.as_id(),
                 self.settings_service

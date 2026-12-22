@@ -40,6 +40,9 @@ impl LaunchProfileService {
             .to_string();
         let native_overrides =
             crate::services::native_config::normalize_overrides(draft.native_overrides)?;
+        let launch_commands = crate::models::launch_profile::normalize_launch_commands(
+            draft.launch_commands.unwrap_or_default(),
+        )?;
         let mut profile = LaunchProfile {
             id: uuid::Uuid::new_v4().to_string(),
             alias: Self::normalize_alias(draft.alias, &name),
@@ -59,6 +62,7 @@ impl LaunchProfileService {
             mcp_policy: draft.mcp_policy,
             skill_policy: draft.skill_policy,
             native_overrides,
+            launch_commands,
             is_default: draft.is_default,
             created_at: now.clone(),
             updated_at: now,
@@ -96,6 +100,10 @@ impl LaunchProfileService {
                     crate::services::native_config::normalize_overrides(Some(overrides))
                 })
                 .transpose()?;
+            let launch_commands = draft
+                .launch_commands
+                .map(crate::models::launch_profile::normalize_launch_commands)
+                .transpose()?;
             if draft.is_default {
                 Self::clear_overlapping_defaults(config, id, &target_tools);
             }
@@ -116,6 +124,9 @@ impl LaunchProfileService {
             profile.skill_policy = draft.skill_policy;
             if let Some(native_overrides) = native_overrides {
                 profile.native_overrides = native_overrides;
+            }
+            if let Some(launch_commands) = launch_commands {
+                profile.launch_commands = launch_commands;
             }
             profile.is_default = draft.is_default;
             profile.updated_at = chrono::Utc::now().to_rfc3339();

@@ -494,6 +494,7 @@ impl McpToolHandler {
         )?;
         let skill_policy = build_runtime_skill_policy(params.skill_policy.as_ref())?;
         let draft = LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some(name.clone()),
             alias: alias.clone(),
             description: trim_optional_string(params.description.clone()),

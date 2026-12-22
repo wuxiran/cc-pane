@@ -116,6 +116,7 @@ fn archived_workspace_still_blocks_launch_profile_deletion() {
 
     let profile = profile_service
         .create_profile(LaunchProfileDraft {
+            launch_commands: Default::default(),
             name: Some("Claude".into()),
             alias: None,
             description: None,

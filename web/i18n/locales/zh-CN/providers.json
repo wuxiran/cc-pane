@@ -100,6 +100,9 @@
   "kimiManagedHint": "Kimi 显式供应商暂未支持完整模型配置；供应商选择已禁用。",
   "accountLocalOnlyFallback": "这个登录账号只在本机可用；在 WSL / SSH 里启动时会改用供应商默认账号。",
   "fieldDescription": "说明",
+  "fieldLaunchCommand": "{{cli}} 启动命令",
+  "fieldLaunchCommandHint": "用这条运行配置启动 {{cli}} 时改用的命令或完整路径（如包了一层的启动器）。留空则沿用供应商或「设置 → CLI 启动命令」，都没填就用默认的 {{cli}}。只影响新启动的本机会话。",
+  "fieldLaunchCommandPlaceholder": "留空 = 默认",
   "sectionPiTitle": "Pi",
   "fieldPiTransport": "传输方式",
   "piTransport": {

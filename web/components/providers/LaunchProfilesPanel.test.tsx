@@ -302,6 +302,24 @@ describe("LaunchProfilesPanel external skills", () => {
     });
   });
 
+  it("saves a launch command for the active CLI on the profile draft", async () => {
+    const user = userEvent.setup();
+    let savedDraft: LaunchProfileDraft | null = null;
+    renderPanelWithExternalSkills((draft) => {
+      savedDraft = draft;
+    });
+
+    // 系统默认那行不显示启动命令；新建一条运行配置再填
+    await user.click(await screen.findByTestId("launch-profile-add-row"));
+    const input = await screen.findByTestId("profile-launch-command");
+    await user.type(input, "/opt/wrapper");
+    await user.click(screen.getByRole("button", { name: new RegExp(tp("saveAsProfile")) }));
+
+    await waitFor(() => {
+      expect(savedDraft?.launchCommands).toEqual({ claude: "/opt/wrapper" });
+    });
+  });
+
   it("preserves edits made before the default profile finishes loading", async () => {
     const user = userEvent.setup();
     const loadedDefault = { ...makeLaunchProfile("profile-default", "Loaded Default"), isDefault: true };

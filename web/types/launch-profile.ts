@@ -71,6 +71,8 @@ export interface LaunchProfile {
   skillPolicy: LaunchProfileSkillPolicy;
   /** 原生 CLI 配置覆盖片段：叠在中转站片段之上、CC-Panes 显式字段之下。 */
   nativeOverrides?: NativeOverrides;
+  /** 启动命令覆盖：CLI id（如 claude）→ 命令名或路径。优先于供应商与全局「CLI 启动命令」。 */
+  launchCommands?: Record<string, string>;
   isDefault: boolean;
   createdAt: string;
   updatedAt: string;
