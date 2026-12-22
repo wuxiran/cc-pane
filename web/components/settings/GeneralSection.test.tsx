@@ -123,7 +123,7 @@ describe("GeneralSection", () => {
 
   type ToggleCallback = (enabled: boolean) => void;
   it.each<[string, RegExp, (cb: ToggleCallback) => Partial<ComponentProps<typeof GeneralSection>>]>([
-    ["localHistoryEnabled", /启用 Local History 文件监听|Enable Local History file watching/i,
+    ["localHistoryEnabled", /本地历史（自动保存文件快照）|Local history \(automatic file snapshots\)/i,
       (cb) => ({ localHistoryEnabled: true, onLocalHistoryEnabledChange: cb })],
     ["updateNotifyEnabled", /有新版本时提示|Notify me about new versions/i,
       (cb) => ({ updateNotifyEnabled: true, onUpdateNotifyEnabledChange: cb })],
@@ -151,7 +151,7 @@ describe("GeneralSection", () => {
     await user.click(screen.getByRole("option", { name: "English" }));
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ language: "en" }));
 
-    await user.click(screen.getByRole("combobox", { name: /默认 CLI 工具|Default CLI tool/i }));
+    await user.click(screen.getByRole("combobox", { name: /默认 AI 工具|Default AI tool/i }));
     expect(screen.getByRole("option", { name: "Codex CLI" })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: "Codex CLI" }));
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ defaultCliTool: "codex" }));

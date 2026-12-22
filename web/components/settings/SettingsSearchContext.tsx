@@ -27,6 +27,16 @@ export function useSettingsSectionHighlighted(sectionId: string | undefined): bo
   return sectionId !== undefined && highlightedSectionId === sectionId;
 }
 
+/**
+ * 折叠区（如「高级」）用：搜索命中其中任一锚点、或跳转高亮到其中任一锚点时返回 true，
+ * 让折叠区自动展开，避免命中的设置被藏起来。
+ */
+export function useSettingsSearchReveals(sectionIds: readonly string[]): boolean {
+  const { query, matchedSectionIds, highlightedSectionId } = useContext(SettingsSearchContext);
+  if (highlightedSectionId !== null && sectionIds.includes(highlightedSectionId)) return true;
+  return query !== "" && sectionIds.some((id) => matchedSectionIds.has(id));
+}
+
 interface SearchableSettingProps {
   sectionId: string;
   children: ReactElement<{ className?: string }>;

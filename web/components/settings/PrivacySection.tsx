@@ -5,6 +5,7 @@ import { Shield } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { PrivacySettings } from "@/types";
 import { SettingsBlock, SettingsSection, SettingsSwitchRow } from "./layout";
+import { SettingsMoreInfo } from "./SettingsMoreInfo";
 import MacPermissionsPanel, { useMacPrivacyStatus } from "./MacPermissionsPanel";
 
 interface PrivacySectionProps {
@@ -14,10 +15,10 @@ interface PrivacySectionProps {
 
 const FEATURES = [
   { id: "channelPurity", labelKey: "privacy.channelPurity", descKey: "privacy.channelPurityDesc" },
-  { id: "disableTelemetry", labelKey: "privacy.disableTelemetry", descKey: "privacy.disableTelemetryDesc" },
+  { id: "disableTelemetry", labelKey: "privacy.disableTelemetry", descKey: "privacy.disableTelemetryDesc", detailKey: "privacy.disableTelemetryDetail" },
   { id: "hideAccounts", labelKey: "privacy.hideAccounts", descKey: "privacy.hideAccountsDesc" },
-  { id: "redactGateway", labelKey: "privacy.redactGateway", descKey: "privacy.redactGatewayDesc" },
-] as const satisfies readonly { id: keyof PrivacySettings; labelKey: string; descKey: string }[];
+  { id: "redactGateway", labelKey: "privacy.redactGateway", descKey: "privacy.redactGatewayDesc", detailKey: "privacy.redactGatewayDetail" },
+] as const satisfies readonly { id: keyof PrivacySettings; labelKey: string; descKey: string; detailKey?: string }[];
 
 export default function PrivacySection({ value, onChange }: PrivacySectionProps) {
   const { t } = useTranslation("settings");
@@ -46,16 +47,22 @@ export default function PrivacySection({ value, onChange }: PrivacySectionProps)
             {t("privacy.notice")}
           </p>
         </SettingsBlock>
-        {FEATURES.map(({ id, labelKey, descKey }) => (
-          <SettingsSwitchRow
-            key={id}
-            id={`privacy-${id}`}
-            title={t(labelKey)}
-            description={t(descKey)}
-            checked={value[id] === true}
-            onCheckedChange={(checked) => onChange({ ...value, [id]: checked === true })}
-          />
-        ))}
+        {FEATURES.map((feature) => {
+          const { id, labelKey, descKey } = feature;
+          const detailKey = "detailKey" in feature ? feature.detailKey : undefined;
+          return (
+            <SettingsSwitchRow
+              key={id}
+              id={`privacy-${id}`}
+              title={t(labelKey)}
+              description={detailKey
+                ? <SettingsMoreInfo detail={t(detailKey)}>{t(descKey)}</SettingsMoreInfo>
+                : t(descKey)}
+              checked={value[id] === true}
+              onCheckedChange={(checked) => onChange({ ...value, [id]: checked === true })}
+            />
+          );
+        })}
       </SettingsSection>
     </>
   );

@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import type { AccountDirSettings, CliAccountDirs } from "@/types";
 import { accountDirError, accountPointerError, type AccountPathError } from "./accountDirRules";
 import { SettingsRow, SettingsSection } from "./layout";
+import { SettingsMoreInfo } from "./SettingsMoreInfo";
 
 const CLI_ID = "claude";
 const EMPTY: CliAccountDirs = { dirs: [], currentAccountFile: null };
@@ -65,7 +66,7 @@ export default function AccountDirsSection({ value, onChange }: AccountDirsSecti
   return (
     <SettingsSection
       title={t("accountDirs.title")}
-      description={t("accountDirs.description")}
+      description={<SettingsMoreInfo detail={t("accountDirs.descriptionDetail")}>{t("accountDirs.description")}</SettingsMoreInfo>}
       sectionId="cli-account-dirs"
       data-testid="account-dirs-editor"
     >

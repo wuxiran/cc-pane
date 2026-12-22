@@ -30,10 +30,10 @@ describe("background capability preferences", () => {
 
   it.each([
     ["Agent Chat（ACP）", "acp"],
-    ["使用本机已准备的 Claude 和 DSH", "preparedEngines"],
-    ["Bot 与 Mesh 请求", "bots"],
+    ["使用本机已安装的 Claude 和 DeepSeek", "preparedEngines"],
+    ["Bot 与其他设备的请求", "bots"],
     ["关闭桌面后保持 Web 服务", "web"],
-    ["Mesh 设备发现", "meshDiscovery"],
+    ["局域网设备发现", "meshDiscovery"],
     ["即时消息（IM）", "im"],
     ["自动化调度", "automations"],
     ["共享 MCP 服务", "sharedMcp"],

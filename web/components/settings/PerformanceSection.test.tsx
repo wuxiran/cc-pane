@@ -61,9 +61,16 @@ function cpuWeightThumb(root: ParentNode): HTMLElement {
   return thumb;
 }
 
+/** 「高级」折叠区的展开按钮（标题 + 说明共同组成可访问名）。 */
+function advancedToggle(): HTMLElement {
+  return screen.getByRole("button", { name: /^(高级|Advanced)/ });
+}
+
+/** 默认展开「高级」，让下面逐 id 的用例能拿到折叠区里的控件；需要验证折叠态时传 openAdvanced: false。 */
 function renderSection(props: {
   value?: PerformanceSettings;
   terminal?: TerminalSettings;
+  openAdvanced?: boolean;
 } = {}) {
   const onChange = vi.fn<(next: PerformanceSettings) => void>();
   const onTerminalChange = vi.fn<(next: TerminalSettings) => void>();
@@ -75,6 +82,7 @@ function renderSection(props: {
       onTerminalChange={onTerminalChange}
     />,
   );
+  if (props.openAdvanced !== false) fireEvent.click(advancedToggle());
   return { ...utils, onChange, onTerminalChange };
 }
 
@@ -101,6 +109,41 @@ const NUMBER_IDS: Array<[string, keyof PerformanceSettings]> = [
 describe("PerformanceSection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("shows only everyday controls and keeps advanced tuning collapsed by default", () => {
+    const { container } = renderSection({ openAdvanced: false });
+    const toggle = advancedToggle();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    // 常用项默认可见
+    expect(container.querySelector("#performance-build-parallelism-enabled")).not.toBeNull();
+    expect(container.querySelector("#performance-build-jobs")).not.toBeNull();
+    expect(container.querySelector("#terminal-lower-session-priority")).not.toBeNull();
+    expect(container.querySelector("#terminal-keep-awake-while-working")).not.toBeNull();
+    expect(container.querySelector("#terminal-session-cpu-weight")).not.toBeNull();
+
+    // 门禁 / 台账 / 停泊 / WSL 配额 / Codex 轻量默认收起
+    const advancedIds = [
+      "performance-heavy-gate-enabled",
+      "performance-heavy-ledger-enabled",
+      "performance-parked-terminal-limit",
+      "performance-wsl-quota-enabled",
+      "performance-codex-lightweight-enabled",
+    ];
+    for (const id of advancedIds) expect(container.querySelector(`#${id}`), id).toBeNull();
+    expect(screen.queryByRole("button", { name: /清空记录|Clear log/i })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    for (const id of advancedIds) expect(container.querySelector(`#${id}`), id).not.toBeNull();
+  });
+
+  it("keeps raw config keys and version numbers out of control labels", () => {
+    const { container } = renderSection();
+    const labels = [...container.querySelectorAll("label")].map((label) => label.textContent ?? "").join("\n");
+    expect(labels).not.toMatch(/CARGO_BUILD_JOBS|tui\.|agents\.max_concurrent|cc-panes-ctl|CPUWeight|MemoryHigh/);
+    expect(container.textContent).not.toMatch(/0\.12\.21/);
   });
 
   // 各控件的存在性由下方逐 id 的 emit 用例覆盖；这里只断言它们覆盖不到的初始状态
@@ -223,7 +266,7 @@ describe("PerformanceSection", () => {
     const terminal = createTerminal({ lowerSessionPriority: true });
     const { onChange, onTerminalChange } = renderSection({ terminal });
 
-    const toggle = screen.getByRole("switch", { name: /降低会话进程优先级|Lower session process priority/i });
+    const toggle = screen.getByRole("switch", { name: /降低会话优先级|Lower session priority/i });
     expect(toggle).toBeChecked();
     await user.click(toggle);
 
@@ -236,7 +279,7 @@ describe("PerformanceSection", () => {
     const terminal = createTerminal({ keepAwakeWhileWorking: true });
     const { onChange, onTerminalChange } = renderSection({ terminal });
 
-    const toggle = screen.getByRole("switch", { name: /agent 工作时保持唤醒|Keep awake while agents work/i });
+    const toggle = screen.getByRole("switch", { name: /AI 工作时不让电脑休眠|Keep the computer awake while AI works/i });
     expect(toggle).toBeChecked();
     await user.click(toggle);
 
@@ -272,7 +315,7 @@ describe("PerformanceSection", () => {
     const user = userEvent.setup();
     renderSection();
 
-    await user.click(screen.getByRole("button", { name: /清空台账|Clear ledger/i }));
+    await user.click(screen.getByRole("button", { name: /清空记录|Clear log/i }));
 
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("clear_heavy_commands"));
     await waitFor(() => expect(toastOk).toHaveBeenCalled());
@@ -284,13 +327,13 @@ describe("PerformanceSection", () => {
 
     mockInvoke.mockResolvedValue(undefined);
     const first = renderSection();
-    await user.click(screen.getByRole("button", { name: /清空台账|Clear ledger/i }));
+    await user.click(screen.getByRole("button", { name: /清空记录|Clear log/i }));
     await waitFor(() => expect(toastWarn).toHaveBeenCalledTimes(1));
     first.unmount();
 
     mockInvoke.mockRejectedValue(new Error("command clear_heavy_commands not found"));
     renderSection();
-    await user.click(screen.getByRole("button", { name: /清空台账|Clear ledger/i }));
+    await user.click(screen.getByRole("button", { name: /清空记录|Clear log/i }));
     await waitFor(() => expect(toastWarn).toHaveBeenCalledTimes(2));
     expect(toastOk).not.toHaveBeenCalled();
   });
