@@ -526,6 +526,7 @@ fn orchestrator_project_profile_yolo_gate_rejects_derived_profile() {
             mcp_policy: Default::default(),
             skill_policy: Default::default(),
             native_overrides: Default::default(),
+            launch_commands: None,
             is_default: false,
         })
         .expect("create derived YOLO profile");
