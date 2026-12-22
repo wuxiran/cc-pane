@@ -33,6 +33,10 @@ pub struct TerminalSettings {
     /// 终端渲染器: "auto" | "webgl" | "dom"
     #[serde(default = "default_terminal_renderer_mode")]
     pub renderer_mode: String,
+    /// 新建终端使用的引擎: "xterm"（默认）| "ghostty"（实验，libghostty-vt WASM + Canvas）。
+    /// 只影响之后新建的终端；未知值回退 "xterm"。
+    #[serde(default = "default_terminal_engine")]
+    pub terminal_engine: String,
     /// 按 CLI 覆盖终端缓冲模式: cliToolId -> "strip"(剥 alt-screen 保滚动历史) | "native"(原样透传)。
     /// None/缺省时前端按内置默认(claude=strip, 其余=native), 见 docs/73 §2.x。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,6 +142,9 @@ impl TerminalSettings {
         if !matches!(self.renderer_mode.as_str(), "auto" | "webgl" | "dom") {
             self.renderer_mode = default_terminal_renderer_mode();
         }
+        if !matches!(self.terminal_engine.as_str(), "xterm" | "ghostty") {
+            self.terminal_engine = default_terminal_engine();
+        }
         // 缓冲模式覆盖只认 strip/native；无效值整项剔除（前端对未知值也会回退默认，
         // 这里清掉是为了别让 config.toml 里积累脏值）。空表退化为 None。
         if let Some(modes) = &mut self.cli_buffer_modes {
@@ -186,6 +193,10 @@ fn default_terminal_renderer_mode() -> String {
     "auto".to_string()
 }
 
+fn default_terminal_engine() -> String {
+    "xterm".to_string()
+}
+
 fn default_daemon_enabled() -> bool {
     true
 }
@@ -217,6 +228,7 @@ impl Default for TerminalSettings {
             scrollback: crate::constants::terminal::DEFAULT_SCROLLBACK,
             theme_mode: default_terminal_theme_mode(),
             renderer_mode: default_terminal_renderer_mode(),
+            terminal_engine: default_terminal_engine(),
             cli_buffer_modes: None,
             show_context_usage: true,
             auto_trust_registered_projects: false,

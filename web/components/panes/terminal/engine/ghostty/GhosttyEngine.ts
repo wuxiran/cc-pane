@@ -1,0 +1,300 @@
+// ghostty 实验引擎：ghostty-web Terminal（libghostty-vt WASM 解析 + Canvas2D 渲染 +
+// 键盘 / IME / 选区）到 TerminalEngine 接口的映射，外加 ghostty-web 缺的那几块：
+//   - parser 钩子（VtSequenceHooks，在 WASM 之前流式拦截 CSI / OSC）；
+//   - xterm 口径的 buffer 读取（ghosttyBuffer）与全量 ANSI 快照（ghosttyAnsiSnapshot）；
+//   - 每终端独立 WASM 实例（见 GhosttyRuntime.createGhostty）；
+//   - 滚轮鼠标上报、bracketed paste、xterm 语义的自定义按键处理器、ConPTY 行数增长补偿。
+// 不支持的能力见 ghosttyCapabilities.ts（应用据 capabilities 隐藏入口）。
+import type { FitAddon, ITheme, Terminal } from "ghostty-web";
+import type {
+  TerminalBufferNamespace,
+  TerminalCellSize,
+  TerminalCsiHandler,
+  TerminalCsiIdentifier,
+  TerminalDisposable,
+  TerminalEngine,
+  TerminalEngineCreateOptions,
+  TerminalEngineOptions,
+  TerminalFitter,
+  TerminalInlineImageOptions,
+  TerminalLinkProvider,
+  TerminalOscHandler,
+  TerminalRendererController,
+  TerminalRendererControllerOptions,
+} from "../types";
+import type { GhosttyRuntime } from "./ghosttyRuntime";
+import { GHOSTTY_ENGINE_CAPABILITIES } from "./ghosttyCapabilities";
+import { createGhosttyBufferNamespace } from "./ghosttyBuffer";
+import { defaultsFromColors, serializeDecModes, serializeGridToAnsi } from "./ghosttyAnsiSnapshot";
+import { createGhosttyEngineOptions, createGhosttyRendererController, Emitter } from "./ghosttyEngineParts";
+import { feedThroughHooks } from "./ghosttyVtCore";
+import { encodeWheelReport } from "./ghosttyMouseWheel";
+import { isConptyHost, resizeLikeConpty } from "./ghosttyConptyResize";
+import { scrollbackLinesToBytes } from "./ghosttyScrollback";
+import type { GridSource } from "./ghosttyGrid";
+import { VtSequenceHooks } from "./vtSequenceHooks";
+
+const NOOP_DISPOSABLE: TerminalDisposable = { dispose() {} };
+
+/** 应用的处理器可能返回 Promise（xterm 会暂停解析等它）；这里无法等待，按「已处理」算，防止 WASM 再应答一次。 */
+function syncHandler<T>(handler: (arg: T) => boolean | Promise<boolean>): (arg: T) => boolean {
+  return (arg) => {
+    const result = handler(arg);
+    return typeof result === "boolean" ? result : true;
+  };
+}
+
+export class GhosttyEngine implements TerminalEngine {
+  readonly kind = "ghostty" as const;
+  readonly capabilities = GHOSTTY_ENGINE_CAPABILITIES;
+  /** 逃生口：底层 ghostty-web Terminal。仅限 engine/ghostty/ 内部与诊断台。 */
+  readonly raw: Terminal;
+  readonly hooks = new VtSequenceHooks();
+  readonly buffer: TerminalBufferNamespace;
+  readonly options: TerminalEngineOptions;
+  /** 身份稳定（应用会缓存它）；fit 走本类 resize 以套上 ConPTY 补偿。 */
+  readonly fitter: TerminalFitter;
+  private readonly fitAddon: FitAddon;
+  private readonly decoder = new TextDecoder();
+  private readonly conpty: boolean;
+  private readonly renderEmitter = new Emitter<{ start: number; end: number }>();
+  private readonly writeParsedEmitter = new Emitter<void>();
+  private readonly cleanups: (() => void)[] = [];
+  private generationCounter = 0;
+  private renderScheduled = false;
+  private disposed = false;
+
+  constructor(runtime: GhosttyRuntime, options: TerminalEngineCreateOptions) {
+    this.conpty = isConptyHost(options.windowsConptyBuildNumber);
+    this.raw = new runtime.module.Terminal({
+      fontSize: options.fontSize,
+      fontFamily: options.fontFamily,
+      cursorStyle: options.cursorStyle,
+      cursorBlink: options.cursorBlink,
+      theme: options.theme as ITheme,
+      // 与 XtermEngine 一致恒开：壁纸透明只改主题 alpha，不必重建终端。
+      allowTransparency: true,
+      smoothScrollDuration: 0,
+      scrollback: scrollbackLinesToBytes(options.scrollback, 120),
+      ghostty: runtime.createGhosttySync(),
+    });
+    this.fitAddon = new runtime.module.FitAddon();
+    this.raw.loadAddon(this.fitAddon);
+    this.buffer = createGhosttyBufferNamespace({
+      grid: () => this.grid,
+      scrollOffset: () => this.raw.getViewportY?.() ?? 0,
+      generation: () => this.generationCounter,
+    });
+    this.options = createGhosttyEngineOptions(this.raw);
+    this.fitter = {
+      fit: () => {
+        const proposed = this.fitAddon.proposeDimensions();
+        if (proposed) this.resize(proposed.cols, proposed.rows);
+      },
+      proposeDimensions: () => this.fitAddon.proposeDimensions(),
+    };
+  }
+
+  private get grid(): GridSource | null {
+    return (this.raw.wasmTerm as unknown as GridSource | undefined) ?? null;
+  }
+
+  // ---- 几何 ----
+  get cols(): number { return this.raw.cols; }
+  get rows(): number { return this.raw.rows; }
+  resize(cols: number, rows: number): void {
+    if (this.disposed || !this.raw.wasmTerm || (cols === this.cols && rows === this.rows)) return;
+    this.generationCounter++;
+    if (!this.conpty) {
+      this.raw.resize(cols, rows);
+      return;
+    }
+    const wasm = this.raw.wasmTerm;
+    resizeLikeConpty(
+      {
+        get cols() { return wasm.cols; },
+        get rows() { return wasm.rows; },
+        isAlternateScreen: () => wasm.isAlternateScreen(),
+        scrollbackLength: () => wasm.getScrollbackLength(),
+        cursor: () => wasm.getCursor(),
+        resize: (c, r) => this.raw.resize(c, r),
+        writeRaw: (data) => this.raw.write(data),
+      },
+      cols,
+      rows,
+    );
+  }
+  getCellSize(): TerminalCellSize | null {
+    const metrics = this.raw.renderer?.getMetrics();
+    return metrics && metrics.width > 0 && metrics.height > 0 ? { width: metrics.width, height: metrics.height } : null;
+  }
+  remeasureCellSize(): boolean {
+    const renderer = this.raw.renderer;
+    if (!renderer) return false;
+    renderer.remeasureFont();
+    this.refresh(0, this.rows - 1);
+    return true;
+  }
+
+  // ---- DOM ----
+  open(host: HTMLElement): void {
+    this.raw.open(host);
+    this.raw.attachCustomWheelEventHandler((event) => this.handleWheel(event));
+    const element = this.raw.element;
+    if (element) {
+      // ghostty-web 自己的 paste 处理不做 bracketed paste（多行粘贴会被 TUI 逐行提交）；
+      // 捕获阶段接管，改走 paste()（按模式包 ESC[200~ … ESC[201~）。
+      const onPaste = (event: ClipboardEvent) => {
+        const text = event.clipboardData?.getData("text/plain");
+        event.preventDefault();
+        event.stopPropagation();
+        if (text) this.paste(text);
+      };
+      element.addEventListener("paste", onPaste, true);
+      this.cleanups.push(() => element.removeEventListener("paste", onPaste, true));
+    }
+  }
+  get element(): HTMLElement | undefined { return this.raw.element; }
+  /** imeTextarea=false：不把 ghostty-web 的 textarea 交给应用的 xterm 专用输入兜底。 */
+  get textarea(): HTMLTextAreaElement | undefined { return undefined; }
+  focus(): void { this.raw.focus(); }
+  /** libghostty-vt 内置字素簇宽度，无需切表。 */
+  enableUnicode11(): void {}
+
+  // ---- 输出 ----
+  write(data: string | Uint8Array, callback?: () => void): void {
+    if (this.disposed) return;
+    feedThroughHooks(this.hooks, this.decoder, data, (chunk) => this.raw.write(chunk));
+    this.generationCounter++;
+    // ghostty-web 的写回调走 requestAnimationFrame：后台标签页 rAF 停摆会让应用的写流控
+    // 误判卡死。解析是同步完成的，这里按 xterm 语义在微任务里回调。
+    queueMicrotask(() => {
+      if (this.disposed) return;
+      this.writeParsedEmitter.fire();
+      callback?.();
+    });
+    this.scheduleRenderEvent();
+  }
+  writeln(data: string | Uint8Array, callback?: () => void): void {
+    this.write(typeof data === "string" ? `${data}\r\n` : new Uint8Array([...data, 13, 10]), callback);
+  }
+  refresh(start: number, end: number): void {
+    const wasm = this.raw.wasmTerm;
+    if (this.disposed || !wasm || !this.raw.renderer) return;
+    this.raw.renderer.render(wasm, true, this.raw.getViewportY(), this.raw);
+    this.renderEmitter.fire({ start: Math.max(0, start), end: Math.min(this.rows - 1, end) });
+  }
+  /** RIS + 清回滚。不调 ghostty-web reset()：它在同一 WASM 实例里 free + 重建终端，会读到残留内存。 */
+  reset(): void {
+    this.hooks.reset();
+    this.generationCounter++;
+    this.raw.write("\x1bc\x1b[3J");
+  }
+  /** 清回滚并把当前行顶到首行（与 xterm clear() 的可见效果对齐）。 */
+  clear(): void {
+    const wasm = this.raw.wasmTerm;
+    if (!wasm) return;
+    const cursorY = wasm.getCursor().y;
+    this.generationCounter++;
+    this.raw.write(cursorY > 0 ? `\x1b[${cursorY}S\x1b[1;${wasm.getCursor().x + 1}H\x1b[3J` : "\x1b[3J");
+  }
+  scrollToBottom(): void { this.raw.scrollToBottom(); }
+  /** xterm 行号（0 = 最旧回滚行）→ ghostty-web 的「距底部行数」。 */
+  scrollToLine(line: number): void {
+    this.raw.scrollToLine(Math.max(0, this.buffer.active.baseY - line));
+  }
+
+  // ---- 输入 ----
+  readonly onData = (listener: (data: string) => void): TerminalDisposable => this.raw.onData(listener);
+  input(data: string, wasUserInput?: boolean): void { this.raw.input(data, wasUserInput); }
+  paste(text: string): void { this.raw.paste(text); }
+  /**
+   * xterm 语义：处理器返回 false = 引擎不处理该键（也不 preventDefault，交给应用快捷键）。
+   * ghostty-web 语义相反（返回 true = 跳过并 preventDefault），这里翻转并屏蔽那次 preventDefault。
+   */
+  attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
+    this.raw.attachCustomKeyEventHandler((event) => {
+      if (handler(event)) return false;
+      Object.defineProperty(event, "preventDefault", { value: () => {}, configurable: true });
+      return true;
+    });
+  }
+
+  // ---- 渲染 / 解析事件 ----
+  readonly onRender = (listener: (event: { start: number; end: number }) => void): TerminalDisposable =>
+    this.renderEmitter.on(listener);
+  readonly onWriteParsed = (listener: (event: void) => void): TerminalDisposable => this.writeParsedEmitter.on(listener);
+
+  // ---- 选区 ----
+  getSelection(): string { return this.raw.getSelection(); }
+  clearSelection(): void { this.raw.clearSelection(); }
+  selectAll(): void { this.raw.selectAll(); }
+
+  // ---- 解析钩子 ----
+  onCsi(id: TerminalCsiIdentifier, handler: TerminalCsiHandler): TerminalDisposable {
+    return this.hooks.registerCsiHandler(id, syncHandler(handler));
+  }
+  onOsc(code: number, handler: TerminalOscHandler): TerminalDisposable {
+    return this.hooks.registerOscHandler(code, syncHandler(handler));
+  }
+
+  // ---- 链接（capabilities.linkProvider=false：暂不接入） ----
+  registerLinkProvider(_provider: TerminalLinkProvider): TerminalDisposable { return NOOP_DISPOSABLE; }
+
+  // ---- 快照 ----
+  snapshot(): string {
+    const wasm = this.raw.wasmTerm;
+    if (!wasm) return "";
+    wasm.update(); // getColors() 读的是 render state，需先同步
+    return (
+      serializeGridToAnsi(wasm as unknown as GridSource, { defaults: defaultsFromColors(wasm.getColors()) }) +
+      serializeDecModes((mode) => wasm.getMode(mode, false))
+    );
+  }
+
+  // ---- 渲染器 / 增强 ----
+  createRendererController(options: TerminalRendererControllerOptions): TerminalRendererController {
+    return createGhosttyRendererController(() => this.refresh(0, this.rows - 1), options);
+  }
+  /** capabilities.inlineImages=false：调用方本应据此跳过；被调用时安静地什么都不做。 */
+  async attachInlineImages(options: TerminalInlineImageOptions): Promise<void> {
+    options.debugLog("ghostty.inline-images.unsupported", {});
+  }
+
+  /** 应用开启鼠标跟踪时把滚轮转成鼠标上报；返回 true 表示已接管。 */
+  handleWheel(event: Pick<WheelEvent, "deltaY" | "clientX" | "clientY">): boolean {
+    const wasm = this.raw.wasmTerm;
+    const canvas = this.raw.renderer?.getCanvas();
+    const metrics = this.raw.renderer?.getMetrics();
+    if (!wasm || !canvas || !metrics || metrics.width === 0 || metrics.height === 0) return false;
+    const rect = canvas.getBoundingClientRect();
+    const col = Math.min(this.cols - 1, Math.floor((event.clientX - rect.left) / metrics.width));
+    const row = Math.min(this.rows - 1, Math.floor((event.clientY - rect.top) / metrics.height));
+    const report = encodeWheelReport(event.deltaY, col, row, (mode) => wasm.getMode(mode, false));
+    if (!report) return false;
+    this.raw.input(report, true);
+    return true;
+  }
+
+  private scheduleRenderEvent(): void {
+    if (this.renderScheduled || typeof requestAnimationFrame === "undefined") return;
+    this.renderScheduled = true;
+    requestAnimationFrame(() => {
+      this.renderScheduled = false;
+      if (!this.disposed) this.renderEmitter.fire({ start: 0, end: Math.max(0, this.rows - 1) });
+    });
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    while (this.cleanups.length > 0) this.cleanups.pop()?.();
+    this.renderEmitter.clear();
+    this.writeParsedEmitter.clear();
+    try {
+      this.raw.dispose();
+    } catch {
+      // 已脱离 DOM 时 ghostty-web 可能抛错，忽略。
+    }
+  }
+}

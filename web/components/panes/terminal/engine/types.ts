@@ -19,7 +19,8 @@ import type { TerminalRendererMode } from "@/types/settings";
 import type { ActiveTerminalRenderer } from "../../terminalRenderer";
 import type { TerminalThemePalette } from "../../terminalTheme";
 
-export type TerminalEngineKind = "xterm";
+/** "xterm" = 默认；"ghostty" = 实验（libghostty-vt WASM + Canvas，见 engine/ghostty/）。 */
+export type TerminalEngineKind = "xterm" | "ghostty";
 
 export interface TerminalDisposable {
   dispose(): void;

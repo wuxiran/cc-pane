@@ -331,6 +331,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       scrollback: TERMINAL_SCROLLBACK_DEFAULT,
       themeMode: "followApp",
       rendererMode: "auto",
+      terminalEngine: "xterm",
       showContextUsage: true,
       autoTrustRegisteredProjects: false,
       showStatusBar: true,

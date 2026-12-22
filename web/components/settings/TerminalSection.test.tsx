@@ -252,3 +252,27 @@ describe("TerminalSection", () => {
     expect(shellSelect).toHaveTextContent("D:\\tools\\nu.exe");
   });
 });
+
+describe("TerminalSection terminal engine (experimental)", () => {
+  it("offers xterm (default) / ghostty (experimental) in the advanced disclosure", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<TerminalSection value={createValue()} onChange={onChange} />);
+    expect(screen.queryByRole("combobox", { name: /^(终端引擎|Terminal engine)$/i })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /高级 \/ 排障|Advanced \/ troubleshooting/i }));
+    const select = screen.getByRole("combobox", { name: /^(终端引擎|Terminal engine)$/i });
+    expect(select).toHaveTextContent(/xterm/);
+    await user.click(select);
+    await user.click(screen.getByRole("option", { name: /ghostty/i }));
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ terminalEngine: "ghostty" }));
+  });
+
+  it("hides renderer and inline-image settings that ghostty does not support", () => {
+    const { rerender } = render(<TerminalSection value={createValue()} onChange={vi.fn()} />);
+    expect(screen.getByRole("combobox", { name: /渲染器|Renderer/i })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /终端内联图片|Terminal inline images/i })).toBeInTheDocument();
+    rerender(<TerminalSection value={createValue({ terminalEngine: "ghostty" })} onChange={vi.fn()} />);
+    expect(screen.queryByRole("combobox", { name: /渲染器|Renderer/i })).toBeNull();
+    expect(screen.queryByRole("switch", { name: /终端内联图片|Terminal inline images/i })).toBeNull();
+  });
+});

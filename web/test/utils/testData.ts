@@ -107,6 +107,7 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
       scrollback: 5000,
       themeMode: "followApp",
       rendererMode: "auto",
+      terminalEngine: "xterm",
       showContextUsage: true,
       showStatusBar: true,
       taskQueueEnabled: true,

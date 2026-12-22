@@ -1,0 +1,247 @@
+// GhosttyEngine 集成测试：真 ghostty-web Terminal + 真 libghostty-vt WASM，跑在 jsdom 里。
+// jsdom 没有 Canvas2D，这里只把 getContext("2d") 换成记账用的空实现（渲染像素不验证，
+// 只验证解析 / 缓冲 / 钩子 / 快照 / resize 这些逻辑），其余全部是真实代码路径。
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+// @ts-expect-error 测试运行在 Node；前端 tsconfig 刻意不引入 @types/node。
+import { readFileSync } from "node:fs";
+
+const writes = vi.hoisted(() => [] as { sessionId: string; data: string }[]);
+vi.mock("@/services", () => ({
+  terminalService: {
+    write: vi.fn(async (sessionId: string, data: string) => {
+      writes.push({ sessionId, data });
+    }),
+  },
+}));
+
+import { registerTerminalParserHandlers } from "../../terminalParserHandlers";
+import { DARK_TERMINAL_THEME } from "../../../terminalTheme";
+import type { TerminalEngine, TerminalEngineCreateOptions } from "../types";
+import { loadGhosttyEngineFactory, type GhosttyEngineFactory } from "./ghosttyEngineFactory";
+import type { GhosttyEngine } from "./GhosttyEngine";
+
+function stubCanvas2d(): void {
+  const ctx = new Proxy(
+    {
+      measureText: () => ({ width: 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+    } as Record<string, unknown>,
+    {
+      get: (target, key: string) => (key in target ? target[key] : () => {}),
+      set: () => true,
+    },
+  );
+  HTMLCanvasElement.prototype.getContext = (() => ctx) as unknown as HTMLCanvasElement["getContext"];
+}
+
+let factory: GhosttyEngineFactory;
+const engines: TerminalEngine[] = [];
+
+beforeAll(async () => {
+  stubCanvas2d();
+  factory = await loadGhosttyEngineFactory({ wasmBinary: readFileSync("node_modules/ghostty-web/ghostty-vt.wasm") });
+});
+
+afterEach(() => {
+  while (engines.length > 0) engines.pop()?.dispose();
+  writes.length = 0;
+});
+
+const BASE_OPTIONS: TerminalEngineCreateOptions = {
+  fontSize: 13,
+  fontFamily: "monospace",
+  cursorStyle: "block",
+  cursorBlink: false,
+  scrollback: 1000,
+  theme: DARK_TERMINAL_THEME,
+  minimumContrastRatio: 4.5,
+};
+
+function open(cols = 40, rows = 6, extra: Partial<TerminalEngineCreateOptions> = {}): GhosttyEngine {
+  const engine = factory.create({ ...BASE_OPTIONS, ...extra }) as GhosttyEngine;
+  engines.push(engine);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  engine.open(host);
+  engine.resize(cols, rows);
+  return engine;
+}
+
+function writeAndWait(engine: TerminalEngine, data: string | Uint8Array): Promise<void> {
+  return new Promise((resolve) => engine.write(data, resolve));
+}
+
+function lines(engine: TerminalEngine): string[] {
+  const buffer = engine.buffer.active;
+  return Array.from({ length: buffer.length }, (_, y) => buffer.getLine(y)?.translateToString(true) ?? "");
+}
+
+describe("GhosttyEngine (real ghostty-web + WASM)", () => {
+  it("declares honest capabilities", () => {
+    expect(factory.kind).toBe("ghostty");
+    expect(factory.capabilities).toMatchObject({
+      gpuRenderer: false,
+      inlineImages: false,
+      serialize: true,
+      parserHooks: true,
+      linkProvider: false,
+      imeTextarea: false,
+    });
+    const engine = open();
+    expect(engine.kind).toBe("ghostty");
+    expect(engine.textarea).toBeUndefined();
+    expect(engine.element).toBeInstanceOf(HTMLElement);
+  });
+
+  it("parses output into an xterm-shaped buffer and fires callbacks without rAF", async () => {
+    const engine = open(20, 4);
+    const parsed = vi.fn();
+    engine.onWriteParsed(parsed);
+    await writeAndWait(engine, "hello\r\nworld");
+    expect(parsed).toHaveBeenCalled();
+    const buffer = engine.buffer.active;
+    expect(buffer.type).toBe("normal");
+    expect(buffer.cursorX).toBe(5);
+    expect(buffer.cursorY).toBe(1);
+    expect(lines(engine).slice(0, 2)).toEqual(["hello", "world"]);
+    expect(buffer.getLine(0)?.getCell(1)?.getChars()).toBe("e");
+  });
+
+  it("answers CPR / DA / OSC colour queries through the app's real parser handlers, exactly once", async () => {
+    const engine = open(20, 4);
+    const fromEmulator: string[] = [];
+    engine.onData((data) => fromEmulator.push(data));
+    const disposables = registerTerminalParserHandlers({
+      term: engine,
+      currentSessionIdRef: { current: "s1" },
+      transparentCliSurfaceRef: { current: false },
+      effectiveCliToolRef: { current: "none" as never },
+      debugLog: () => {},
+    });
+    await writeAndWait(engine, "abc\x1b[6n\x1b[c\x1b]11;?\x1b\\");
+    await Promise.resolve();
+    const replies = writes.map((w) => w.data);
+    expect(replies[0]).toBe("\x1b[1;4R");
+    expect(replies.some((r) => r.startsWith("\x1b[?"))).toBe(true); // DA
+    expect(replies.some((r) => r.startsWith("\x1b]11;rgb:"))).toBe(true);
+    // WASM 自己不再应答（否则 CLI 会收到两份 CPR）。
+    expect(fromEmulator).toEqual([]);
+    expect(lines(engine)[0]).toBe("abc");
+    disposables.forEach((d) => d.dispose());
+  });
+
+  it("treats async handler results as handled", async () => {
+    const engine = open(20, 4);
+    const fromEmulator: string[] = [];
+    engine.onData((data) => fromEmulator.push(data));
+    engine.onCsi({ final: "n" }, async () => true);
+    await writeAndWait(engine, "\x1b[6n");
+    expect(fromEmulator).toEqual([]);
+  });
+
+  it("snapshots to ANSI that restores into a fresh engine, including modes", async () => {
+    const source = open(30, 5);
+    await writeAndWait(source, "\x1b[1;31mred\x1b[0m plain\r\n\x1b[?2004h\x1b[?1h$ ");
+    const snapshot = source.snapshot();
+    expect(snapshot).toContain("\x1b[?2004h");
+    expect(snapshot).toContain("\x1b[?1h");
+    const target = open(30, 5);
+    await writeAndWait(target, snapshot);
+    expect(lines(target)).toEqual(lines(source));
+    expect(target.buffer.active.cursorX).toBe(source.buffer.active.cursorX);
+  });
+
+  it("maps scrollback onto baseY / viewportY / scrollToLine", async () => {
+    const engine = open(20, 3);
+    for (let i = 0; i < 10; i++) await writeAndWait(engine, `row${i}\r\n`);
+    const buffer = engine.buffer.active;
+    expect(buffer.baseY).toBe(8);
+    expect(buffer.length).toBe(11);
+    expect(buffer.viewportY).toBe(8);
+    expect(buffer.getLine(0)?.translateToString(true)).toBe("row0");
+    engine.scrollToLine(2);
+    expect(engine.buffer.active.viewportY).toBe(2);
+    engine.scrollToBottom();
+    expect(engine.buffer.active.viewportY).toBe(8);
+  });
+
+  it("reports the alternate screen as its own buffer", async () => {
+    const engine = open(20, 3);
+    await writeAndWait(engine, "shell\r\n\x1b[?1049h\x1b[HTUI");
+    expect(engine.buffer.active.type).toBe("alternate");
+    expect(engine.buffer.active.baseY).toBe(0);
+    expect(lines(engine)[0]).toBe("TUI");
+  });
+
+  it("uses bracketed paste when the app enabled it", async () => {
+    const engine = open(20, 3);
+    const sent: string[] = [];
+    engine.onData((data) => sent.push(data));
+    await writeAndWait(engine, "\x1b[?2004h");
+    engine.paste("a\nb");
+    expect(sent).toEqual(["\x1b[200~a\nb\x1b[201~"]);
+  });
+
+  it("inverts the custom key handler to xterm semantics without blocking app shortcuts", () => {
+    const engine = open(20, 3);
+    const sent: string[] = [];
+    engine.onData((data) => sent.push(data));
+    engine.attachCustomKeyEventHandler((event) => event.key !== "w");
+    const target = engine.element!;
+    const blocked = new KeyboardEvent("keydown", { key: "w", code: "KeyW", metaKey: true, bubbles: true, cancelable: true });
+    target.dispatchEvent(blocked);
+    expect(blocked.defaultPrevented).toBe(false);
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "x", code: "KeyX", bubbles: true, cancelable: true }));
+    expect(sent).toEqual(["x"]);
+  });
+
+  it("reset() clears in place (no WASM free + recreate)", async () => {
+    const engine = open(20, 3);
+    await writeAndWait(engine, "old\r\nstuff");
+    engine.reset();
+    await writeAndWait(engine, "new");
+    expect(lines(engine).filter(Boolean)).toEqual(["new"]);
+  });
+
+  it("provides a no-op renderer controller and remeasure", () => {
+    const engine = open(20, 3);
+    const logger = vi.fn();
+    const controller = engine.createRendererController({ logger, onRendererChanged: () => {} });
+    controller.configure("webgl");
+    expect(controller.getActiveRenderer()).toBe("dom");
+    expect(controller.getDiagnostics().requestedMode).toBe("webgl");
+    expect(controller.refreshDisplay("test")).toBe(true);
+    expect(controller.recreateWebgl("test")).toBe(false);
+    expect(engine.getCellSize()).toEqual({ width: 8, height: expect.any(Number) });
+    expect(engine.remeasureCellSize()).toBe(true);
+  });
+
+  it("compensates ConPTY repaints when rows grow on Windows (fake build number)", async () => {
+    const platform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
+    Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
+    try {
+      const engine = open(20, 4, { windowsConptyBuildNumber: 22631 });
+      for (let i = 0; i < 6; i++) await writeAndWait(engine, `L${i}\r\n`);
+      await writeAndWait(engine, "$ ");
+      engine.resize(20, 6);
+      expect(lines(engine)).toEqual(["L0", "L1", "L2", "L3", "L4", "L5", "$", "", ""]);
+      // 同样的流在非 Windows 下：libghostty-vt 把 L1/L2 拉回屏幕（与 xterm 非 Windows 行为一致）。
+      Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+      const mac = open(20, 4, { windowsConptyBuildNumber: 22631 });
+      for (let i = 0; i < 6; i++) await writeAndWait(mac, `L${i}\r\n`);
+      await writeAndWait(mac, "$ ");
+      mac.resize(20, 6);
+      expect(mac.buffer.active.baseY).toBe(1);
+    } finally {
+      delete (navigator as unknown as Record<string, unknown>).platform;
+      if (platform) Object.defineProperty(Navigator.prototype, "platform", platform);
+    }
+  });
+
+  it("forwards runtime option changes", () => {
+    const engine = open(20, 3);
+    engine.options.fontSize = 16;
+    expect(engine.options.fontSize).toBe(16);
+    engine.options.theme = { ...DARK_TERMINAL_THEME, background: "#000000" };
+    expect(engine.options.theme?.background).toBe("#000000");
+  });
+});

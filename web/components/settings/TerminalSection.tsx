@@ -23,6 +23,8 @@ interface TerminalSectionProps {
 }
 
 const AUTO_SHELL_VALUE = "__auto__";
+/** 搜索命中这些锚点时自动展开「高级 / 排障」折叠区。 */
+const TERMINAL_ADVANCED_SECTION_IDS = ["terminal-engine"] as const;
 const selectTriggerClass = "w-44 shrink-0 bg-[var(--app-content)] text-[length:var(--text-row)]";
 
 /**
@@ -60,6 +62,8 @@ export default function TerminalSection({
       cancelled = true;
     };
   }, []);
+
+  const usesGhostty = value.terminalEngine === "ghostty";
 
   function update<K extends keyof TerminalSettings>(key: K, v: TerminalSettings[K]) {
     onChange({ ...value, [key]: v });
@@ -144,7 +148,8 @@ export default function TerminalSection({
           checked={value.cursorBlink}
           onCheckedChange={(checked) => update("cursorBlink", checked)}
         />
-        <SettingsRow
+        {/* ghostty（实验）只有 Canvas2D：渲染器选项对新终端无效，选中时隐藏（能力 gpuRenderer=false） */}
+        {!usesGhostty && <SettingsRow
           title={t("rendererMode")}
           description={t("rendererHint")}
           htmlFor="terminal-renderer-mode"
@@ -160,7 +165,7 @@ export default function TerminalSection({
               </SelectContent>
             </Select>
           )}
-        />
+        />}
         {onShowSystemResourcesChange && (
           <RowAnchor sectionId="terminal-system-resources">
             <SettingsSwitchRow
@@ -185,15 +190,18 @@ export default function TerminalSection({
             onCheckedChange={(checked) => update("pathLinksEnabled", checked)}
           />
         </RowAnchor>
-        <RowAnchor sectionId="terminal-inline-images">
-          <SettingsSwitchRow
-            id="terminal-inline-images-enabled"
-            title={t("inlineImagesEnabled")}
-            description={t("inlineImagesEnabledHint")}
-            checked={value.inlineImagesEnabled ?? false}
-            onCheckedChange={(checked) => update("inlineImagesEnabled", checked)}
-          />
-        </RowAnchor>
+        {/* ghostty（实验）不支持内联图片（能力 inlineImages=false），选中时隐藏 */}
+        {!usesGhostty && (
+          <RowAnchor sectionId="terminal-inline-images">
+            <SettingsSwitchRow
+              id="terminal-inline-images-enabled"
+              title={t("inlineImagesEnabled")}
+              description={t("inlineImagesEnabledHint")}
+              checked={value.inlineImagesEnabled ?? false}
+              onCheckedChange={(checked) => update("inlineImagesEnabled", checked)}
+            />
+          </RowAnchor>
+        )}
         <RowAnchor sectionId="terminal-context-usage">
           <SettingsSwitchRow
             id="terminal-show-context-usage"
@@ -300,7 +308,28 @@ export default function TerminalSection({
       {/* 专家项：排障项默认收起（daemon 孤儿回收已搬到「后台服务」页，外层不再需要「高级设置」小标题） */}
       <SettingsSection>
         {/* 排障项默认收起：只包 Resume ID 回填这一行 */}
-        <SettingsAdvancedDisclosure variant="row" data-testid="terminal-troubleshoot" title={t("terminalTroubleshootTitle")}>
+        <SettingsAdvancedDisclosure variant="row" data-testid="terminal-troubleshoot" title={t("terminalTroubleshootTitle")} revealSectionIds={TERMINAL_ADVANCED_SECTION_IDS}>
+          <RowAnchor sectionId="terminal-engine">
+            <SettingsRow
+              title={t("terminalEngine")}
+              description={t("terminalEngineHint")}
+              htmlFor="terminal-engine"
+              control={(
+                <Select
+                  value={usesGhostty ? "ghostty" : "xterm"}
+                  onValueChange={(next) => update("terminalEngine", next === "ghostty" ? "ghostty" : "xterm")}
+                >
+                  <SelectTrigger id="terminal-engine" aria-label={t("terminalEngine")} className={selectTriggerClass}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="xterm">{t("terminalEngineXterm")}</SelectItem>
+                    <SelectItem value="ghostty">{t("terminalEngineGhostty")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
+            />
+          </RowAnchor>
           <SettingsSwitchRow
             id="terminal-resume-id-backfill"
             title={t("resumeIdBackfill")}

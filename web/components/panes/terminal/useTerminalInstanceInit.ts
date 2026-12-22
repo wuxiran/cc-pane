@@ -2,7 +2,7 @@ import { noteTerminalReplayProgress, registerTerminalReplayFailureHandler } from
 import { useEffect } from "react";
 // 引擎经 engine/ 注册表取回（xterm 实现随之懒加载）；这里只依赖引擎中立接口。
 import type { TerminalDisposable, TerminalEngine, TerminalFitter, TerminalRendererController } from "./engine/types";
-import { loadTerminalEngineFactory } from "./engine";
+import { loadTerminalEngineForNewTerminal } from "./terminalEngineSelection";
 import type { TFunction } from "i18next";
 import { terminalService } from "@/services";
 import { isTauriRuntime } from "@/services/runtime";
@@ -224,8 +224,8 @@ export function useTerminalInstanceInit({
     const slot = createTerminalSlotHolder();
 
     const init = async () => {
-      // 引擎（xterm）加载与 Windows 版本、字体等待并行。
-      const engineFactoryPromise = loadTerminalEngineFactory("xterm");
+      // 引擎（按设置：xterm 默认 / ghostty 实验，失败回退 xterm）加载与 Windows 版本、字体等待并行。
+      const engineFactoryPromise = loadTerminalEngineForNewTerminal(t, debugLog);
 
       // Read the Windows build number once so xterm can enable ConPTY tuning.
       let buildNumber = 0;
@@ -315,6 +315,7 @@ export function useTerminalInstanceInit({
       });
       trackedBufferTypeRef.current = term.buffer.active.type;
       debugLog("xterm.ready", {
+        engine: term.kind,
         scrollback,
         fontFamily,
         fontSize,

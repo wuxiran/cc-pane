@@ -9,6 +9,7 @@
   "agentChatTimelinePosition": "Turn {{number}} of {{total}}",
   "rendererRecoveryFailed": "The terminal display could not recover. Retrying restores the display without rerunning the task.",
   "retryRendererRecovery": "Retry display recovery",
+  "terminalEngineFallback": "The {{engine}} terminal engine failed to load, so this terminal uses xterm instead: {{error}}",
   "ready": "Ready",
   "sshLocalDropUnsupported": "Local files can't be dropped into an SSH terminal",
   "sshLocalDropUnsupportedHint": "The {{pathCount}} dropped path(s) live on this machine and don't exist on the remote host. Upload them through Remote Files first.",

@@ -110,6 +110,8 @@ export interface ThemeSettings extends ThemeSystemPrefs {
 }
 
 /** 终端设置 */
+/** 终端引擎设置值（与 engine/types.ts TerminalEngineKind 同集合；类型层不反向依赖组件目录）。 */
+export type TerminalEngineSetting = "xterm" | "ghostty";
 export type TerminalRendererMode = "auto" | "webgl" | "dom";
 export type TerminalThemeMode = "followApp" | "dark" | "light";
 
@@ -130,6 +132,8 @@ export interface TerminalSettings {
   themeMode: TerminalThemeMode;
   /** 终端渲染器: auto 默认优先 WebGL, webgl 强制尝试, dom 诊断降级 */
   rendererMode: TerminalRendererMode;
+  /** 新建终端使用的引擎: xterm 默认 / ghostty 实验（libghostty-vt WASM + Canvas），只影响新建终端 */
+  terminalEngine?: TerminalEngineSetting;
   /** 按 CLI 覆盖缓冲模式: strip(剥 alt-screen 保滚动历史) | native(透传)。缺省走内置默认(claude=strip, 其余=native), 见 terminalBufferMode.ts、docs/73 §2.x */
   cliBufferModes?: Record<string, string> | null;
   /** Display the context usage indicator in terminal status surfaces. */

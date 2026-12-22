@@ -64,6 +64,7 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     { id: "font", titleKey: "fontSize", descriptionKey: "fontFamilyCjkHint", keywordsKey: "searchKeywords.font", targetSectionId: "terminal-font" },
     { id: "theme", titleKey: "terminalTheme", targetSectionId: "terminal-root" },
     { id: "renderer", titleKey: "rendererMode", descriptionKey: "rendererHint", targetSectionId: "terminal-root" },
+    { id: "engine", titleKey: "terminalEngine", descriptionKey: "terminalEngineHint", targetSectionId: "terminal-engine" },
     { id: "system-resources", titleKey: "showSystemResources", targetSectionId: "terminal-system-resources" },
     { id: "path-links", titleKey: "pathLinksEnabled", descriptionKey: "pathLinksEnabledHint", targetSectionId: "terminal-path-links" },
     { id: "inline-images", titleKey: "inlineImagesEnabled", descriptionKey: "inlineImagesEnabledHint", keywordsKey: "searchKeywords.inlineImages", targetSectionId: "terminal-inline-images" },

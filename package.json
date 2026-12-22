@@ -81,6 +81,7 @@
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "codemirror": "^6.0.2",
+    "ghostty-web": "0.4.0",
     "i18next": "^25.8.13",
     "immer": "^11.1.4",
     "lucide-react": "^0.564.0",
