@@ -340,6 +340,39 @@ describe("GhosttyEngine (real ghostty-web + WASM)", () => {
       expect(sent).toEqual(["a\rb\rc"]);
     });
 
+    it("never touches the system clipboard on click or drag, and a click selects nothing", async () => {
+      const { engine, root } = openWithData();
+      await writeAndWait(engine, "hello world");
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+      const canvas = root.querySelector("canvas") as HTMLCanvasElement;
+      const cell = engine.getCellSize()?.width ?? 0;
+      const mouse = (type: string, x: number) => {
+        const event = new MouseEvent(type, { bubbles: true, button: 0 });
+        Object.defineProperties(event, { offsetX: { value: x }, offsetY: { value: 1 } });
+        canvas.dispatchEvent(event);
+      };
+      try {
+        mouse("mousedown", 1);
+        mouse("mouseup", 1);
+        expect(engine.getSelection()).toBe("");
+        mouse("mousedown", 1);
+        mouse("mousemove", cell * 4 + 1);
+        mouse("mouseup", cell * 4 + 1);
+        expect(engine.getSelection()).toBe("hello");
+        expect(writeText).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+
+      const copy = new Event("copy", { bubbles: true, cancelable: true });
+      const setData = vi.fn();
+      Object.defineProperty(copy, "clipboardData", { value: { setData } });
+      engine.textarea?.dispatchEvent(copy);
+      expect(setData).toHaveBeenCalledWith("text/plain", "hello");
+      expect(copy.defaultPrevented).toBe(true);
+    });
+
     it("removes everything it added to the host on dispose", () => {
       const { engine, root } = openWithData();
       const host = root.parentElement as HTMLElement;
