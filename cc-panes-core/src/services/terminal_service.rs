@@ -36,6 +36,7 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 mod create_session;
+mod exit_hook;
 mod exit_waiter;
 mod extra_mcp;
 mod input;
