@@ -2213,6 +2213,7 @@
     "selectStale": "选中 30 天没动过的（{{size}}）",
     "lastActive": "最近改动：{{time}}",
     "inUse": "{{process}} 正在使用，不能清理",
+    "shared": "另有 {{size}} 和别处共用，只清理这里腾不出来",
     "kept": "会保留：{{names}}",
     "category": {
       "build": "编译产物",

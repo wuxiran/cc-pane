@@ -7,7 +7,7 @@ import { handleErrorSilent } from "@/utils";
 
 const FOLDERS_KEY = "cc-panes.disk-cleanup.folders";
 const MEASURE_CONCURRENCY = 4;
-/** 小于这个大小的目录不列出来，清了也没意义。 */
+/** 小于这个大小的目录不列出来，清了也没意义。和别处共用的也算：一起清理时能腾出来。 */
 export const MIN_LISTED_BYTES = 1024 * 1024;
 const STALE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -75,6 +75,21 @@ export const useDiskCleanupStore = create<DiskCleanupState>()(
       await Promise.all(Array.from({ length: MEASURE_CONCURRENCY }, worker));
     };
 
+    /** 删掉一处之后，和它共用数据的目录就能腾出更多了。 */
+    const refreshSizes = async () => {
+      const paths = get().projects
+        .flatMap((project) => project.artifacts.map((artifact) => artifact.path))
+        .filter((path) => get().usage[path]);
+      const sizes = await diskCleanupService.estimate(paths.map((path) => [path]));
+      set((state) => {
+        paths.forEach((path, index) => {
+          const usage = state.usage[path];
+          usage.sharedBytes += usage.sizeBytes - sizes[index];
+          usage.sizeBytes = sizes[index];
+        });
+      });
+    };
+
     return {
       phase: "idle",
       error: null,
@@ -138,7 +153,7 @@ export const useDiskCleanupStore = create<DiskCleanupState>()(
           set((state) => {
             delete state.selected[path];
             if (outcome.status === "cleaned") {
-              state.freedBytes = (state.freedBytes ?? 0) + (state.usage[path]?.sizeBytes ?? 0);
+              state.freedBytes = (state.freedBytes ?? 0) + outcome.freedBytes;
               for (const project of state.projects) {
                 project.artifacts = project.artifacts.filter((artifact) => artifact.path !== path);
               }
@@ -152,10 +167,11 @@ export const useDiskCleanupStore = create<DiskCleanupState>()(
           });
         }
         try {
+          await refreshSizes();
           const volumes = await diskCleanupService.volumes();
           set((state) => { state.volumes = volumes; });
         } catch (error) {
-          handleErrorSilent(error, "refresh disk volumes");
+          handleErrorSilent(error, "refresh disk usage");
         }
         set((state) => { state.phase = "ready"; });
       },

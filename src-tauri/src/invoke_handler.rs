@@ -599,6 +599,7 @@ pub(crate) fn invoke_handler(
         get_storage_health,
         scan_disk_artifacts,
         measure_disk_artifact,
+        estimate_disk_cleanup,
         clean_disk_artifact,
         get_disk_volumes,
         get_project_disk_volumes,

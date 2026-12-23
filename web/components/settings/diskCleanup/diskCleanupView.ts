@@ -17,10 +17,15 @@ export interface ProjectView extends Omit<DiskProject, "artifacts"> {
 
 export interface VolumeView extends DiskVolume {
   reclaimableBytes: number;
+  paths: string[];
 }
 
 export const sumBytes = (items: readonly { sizeBytes: number | null }[]) =>
   items.reduce((total, item) => total + (item.sizeBytes ?? 0), 0);
+
+const listedBytes = (usage: DiskArtifactUsage | undefined) => usage ? usage.sizeBytes + usage.sharedBytes : Infinity;
+
+export const pathsOf = (items: readonly { path: string }[]) => items.map((item) => item.path);
 
 export function buildProjectViews(
   projects: readonly DiskProject[],
@@ -30,7 +35,7 @@ export function buildProjectViews(
   return projects
     .map((project): ProjectView => {
       const artifacts = project.artifacts
-        .filter(({ path }) => !unmeasured[path] && (usage[path]?.sizeBytes ?? Infinity) >= MIN_LISTED_BYTES)
+        .filter(({ path }) => !unmeasured[path] && listedBytes(usage[path]) >= MIN_LISTED_BYTES)
         .map((artifact): ArtifactView => {
           const measured = usage[artifact.path];
           return {
@@ -62,7 +67,7 @@ export function buildVolumeViews(volumes: readonly DiskVolume[], projects: reado
       return { volume, own };
     })
     .filter(({ own }) => own.length > 0)
-    .map(({ volume, own }) => ({ ...volume, reclaimableBytes: sumBytes(own) }));
+    .map(({ volume, own }) => ({ ...volume, reclaimableBytes: sumBytes(own), paths: pathsOf(own) }));
 }
 
 /** 相对工作副本的写法：`cc-pane-wt-x / node_modules`；仓库外的目录直接给完整路径。 */

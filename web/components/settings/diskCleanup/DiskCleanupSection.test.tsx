@@ -10,7 +10,7 @@ import DiskCleanupSection from "./DiskCleanupSection";
 import { artifactLabel, buildProjectViews, buildVolumeViews } from "./diskCleanupView";
 
 vi.mock("@/services/diskCleanupService", () => ({
-  diskCleanupService: { scan: vi.fn(), measure: vi.fn(), clean: vi.fn(), volumes: vi.fn() },
+  diskCleanupService: { scan: vi.fn(), measure: vi.fn(), estimate: vi.fn(), clean: vi.fn(), volumes: vi.fn() },
 }));
 
 const GB = 1024 ** 3;
@@ -53,7 +53,8 @@ describe("DiskCleanupSection", () => {
       projects: [{ path: "/code/app", name: "app", shared: false, artifacts: [TINY, FRESH, OLD, BUSY] }],
       volumes,
     });
-    service.measure.mockImplementation(async (path) => ({ sizeBytes: SIZES[path], modifiedMs: null, kept: [] }));
+    service.measure.mockImplementation(async (path) => ({ sizeBytes: SIZES[path], sharedBytes: 0, modifiedMs: null, kept: [] }));
+    service.estimate.mockImplementation(async (groups) => groups.map((paths) => paths.reduce((total, path) => total + SIZES[path], 0)));
     service.volumes.mockResolvedValue(volumes);
   });
 
@@ -68,7 +69,7 @@ describe("DiskCleanupSection", () => {
   });
 
   it("选中 30 天没动过的，确认之后才删除", async () => {
-    service.clean.mockResolvedValue({ status: "cleaned" });
+    service.clean.mockResolvedValue({ status: "cleaned", freedBytes: 2 * GB });
     const user = await scanAndExpand();
     await user.click(screen.getByRole("button", { name: tr("selectStale", { size: "2.00 GB" }) }));
     expect(Object.keys(useDiskCleanupStore.getState().selected)).toEqual([OLD.path]);
@@ -100,8 +101,31 @@ describe("DiskCleanupSection", () => {
     expect(screen.getByText(tr("freed", { size: "0 B" }))).toBeInTheDocument();
   });
 
+  it("和别处共用的部分单独写明；一起选中时按能腾出的合计；清掉一处后剩下的重新算", async () => {
+    // OLD 和 FRESH 共用 4 GB：单独删都腾不出来，一起删才行。
+    let left = 2;
+    const freed = (paths: string[]) => paths.reduce((total, path) => total + SIZES[path], 0)
+      + (left > 0 && [OLD.path, FRESH.path].filter((path) => paths.includes(path)).length === left ? 4 * GB : 0);
+    service.measure.mockImplementation(async (path) => ({
+      sizeBytes: SIZES[path], sharedBytes: path === BUSY.path || path === TINY.path ? 0 : 4 * GB, modifiedMs: null, kept: [],
+    }));
+    service.estimate.mockImplementation(async (groups) => groups.map(freed));
+    service.clean.mockImplementation(async () => { left = 1; return { status: "cleaned", freedBytes: 2 * GB }; });
+    const user = await scanAndExpand();
+    expect(screen.getAllByText(tr("shared", { size: "4.00 GB" }))).toHaveLength(2);
+    await user.click(screen.getByRole("checkbox", { name: tr("selectProject", { name: "app" }) }));
+    expect(await screen.findByText(tr("selected", { count: 2, size: "7.00 GB" }))).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: tr("selectFolder", { path: "node_modules" }) }));
+    expect(await screen.findByText(tr("selected", { count: 1, size: "2.00 GB" }))).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: tr("clean") }));
+    await user.click(await screen.findByRole("button", { name: tr("confirm") }));
+    await screen.findByText(tr("freed", { size: "2.00 GB" }));
+    expect(useDiskCleanupStore.getState().usage[FRESH.path]).toMatchObject({ sizeBytes: 5 * GB, sharedBytes: 0 });
+    expect(screen.queryByText(tr("shared", { size: "4.00 GB" }))).toBeNull();
+  });
+
   it("按磁盘分开统计，不列没有垃圾的磁盘", () => {
-    const usage = Object.fromEntries(Object.entries(SIZES).map(([path, sizeBytes]) => [path, { sizeBytes, modifiedMs: null, kept: [] }]));
+    const usage = Object.fromEntries(Object.entries(SIZES).map(([path, sizeBytes]) => [path, { sizeBytes, sharedBytes: 0, modifiedMs: null, kept: [] }]));
     const projects = buildProjectViews([{ path: "/code/app", name: "app", shared: false, artifacts: [OLD, FRESH, BUSY] }], usage, {});
     const volume = (mount: string) => ({ mount, name: mount, totalBytes: GB, availableBytes: 0 });
     expect(buildVolumeViews([volume("/"), volume("/ext"), volume("/none")], projects)

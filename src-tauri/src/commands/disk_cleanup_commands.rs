@@ -67,6 +67,16 @@ pub async fn measure_disk_artifact(
         .map_err(AppError::from)
 }
 
+/// 每组目录一起清理能腾出多少空间。
+#[tauri::command]
+pub async fn estimate_disk_cleanup(
+    groups: Vec<Vec<String>>,
+    service: State<'_, Arc<DiskCleanupService>>,
+) -> AppResult<Vec<u64>> {
+    let service = service.inner().clone();
+    blocking(move || service.estimate(&groups)).await
+}
+
 #[tauri::command]
 pub async fn clean_disk_artifact(
     path: String,

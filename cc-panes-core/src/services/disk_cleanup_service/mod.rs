@@ -2,6 +2,7 @@
 //!
 //! 清理是永久删除（进废纸篓不会释放空间），所以动手前全部重新核对一遍：
 //! 必须出现在最近的扫描结果里、仍符合识别规则、没有被 git 跟踪、没有进程在用。
+mod footprint;
 mod rules;
 mod scan;
 mod usage;
@@ -10,6 +11,7 @@ use crate::models::disk_cleanup::{
     DiskArtifact, DiskArtifactUsage, DiskCleanOutcome, DiskCleanupReport, DiskProject,
     DiskScanRoot, DiskVolume,
 };
+use footprint::{freed_together, Footprint, Removed};
 use parking_lot::Mutex;
 use scan::Found;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -21,6 +23,14 @@ use usage::ProcessSnapshot;
 #[derive(Default)]
 pub struct DiskCleanupService {
     known: Mutex<HashMap<PathBuf, Found>>,
+    space: Mutex<Space>,
+}
+
+/// 最近一次扫描量到的占用，用来回答「这些一起删能腾多少」。
+#[derive(Default)]
+struct Space {
+    measured: HashMap<PathBuf, Footprint>,
+    removed: Removed,
 }
 
 impl DiskCleanupService {
@@ -63,6 +73,7 @@ impl DiskCleanupService {
                 in_use_by: processes.user_of(&found.path),
             });
         }
+        *self.space.lock() = Space::default();
         *self.known.lock() = result.found.into_iter().collect();
         DiskCleanupReport {
             projects: projects.into_values().collect(),
@@ -76,12 +87,32 @@ impl DiskCleanupService {
             .ok_or_else(|| "Scan again before measuring this folder".to_string())?;
         let (entries, kept) = rules::split_entries(&found.path, found.kind.tool)
             .map_err(|error| error.to_string())?;
-        let (size_bytes, modified_ms) = usage::measure(entries);
-        Ok(DiskArtifactUsage {
-            size_bytes,
-            modified_ms,
+        let footprint = Footprint::measure(entries);
+        let mut space = self.space.lock();
+        let usage = DiskArtifactUsage {
+            size_bytes: freed_together([&footprint], &space.removed),
+            shared_bytes: footprint.shared_bytes(&space.removed),
+            modified_ms: footprint.modified_ms,
             kept,
-        })
+        };
+        space.measured.insert(found.path, footprint);
+        Ok(usage)
+    }
+
+    /// 每组目录一起清理能腾出多少。逐个相加会漏掉它们互相共用的部分。
+    pub fn estimate(&self, groups: &[Vec<String>]) -> Vec<u64> {
+        let space = self.space.lock();
+        groups
+            .iter()
+            .map(|paths| {
+                let footprints = paths
+                    .iter()
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .filter_map(|path| space.measured.get(Path::new(path)));
+                freed_together(footprints, &space.removed)
+            })
+            .collect()
     }
 
     pub fn clean(&self, path: &str) -> DiskCleanOutcome {
@@ -92,7 +123,13 @@ impl DiskCleanupService {
             return DiskCleanOutcome::InUse { process };
         }
         match remove(&found) {
-            Ok(()) => DiskCleanOutcome::Cleaned,
+            Ok(()) => {
+                let mut space = self.space.lock();
+                let footprint = space.measured.remove(&found.path).unwrap_or_default();
+                let freed_bytes = freed_together([&footprint], &space.removed);
+                space.removed.add(&footprint);
+                DiskCleanOutcome::Cleaned { freed_bytes }
+            }
             Err(error) => DiskCleanOutcome::Failed {
                 detail: error.to_string(),
             },
