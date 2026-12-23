@@ -5,7 +5,7 @@ import type { PropsWithChildren } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveTerminalContext } from "@/hooks/useActiveTerminalSession";
 import { useSessionCostStore } from "@/stores/useSessionCostStore";
-import type { RateLimitSnapshot } from "@/types/rateLimit";
+import { CLAUDE_STATUSLINE_SOURCE, type RateLimitSnapshot } from "@/types/rateLimit";
 import type { SessionCostSnapshot } from "@/types/sessionCost";
 import RateLimitIndicator from "./RateLimitIndicator";
 
@@ -91,6 +91,13 @@ describe("RateLimitIndicator", () => {
       <RateLimitIndicator terminalContext={{ ...context, ...contextOverrides } as ActiveTerminalContext} />,
     );
     expect(container.textContent).toBe("");
+  });
+
+  it("credits Claude Code's statusLine for Claude numbers", () => {
+    seed({ ...codex, source: CLAUDE_STATUSLINE_SOURCE, planType: null });
+    render(<RateLimitIndicator terminalContext={{ ...context, cliTool: "claude" } as ActiveTerminalContext} />);
+    expect(screen.getByText(/Reported by Claude Code at/)).toBeTruthy();
+    expect(screen.queryByText(/Reported by Codex/)).toBeNull();
   });
 
   it("flags a reached limit", () => {

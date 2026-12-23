@@ -41,6 +41,7 @@
 ### 4. hook 死路径自愈(保护已卸载的存量用户)
 
 - cli-hook 注入的命令包一层存在性探测(如 `cmd /c if exist "<exe>" "<exe>" %*` 或等价最短形式),exe 不在时静默退出零干扰——新注入立即生效;
+- **Windows 例外（0.13.13 起）**：Claude Code 用 Git Bash 或 PowerShell 执行 hook，没有一种条件语法两边都认，所以只写「程序 子命令」、不带探测。残留条目靠 `onFailure: "continue"` 保证失败不拦操作（见 `cc-cli-adapters/src/hook_command.rs`）；
 - 应用启动时的 hook 注入维护逻辑顺带把旧格式(裸绝对路径)升级为新格式,老用户升级一次后即获得自愈。
 - 注意 docs/44 刚加的 SessionEnd reason 过滤不受影响(包装层在外)。
 

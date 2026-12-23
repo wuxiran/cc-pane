@@ -20,6 +20,7 @@ import {
 import { WORKER_EDGE_COLOR } from "../stateStyle";
 import { linkEdges, type LinkLabels } from "./linkEdges";
 import type { ManualZone } from "@/lib/workbench/canvasBook";
+import type { CanvasSearchResult } from "@/lib/workbench/canvasSearch";
 import type { FrameData } from "./FrameNode";
 import type { TaskCardData } from "./TaskCardNode";
 import type { WorkerData } from "./WorkerNode";
@@ -36,8 +37,8 @@ export interface GraphOptions {
   selected: ReadonlySet<string>;
   far: boolean;
   now: number;
-  /** 搜索命中的任务；null = 没在搜索 */
-  matches: ReadonlySet<string> | null;
+  /** 搜索命中（卡片 / 区域 / 区域框）；null = 没在搜索 */
+  matches: CanvasSearchResult | null;
   flashing: ReadonlySet<string>;
   followsLabel: string;
   /** 流程 / 父子 / 关联连线上的字（缺省不标） */
@@ -82,6 +83,7 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
       bound,
       far: options.far,
       editing: frames?.editingZoneId === zone.id,
+      searchHit: options.matches?.frames.has(zone.id) ?? false,
       dropTarget: frames?.dropZoneId === zone.id,
       ...frames!.handlers,
     };
@@ -112,6 +114,7 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
       kind: zone.kind,
       count: members.length,
       far: options.far,
+      searchHit: options.matches?.zones.has(zone.key) ?? false,
       // 「+」是在这个工作空间新建；按布局分区时一个布局里可能有好几个工作空间，不给
       onNewTask: onNewTaskInZone && sample && zone.kind === "workspace" ? () => onNewTaskInZone(sample) : undefined,
     };
@@ -138,7 +141,8 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
       thread,
       far: options.far,
       now: options.now,
-      dimmed: options.matches !== null && !options.matches.has(thread.id),
+      dimmed: options.matches !== null && !options.matches.cards.has(thread.id),
+      searchHit: options.matches?.directCards.has(thread.id) ?? false,
       flash: options.flashing.has(thread.id),
       titles,
       boundTo: frames?.bindings[thread.id] ? zoneNames.get(frames.bindings[thread.id]) ?? null : null,

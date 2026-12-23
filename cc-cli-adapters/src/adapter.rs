@@ -225,6 +225,12 @@ pub trait CliToolAdapter: Send + Sync {
         false
     }
 
+    /// 订阅额度只能从 statusLine 的输入里拿到（issue #62）：本机启动时把 hook 路径经
+    /// [`crate::CLAUDE_STATUSLINE_HOOK_OPTION`] 交给适配器。
+    fn reports_quota_through_statusline(&self) -> bool {
+        false
+    }
+
     /// 把该 CLI 的 hook 载荷归一成标准字段：prompt、回复、转录路径、工具、错误类型（字段名各家不同）。
     ///
     /// 默认全空：没有核实过字段名的 CLI 不猜，调用方按「拿不到」处理。

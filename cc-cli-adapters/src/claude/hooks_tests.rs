@@ -58,9 +58,9 @@ fn sync_project_hooks_writes_settings_and_reports_status() {
     // session-init / session-resume 子命令出现
     assert!(content.contains("session-init"));
     assert!(content.contains("session-resume"));
-    // 存在性守卫按宿主平台生成:Windows 是 if exist,Unix 是 if [ -x
+    // Unix 带存在性守卫；Windows 上没有哪种条件语法能过所有 shell
     if cfg!(windows) {
-        assert!(content.contains("if exist"));
+        assert!(!content.contains("if exist"));
     } else {
         assert!(content.contains("if [ -x"));
     }
@@ -146,7 +146,7 @@ fn sync_project_hooks_upgrades_legacy_command_and_preserves_user_hook() {
 
     let content = fs::read_to_string(settings_path).unwrap();
     if cfg!(windows) {
-        assert!(content.contains("if exist"));
+        assert!(!content.contains("if exist"));
     } else {
         assert!(content.contains("if [ -x"));
     }
@@ -284,4 +284,51 @@ fn cleanup_project_hooks_removes_only_ccpanes_entries() {
     let content = fs::read_to_string(settings_path).unwrap();
     assert!(!content.contains("cc-panes-cli-hook"));
     assert!(content.contains("user-context-hook"));
+}
+
+/// 同一个项目先后被旧版本、路径带空格的安装、WSL 会话写过：每个事件只留最新的一条。
+#[test]
+fn every_command_form_is_recognised_and_replaced() {
+    let dir = tempdir().unwrap();
+    let settings_path = dir.path().join(".claude/settings.local.json");
+    fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    let old = r#"if exist "C:\x\cc-panes-cli-hook.exe" "C:\x\cc-panes-cli-hook.exe" turn-end"#;
+    fs::write(
+        &settings_path,
+        serde_json::json!({"hooks": {"Stop": [
+            {"matcher": "", "hooks": [{"type": "command", "command": old}]}
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+    let adapter = ClaudeAdapter::new();
+    assert!(adapter
+        .project_hooks_need_command_upgrade(dir.path())
+        .unwrap());
+    for binary in [
+        "C:/Program Files/cc-panes/cc-panes-cli-hook.exe",
+        "D:/cc-panes/cc-panes-cli-hook.exe",
+        "/mnt/d/cc-panes/cc-panes-cli-hook.exe",
+        "C:/Program Files/cc-panes/cc-panes-cli-hook.exe",
+    ] {
+        adapter
+            .sync_project_hooks(dir.path(), Some(Path::new(binary)), &HashMap::new())
+            .unwrap();
+        let settings = ClaudeAdapter::read_settings(&settings_path).unwrap();
+        let stop = settings["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 1, "{binary}: {stop:?}");
+        assert!(stop[0].to_string().contains(binary), "{stop:?}");
+        let on_failure = stop[0]["hooks"][0].get("onFailure");
+        assert_eq!(on_failure.is_some(), !binary.starts_with('/'), "{stop:?}");
+        let statuses = adapter.get_project_hook_statuses(dir.path()).unwrap();
+        assert!(statuses.iter().all(|status| status.enabled), "{binary}");
+    }
+    let settings = ClaudeAdapter::read_settings(&settings_path).unwrap();
+    assert_eq!(
+        settings["hooks"]["Stop"][0]["hooks"][0]["args"][0],
+        "turn-end"
+    );
+    adapter.cleanup_project_hooks(dir.path()).unwrap();
+    let settings = ClaudeAdapter::read_settings(&settings_path).unwrap();
+    assert!(!settings.to_string().contains("cc-panes-cli-hook"));
 }

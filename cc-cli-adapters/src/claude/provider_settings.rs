@@ -60,7 +60,9 @@ impl ClaudeAdapter {
             .cloned()
             .unwrap_or_default();
         let env = Self::managed_provider_env(ctx)?;
-        if env.is_none() && settings.is_empty() {
+        // statusLine 拿订阅额度（issue #62）：片段里用户写的 statusLine 改由 hook 转调。
+        let statusline = Self::ccpanes_statusline(ctx, &mut settings);
+        if env.is_none() && settings.is_empty() && statusline.is_none() {
             return Ok(None);
         }
         if let Some(env) = env {
@@ -72,6 +74,9 @@ impl ClaudeAdapter {
                 merged_env.insert(key, serde_json::Value::String(value));
             }
             settings.insert("env".to_string(), serde_json::Value::Object(merged_env));
+        }
+        if let Some(statusline) = statusline {
+            statusline.apply(&mut settings);
         }
 
         let file_name = format!("{PROVIDER_SETTINGS_PREFIX}{}.json", ctx.session_id);

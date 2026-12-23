@@ -6,8 +6,16 @@
 
 ## 0.13.13
 
+### Fixed
+
+- **Windows: Claude Code hooks never ran.** Claude Code runs hooks through Git Bash (or PowerShell) since 2.1.47, but CC-Panes still wrote them in cmd syntax, so every one failed with a syntax error. Exact busy / waiting / done states, completion notifications, project context on start, plan archiving and permission requests sent to a leader now work, for native and WSL sessions. Existing projects are updated the next time they are launched.
+- **Windows crash logs can be resolved**: `crash.log` now records module + offset for each frame, and releases ship a matching symbols package.
+- **YOLO Codex workers** no longer stop at confirmation prompts of other MCP servers.
+- **Disk cleanup shows what clearing really frees**: data shared through APFS clones or hard links, such as pnpm's `node_modules`, is no longer counted as reclaimable.
+
 ### Added
 
+- **Claude subscription usage** (5-hour and weekly windows) in the status bar. A status line you configured yourself keeps working.
 - Forking a Claude Code or Codex terminal that runs in WSL can now create a separate Git worktree, like local forks. Git inside the same distro creates it next to the project, uncommitted changes included, and the forked session starts there. Failures are explained in the dialog and undone. Comparing fork results is still local-only.
 
 ### Changed
