@@ -145,6 +145,9 @@ impl HostIo {
 pub struct DeadBufferEntry {
     pub output_buffer: Arc<Mutex<OutputBuffer>>,
     pub replay_buffer: Arc<Mutex<ReplayBuffer>>,
+    /// 与活跃会话同一张订阅表：kill 时读线程可能在 bury 之后还 push 尾段，dead 条目上的
+    /// 订阅照样登记，直到读线程退出关表（见 `output_subscribe` 模块注释）。
+    pub subscribers: Arc<Mutex<OutputSubscribers>>,
     pub created_at: Instant,
     pub exit_code: Arc<Mutex<Option<i32>>>,
     pub pid: Option<u32>,

@@ -41,6 +41,7 @@ fn suppressed_sessions_are_excluded_from_output_persistence() {
                 DeadBufferEntry {
                     output_buffer: buffer(line),
                     replay_buffer: Arc::new(Mutex::new(ReplayBuffer::new(1024))),
+                    subscribers: Arc::default(),
                     created_at: Instant::now(),
                     exit_code: Arc::new(Mutex::new(Some(1))),
                     pid: None,
@@ -3037,6 +3038,7 @@ fn checkpoint_methods_reach_dead_buffers() {
         DeadBufferEntry {
             output_buffer: Arc::new(Mutex::new(OutputBuffer::new(10, 1024))),
             replay_buffer,
+            subscribers: Arc::default(),
             created_at: Instant::now(),
             exit_code: Arc::new(Mutex::new(Some(0))),
             pid: None,

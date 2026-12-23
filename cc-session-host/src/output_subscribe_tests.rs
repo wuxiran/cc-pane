@@ -2,6 +2,7 @@ use super::{
     register, subscription_start, OutputSubscribers, SubscriptionEvent, SubscriptionStart,
 };
 use crate::models::TerminalGeometry;
+use crate::output_reader::push_replay;
 use crate::replay::ReplayBuffer;
 use crate::{FlowMode, HostIo, OutputSink, SessionHost, SpawnSpec};
 use anyhow::Result;
@@ -355,5 +356,128 @@ fn subscription_continues_seamlessly_from_the_reader_thread() {
     assert_eq!(
         resumed.events.recv_timeout(Duration::from_secs(10)),
         Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+// ---------- M2：kill 拆除期间（摘表 → bury → 置取消位）的尾段 ----------
+
+/// 确定性交错：摘表 → bury → subscribe → 读线程迟到的 push → 读线程退出。
+/// 订阅者必须收到迟到的 chunk，然后才断开；读线程关表之后的订阅立即断开。
+#[test]
+fn subscriber_registered_after_bury_receives_the_late_reader_push() {
+    let host = SessionHost::new();
+    let io = HostIo::new("s1", 80, 24, 1 << 20, FlowMode::Disabled);
+    let replay = io.replay_buffer.clone();
+    let subscribers = io.subscribers.clone();
+    let (writer_tx, _writer_rx) = mpsc::sync_channel(1);
+    host.lock_sessions_recover().insert(
+        "s1".into(),
+        io.into_host_session(Arc::new(ExitedProcess), writer_tx),
+    );
+    push_replay(&replay, &subscribers, "early");
+
+    // kill 的宿主步骤（termination.rs 的顺序）：先摘表，再 bury，之后才 cancel_reader。
+    let session = host
+        .lock_sessions_recover()
+        .remove("s1")
+        .expect("live session");
+    host.bury("s1", &session, 9);
+
+    let late = host.subscribe("s1", 5).unwrap().expect("dead session");
+    assert_eq!(delta(late.start), (String::new(), 5));
+    // 读线程已过取消检查，push 最后一段（或退出时补的 carry 尾巴）。
+    push_replay(&replay, &subscribers, "tail");
+    session.cancel_reader();
+    // 读线程退出（`CloseSubscribersOnExit`）。
+    subscribers.lock().unwrap().close();
+
+    assert_eq!(late.events.try_recv(), Ok(chunk("tail", 9)));
+    assert_eq!(
+        late.events.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    );
+
+    // 读线程关表之后：起点含尾段，`events` 立即断开。
+    let after = host.subscribe("s1", 5).unwrap().expect("dead session");
+    assert_eq!(delta(after.start), ("tail".into(), 9));
+    assert_eq!(
+        after.events.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    );
+}
+
+/// 摘表到 bury 之间（会话既不在活跃表也不在 dead_buffers）订阅照样查得到、收得到尾段。
+#[test]
+fn subscribe_between_remove_and_bury_still_follows_the_reader() {
+    let host = SessionHost::new();
+    host.set_sink(Arc::new(NullSink));
+    let io = HostIo::new("s1", 80, 24, 1 << 20, FlowMode::Disabled);
+    let replay = io.replay_buffer.clone();
+    let process: Arc<dyn PtyProcess> = Arc::new(ExitedProcess);
+    let (writer_tx, _writer_rx) = mpsc::sync_channel(1);
+    host.lock_sessions_recover().insert(
+        "s1".into(),
+        io.clone()
+            .into_host_session(Arc::clone(&process), writer_tx.clone()),
+    );
+    let (feed, fed) = mpsc::channel();
+    host.start_threads(
+        SpawnSpec {
+            session_id: "s1".into(),
+            process,
+            reader: Box::new(FedReader(fed)),
+            writer_tx,
+            io,
+            #[cfg(windows)]
+            disable_sanitize: true,
+        },
+        Vec::new,
+        Vec::new,
+    )
+    .expect("threads start");
+    feed.send("ab").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while replay.lock().unwrap().pushed_seq < 2 {
+        assert!(Instant::now() < deadline, "reader never pushed");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let session = host
+        .lock_sessions_recover()
+        .remove("s1")
+        .expect("live session");
+    let in_gap = host
+        .subscribe("s1", 2)
+        .unwrap()
+        .expect("removed, not buried");
+    assert_eq!(delta(in_gap.start), (String::new(), 2));
+    feed.send("cd").unwrap();
+    assert_eq!(
+        in_gap.events.recv_timeout(Duration::from_secs(10)),
+        Ok(chunk("cd", 4))
+    );
+
+    host.bury("s1", &session, 9);
+    let after_bury = host.subscribe("s1", 4).unwrap().expect("buried");
+    feed.send("ef").unwrap();
+    for events in [&in_gap.events, &after_bury.events] {
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(10)),
+            Ok(chunk("ef", 6))
+        );
+    }
+
+    // 读线程退出：两个订阅都断开，之后的订阅立即断开。
+    drop(feed);
+    for events in [&in_gap.events, &after_bury.events] {
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+    let closed = host.subscribe("s1", 6).unwrap().expect("buried");
+    assert_eq!(
+        closed.events.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
     );
 }

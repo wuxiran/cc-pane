@@ -16,7 +16,11 @@
 //!   画面，用快照（或带最后见到的 end_seq 重新 `subscribe`）重建。
 //! - 增量与实时流无缝无重：增量在 replay 锁内算出、订阅者在同一把锁内登记，而读线程
 //!   push 与扇出也在这把锁内完成。所以第一个实时 chunk 的起点恰好是增量的 `end_seq`。
-//! - 读线程退出（进程退出 / kill）时关闭全部订阅：`events` 随即断开。
+//! - 读线程退出（进程退出 / kill）时关闭全部订阅：`events` 随即断开。会话「不在活跃表里」
+//!   不等于「不会再有输出」：kill 先摘表、`bury` 进 dead_buffers，之后才置取消位，读线程
+//!   还可能再 push 一段（或退出时补 UTF-8 carry 尾巴）。所以宿主按订阅表是否已关闭来判断，
+//!   而不是按会话在哪张表里：读线程活着时，摘表后到 bury 之间、以及 dead 条目上的订阅
+//!   都照常在 replay 锁内登记，收得到这些尾段；读线程关表之后才立即断开。
 //!
 //! - 消费方丢掉 [`SubscriptionEvents`] 即注销（按订阅 id 从表里摘掉），空闲会话上反复
 //!   订阅 / 退订不会攒下失效订阅者；新订阅登记时也顺手清理接收端已不在的条目。
@@ -92,16 +96,6 @@ impl Drop for SubscriptionEvents {
 }
 
 impl SubscriptionEvents {
-    /// 已断开、无待报 Desync 的接收端（会话不会再有输出）。
-    pub(super) fn disconnected() -> Self {
-        let (_, rx) = mpsc::sync_channel(1);
-        Self {
-            rx,
-            desynced: Arc::new(AtomicBool::new(false)),
-            registration: None,
-        }
-    }
-
     /// 非阻塞取一条。
     pub fn try_recv(&self) -> Result<SubscriptionEvent, mpsc::TryRecvError> {
         // 先读闩再读队列：闩住后读线程不再入队，读到闩时队列里只剩丢失点之前的 chunk，
@@ -217,8 +211,8 @@ impl Subscriber {
 #[derive(Default)]
 pub struct OutputSubscribers {
     subscribers: Vec<Subscriber>,
-    /// 读线程已退出：之后的订阅只拿起点，`events` 立即断开。
-    closed: bool,
+    /// 读线程已退出（及其时刻）：之后的订阅只拿起点，`events` 立即断开。
+    closed_at: Option<Instant>,
     next_id: u64,
 }
 
@@ -246,7 +240,7 @@ impl OutputSubscribers {
         let (tx, rx) = mpsc::sync_channel(capacity.max(1));
         let desynced = Arc::new(AtomicBool::new(false));
         let mut registration = None;
-        if !self.closed {
+        if self.closed_at.is_none() {
             // 空闲会话没有 publish 来清理：登记时顺手摘掉接收端已不在的条目。
             self.subscribers.retain(Subscriber::has_receiver);
             let id = self.next_id;
@@ -313,8 +307,13 @@ impl OutputSubscribers {
 
     /// 读线程退出：断开全部订阅，之后的订阅不再登记。闩在共享标志里，不随发送端丢失。
     pub(super) fn close(&mut self) {
-        self.closed = true;
+        self.closed_at.get_or_insert_with(Instant::now);
         self.subscribers.clear();
+    }
+
+    /// 读线程退出至今多久；还没退出时 `None`。
+    pub(super) fn closed_for(&self) -> Option<Duration> {
+        self.closed_at.map(|at| at.elapsed())
     }
 
     #[cfg(test)]
