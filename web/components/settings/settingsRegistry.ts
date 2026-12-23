@@ -16,6 +16,7 @@ import {
   Settings,
   Shield,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import { hasSettingsExperimentalFeatures } from "./experimentalFeatures";
 import { SETTINGS_PANES } from "./settingsPanes";
@@ -42,6 +43,7 @@ export type SettingsPageId =
   | "remote-access"
   | "background-services"
   | "performance"
+  | "disk-cleanup"
   | "experimental"
   | "about";
 
@@ -114,6 +116,7 @@ export const SETTINGS_PAGES: readonly SettingsPageDefinition[] = [
   { id: "background-services", icon: ServerCog, titleKey: "pages.backgroundServices.title", group: "connection", paneIds: ["terminal-daemon", "background-services"] },
   // 高级
   { id: "performance", icon: Gauge, titleKey: "performance.title", group: "advanced", paneIds: ["performance", "performance-records", "advanced-options"] },
+  { id: "disk-cleanup", icon: Trash2, titleKey: "diskCleanup.title", group: "advanced", paneIds: ["disk-cleanup"] },
   { id: "experimental", icon: FlaskConical, titleKey: "experimental.title", group: "advanced", paneIds: ["experimental"] },
   { id: "about", icon: Info, titleKey: "pages.about.title", group: "advanced", paneIds: ["about", "setup-guide"] },
 ];

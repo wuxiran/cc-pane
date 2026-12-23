@@ -65,7 +65,8 @@
     "backgroundServices": "后台服务 daemon 守护进程 ACP Agent Chat Claude DSH 本机引擎 Bot 机器人 Web 服务 Mesh 设备发现 即时消息 IM Telegram 自动化调度 共享 MCP 服务 重任务并发管理",
     "backgroundControls": "登录系统 启动项 登录自启 开机自启 远程审批 后台服务",
     "orchestrator": "编排器 MCP 端点 监听 YOLO",
-    "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 遥测 截图 隐藏 账号 权限 完全磁盘访问 辅助功能 操作桌面 系统权限 桌面 文稿 下载 弹窗 privacy telemetry permission full disk access TCC"
+    "privacy": "隐私 安全 纯度 中转 注入 套壳 掺假 遥测 截图 隐藏 账号 权限 完全磁盘访问 辅助功能 操作桌面 系统权限 桌面 文稿 下载 弹窗 privacy telemetry permission full disk access TCC",
+    "diskCleanup": "磁盘 空间 清理 垃圾 缓存 编译产物 依赖 target node_modules venv kondo"
   },
   "groups": {
     "application": "应用",
@@ -2189,5 +2190,47 @@
     "linked_other": "已关联：同步了 {{count}} 项",
     "synced_one": "已同步 {{count}} 项",
     "synced_other": "已同步 {{count}} 项"
+  },
+  "diskCleanup": {
+    "title": "磁盘清理",
+    "description": "查看各个项目里编译产物、依赖和缓存占了多少空间，挑不用的清掉。",
+    "scanTitle": "扫描项目",
+    "scanDesc": "扫描已添加的本机项目、它们的 worktree，以及放在项目旁边的编译目录。扫描不会改动任何文件。",
+    "scan": "开始扫描",
+    "rescan": "重新扫描",
+    "addFolder": "添加文件夹",
+    "removeFolder": "不再扫描 {{path}}",
+    "scanningStatus": "正在查找可清理的目录…",
+    "measuringStatus": "正在计算大小，大目录需要多等一会儿…",
+    "measuring": "计算中",
+    "volume": "可用 {{free}} / 共 {{total}} · 可清理 {{size}}",
+    "projectsTitle": "各项目占用",
+    "sharedName": "{{name}} 文件夹里的编译目录",
+    "folderCount_one": "{{count}} 个目录",
+    "folderCount_other": "{{count}} 个目录",
+    "selectProject": "选择 {{name}}",
+    "selectFolder": "选择 {{path}}",
+    "selectStale": "选中 30 天没动过的（{{size}}）",
+    "lastActive": "最近改动：{{time}}",
+    "inUse": "{{process}} 正在使用，不能清理",
+    "kept": "会保留：{{names}}",
+    "category": {
+      "build": "编译产物",
+      "dependencies": "依赖",
+      "cache": "缓存"
+    },
+    "empty": "没有找到可清理的目录。",
+    "selected_one": "已选 {{count}} 个目录，共 {{size}}",
+    "selected_other": "已选 {{count}} 个目录，共 {{size}}",
+    "clean": "清理所选",
+    "cleaning_one": "正在清理，还剩 {{count}} 个目录…",
+    "cleaning_other": "正在清理，还剩 {{count}} 个目录…",
+    "freed": "已清理 {{size}}",
+    "notCleanable": "目录已变化，请重新扫描",
+    "confirmTitle_one": "删除 {{count}} 个目录（{{size}}）？",
+    "confirmTitle_other": "删除 {{count}} 个目录（{{size}}）？",
+    "confirmDesc": "会直接永久删除，不进废纸篓。源码不受影响；下次编译会从头开始，依赖需要重新安装。",
+    "cancel": "取消",
+    "confirm": "永久删除"
   }
 }

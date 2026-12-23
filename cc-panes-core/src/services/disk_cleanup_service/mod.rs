@@ -1,0 +1,168 @@
+//! 磁盘清理：扫描 → 逐个测量 → 清理。
+//!
+//! 清理是永久删除（进废纸篓不会释放空间），所以动手前全部重新核对一遍：
+//! 必须出现在最近的扫描结果里、仍符合识别规则、没有被 git 跟踪、没有进程在用。
+mod rules;
+mod scan;
+mod usage;
+
+use crate::models::disk_cleanup::{
+    DiskArtifact, DiskArtifactUsage, DiskCleanOutcome, DiskCleanupReport, DiskProject,
+    DiskScanRoot, DiskVolume,
+};
+use parking_lot::Mutex;
+use scan::Found;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use sysinfo::Disks;
+use usage::ProcessSnapshot;
+
+#[derive(Default)]
+pub struct DiskCleanupService {
+    known: Mutex<HashMap<PathBuf, Found>>,
+}
+
+impl DiskCleanupService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `names`：项目路径 → 用户起的名字。
+    pub fn scan(
+        &self,
+        roots: &[DiskScanRoot],
+        names: &HashMap<String, String>,
+    ) -> DiskCleanupReport {
+        let result = scan::scan(roots);
+        let volumes = volumes();
+        let processes = ProcessSnapshot::take();
+        let mut projects = BTreeMap::<PathBuf, DiskProject>::new();
+        for found in result.found.values() {
+            let project = projects
+                .entry(found.owner.clone())
+                .or_insert_with(|| DiskProject {
+                    path: text(&found.owner),
+                    name: display_name(&found.owner, names),
+                    shared: found.shared,
+                    artifacts: Vec::new(),
+                });
+            project.shared &= found.shared;
+            project.artifacts.push(DiskArtifact {
+                path: text(&found.path),
+                linked_from: found.linked_from.as_deref().map(text),
+                location: text(&found.location),
+                tool: found.kind.tool.to_string(),
+                category: found.kind.category,
+                volume: volume_of(&found.path, &volumes),
+                project_active_ms: result
+                    .active
+                    .get(&found.location)
+                    .copied()
+                    .filter(|_| found.path.starts_with(&found.location) && !found.shared),
+                in_use_by: processes.user_of(&found.path),
+            });
+        }
+        *self.known.lock() = result.found.into_iter().collect();
+        DiskCleanupReport {
+            projects: projects.into_values().collect(),
+            volumes,
+        }
+    }
+
+    pub fn measure(&self, path: &str) -> Result<DiskArtifactUsage, String> {
+        let found = self
+            .known(path)
+            .ok_or_else(|| "Scan again before measuring this folder".to_string())?;
+        let (entries, kept) = rules::split_entries(&found.path, found.kind.tool)
+            .map_err(|error| error.to_string())?;
+        let (size_bytes, modified_ms) = usage::measure(entries);
+        Ok(DiskArtifactUsage {
+            size_bytes,
+            modified_ms,
+            kept,
+        })
+    }
+
+    pub fn clean(&self, path: &str) -> DiskCleanOutcome {
+        let Some(found) = self.known(path).filter(still_cleanable) else {
+            return DiskCleanOutcome::NotCleanable;
+        };
+        if let Some(process) = ProcessSnapshot::take().user_of(&found.path) {
+            return DiskCleanOutcome::InUse { process };
+        }
+        match remove(&found) {
+            Ok(()) => DiskCleanOutcome::Cleaned,
+            Err(error) => DiskCleanOutcome::Failed {
+                detail: error.to_string(),
+            },
+        }
+    }
+
+    pub fn volumes(&self) -> Vec<DiskVolume> {
+        volumes()
+    }
+
+    fn known(&self, path: &str) -> Option<Found> {
+        self.known.lock().get(Path::new(path)).cloned()
+    }
+}
+
+fn still_cleanable(found: &Found) -> bool {
+    let real = fs::symlink_metadata(&found.path).is_ok_and(|meta| meta.is_dir())
+        && dunce::canonicalize(&found.path).is_ok_and(|path| path == found.path);
+    real && rules::classify(&found.path).is_some_and(|kind| kind.tool == found.kind.tool)
+        && !scan::is_tracked(&found.path)
+}
+
+fn remove(found: &Found) -> std::io::Result<()> {
+    let (entries, kept) = rules::split_entries(&found.path, found.kind.tool)?;
+    for entry in entries {
+        if fs::symlink_metadata(&entry)?.is_dir() {
+            fs::remove_dir_all(&entry)?;
+        } else {
+            fs::remove_file(&entry)?;
+        }
+    }
+    // 有链接指过来、或里面还有别的东西时留下目录和 cargo 标记，下次照常使用、照常识别。
+    if found.kind.tool == rules::CARGO && found.linked_from.is_none() && kept.is_empty() {
+        fs::remove_file(found.path.join(rules::CACHE_TAG))?;
+        // 只删空目录：核对之后又有东西写进来就留着。
+        fs::remove_dir(&found.path)?;
+    }
+    Ok(())
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn display_name(path: &Path, names: &HashMap<String, String>) -> String {
+    names.get(&text(path)).cloned().unwrap_or_else(|| {
+        path.file_name()
+            .map_or_else(|| text(path), |name| name.to_string_lossy().into_owned())
+    })
+}
+
+fn volumes() -> Vec<DiskVolume> {
+    Disks::new_with_refreshed_list()
+        .iter()
+        .map(|disk| DiskVolume {
+            mount: text(disk.mount_point()),
+            name: disk.name().to_string_lossy().into_owned(),
+            total_bytes: disk.total_space(),
+            available_bytes: disk.available_space(),
+        })
+        .collect()
+}
+
+fn volume_of(path: &Path, volumes: &[DiskVolume]) -> Option<String> {
+    volumes
+        .iter()
+        .filter(|volume| path.starts_with(&volume.mount))
+        .max_by_key(|volume| volume.mount.len())
+        .map(|volume| volume.mount.clone())
+}
+
+#[cfg(test)]
+mod tests;
