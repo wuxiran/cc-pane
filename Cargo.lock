@@ -1050,6 +1050,7 @@ dependencies = [
  "cc-notify",
  "cc-panes-paths",
  "cc-pty",
+ "cc-session-host",
  "chrono",
  "cron",
  "dirs",
@@ -1234,6 +1235,20 @@ dependencies = [
  "tempfile",
  "tracing",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "cc-session-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc-pty",
+ "encoding_rs",
+ "serde",
+ "serde_json",
+ "tracing",
+ "unicode-width",
+ "vte",
 ]
 
 [[package]]

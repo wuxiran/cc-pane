@@ -3,21 +3,20 @@
 //!
 //! # 依赖规则
 //!
-//! 本模块（含子模块）**只**依赖：
-//! - `cc_pty`、`std`，以及通用第三方 crate（`anyhow` / `tracing` / `serde` / `serde_json` /
+//! 本 crate **只**依赖：
+//! - `cc_pty`、`std`，以及通用第三方 crate（`anyhow` / `tracing` / `serde` / `serde_json` / `encoding_rs` /
 //!   `vte` / `unicode_width`）；
-//! - `crate::models` 里的几个纯数据模型：checkpoint / replay / recovery / geometry /
-//!   flow-stat（`StoreCheckpointOutcome`、`TerminalBufferMode`、`TerminalCheckpoint`、
-//!   `TerminalDeltaResize`、`TerminalGeometry`、`TerminalOutputFlowStat`、
-//!   `TerminalRecoverySnapshot`、`TerminalReplaySnapshot`）。
+//! - 自带的 [`models`]：checkpoint / replay / recovery / geometry / flow-stat 几个纯数据模型
+//!   （原在 `cc_panes_core::models`，core 原路径 re-export）。
 //!
-//! 不得引用 core 的其他 service、设置、provider、CLI registry、`EventEmitter`、`AppError`。
-//! 业务挂点由本模块定义 trait、实现留在外面：[`OutputObserver`]（读线程逐 chunk）、
-//! [`ExitHook`]（退出收尾）、[`OutputSink`]（投递出口）。
+//! 不得依赖 cc-panes-core（及其 service、设置、provider、CLI registry、`EventEmitter`、
+//! `AppError`）。业务挂点由本 crate 定义 trait、实现留在外面：[`OutputObserver`]（读线程逐
+//! chunk）、[`ExitHook`]（退出收尾）、[`OutputSink`]（投递出口）。
 //!
-//! 可见性约定：对外的东西一律 `pub`，内部共享只用 `pub(super)`（只在 `host` 内部可见），
-//! 不用 `pub(crate)` / `pub(in ..)` 伸到 `host` 外——下一步（P9）整个目录要原样挪进独立
-//! crate `cc-session-host`。
+//! 可见性约定：对外的东西一律 `pub`（从 crate 根 re-export），内部共享只用 `pub(super)`。
+//! 只给下游测试用的内部件挂在 `test-util` feature 后面。
+
+pub mod models;
 
 mod exit_hook;
 mod exit_waiter;
@@ -50,12 +49,11 @@ pub use writer::{
     spawn_terminal_writer, summarize_input_bytes, write_via_writer_tx, WriterCommand,
 };
 
-// 只有 core 里的测试直接摆弄这些宿主内部件（P9 挪 crate 时改为 test-support feature）。
-#[cfg(test)]
+// 只有下游（core）测试直接摆弄这些宿主内部件（与业务 hook / 会话表混在一起的用例，
+// 搬不进本 crate）：下游打开 `test-util` 时才导出，生产构建里不存在。
+#[cfg(feature = "test-util")]
 pub use exit_waiter::ExitWaiter;
-#[cfg(test)]
-pub use output_decode::*;
-#[cfg(test)]
-pub use replay::*;
-#[cfg(test)]
+#[cfg(feature = "test-util")]
+pub use replay::ReplayBuffer;
+#[cfg(feature = "test-util")]
 pub use session::DeadBufferEntry;

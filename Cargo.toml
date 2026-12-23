@@ -16,6 +16,7 @@ members = [
     "cc-cli-adapters",
     "cc-panes-paths",
     "cc-pty",
+    "cc-session-host",
 ]
 
 # dev 构建的调试信息策略：自己的代码留行号级信息（够看栈回溯），依赖一律不生成。

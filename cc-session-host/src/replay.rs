@@ -398,3 +398,7 @@ pub const DEAD_OUTPUT_MAX_LINES: usize = 20_000;
 pub const DEAD_OUTPUT_MAX_BYTES: usize = 10 * 1024 * 1024;
 
 pub const DEAD_REPLAY_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[cfg(test)]
+#[path = "replay_tests.rs"]
+mod tests;

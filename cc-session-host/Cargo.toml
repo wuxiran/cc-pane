@@ -1,0 +1,25 @@
+[package]
+name = "cc-session-host"
+version = "0.1.0"
+description = "CC-Panes session host (PTY byte-stream layer: reader / decode / replay / batching / writer / flow gate / exit waiter) - no internal business dependencies"
+authors = ["wuxiran"]
+license = "MIT"
+edition = "2021"
+
+# 依赖规则：只依赖 cc-pty 与通用第三方 crate，绝不依赖 cc-panes-core（见 lib.rs 文档）。
+# 版本与 cc-panes-core 对齐，工作区内不多编一份。
+[dependencies]
+cc-pty = { path = "../cc-pty" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tracing = "0.1"
+vte = "0.14"
+unicode-width = "0.2"
+encoding_rs = "0.8"
+
+[features]
+# 把几个宿主内部件（`ExitWaiter`、解码 / 回放工具、`DeadBufferEntry`、
+# `SessionHost::lock_dead_buffers` 等）暴露给下游 crate 的测试——cc-panes-core 的
+# dev-dependencies 打开。只影响测试构建，生产构建里不存在（同 cc-pty 的 test-util）。
+test-util = []

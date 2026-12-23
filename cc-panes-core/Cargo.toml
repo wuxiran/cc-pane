@@ -14,6 +14,9 @@ cc-notify = { path = "../cc-notify" }
 cc-panes-paths = { path = "../cc-panes-paths" }
 # PTY 层（portable-pty 包装 + Windows Job / Unix nice 资源策略），由 core::pty re-export。
 cc-pty = { path = "../cc-pty" }
+# 会话宿主（PTY 字节流层：读 / 解码 / 回放 / 合批 / 写线程 / 流控 / 退出等待），
+# 由 services::terminal_service 使用；宿主层数据模型经 core::models 原路径 re-export。
+cc-session-host = { path = "../cc-session-host" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -75,6 +78,8 @@ secret-service = ["keyring/sync-secret-service", "keyring/crypto-rust"]
 cc-panes-paths = { path = "../cc-panes-paths", features = ["test-isolated-cache"] }
 # 测试里要用 `pty::thread::fail_next_spawn` 注入线程创建失败。
 cc-pty = { path = "../cc-pty", features = ["test-util"] }
+# 测试里直接摆弄宿主内部件（`ExitWaiter`、回放 / 解码工具、`SessionHost::lock_dead_buffers`）。
+cc-session-host = { path = "../cc-session-host", features = ["test-util"] }
 axum = { version = "0.8", default-features = false, features = ["json"] }
 # test-util 提供 `#[tokio::test(start_paused = true)]`：orchestration::wait 的跃迁 / 定时重查
 # 唤醒路径、workflow 驱动器的 60 秒安全 tick（docs/121 3.1）用受控时钟验证
