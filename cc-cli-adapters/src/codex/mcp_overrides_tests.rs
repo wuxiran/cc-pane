@@ -250,3 +250,88 @@ fn hub_covered_names_only_disable_sections_the_user_config_has() {
     );
     assert!(CodexAdapter::hub_covered_names_to_disable(&[], &configured).is_empty());
 }
+
+fn approve(name: &str) -> String {
+    format!("mcp_servers.{name}.default_tools_approval_mode=\"approve\"")
+}
+
+/// issue #64 第 4 条：YOLO worker 也会停在别家 MCP server 的工具确认框上。
+#[test]
+fn yolo_launch_auto_approves_every_mcp_server_the_session_loads() {
+    let account = tempdir().unwrap();
+    fs::write(
+        account.path().join("config.toml"),
+        "[mcp_servers.user-tool]\ncommand = \"x\"\n[mcp_servers.hubbed]\ncommand = \"y\"\n",
+    )
+    .unwrap();
+    let mut ctx = login_account_context(account.path());
+    ctx.skip_mcp = false;
+    ctx.orchestrator_port = Some(37123);
+    ctx.orchestrator_token = Some("t".to_string());
+    ctx.shared_mcp_urls.insert(
+        "shared".to_string(),
+        "http://127.0.0.1:3100/mcp".to_string(),
+    );
+    ctx.workspace_mcp_servers
+        .insert("ws".to_string(), serde_json::json!({ "command": "node" }));
+    ctx.workspace_mcp_servers
+        .insert("no-transport".to_string(), serde_json::json!({}));
+    ctx.hub_covered_mcp_servers = vec!["hubbed".to_string()];
+    let adapter = CodexAdapter::new();
+
+    let mut normal = Vec::new();
+    adapter.push_mcp_overrides(&mut normal, &ctx);
+    assert!(!normal
+        .iter()
+        .any(|arg| arg.contains("default_tools_approval_mode")));
+
+    ctx.yolo_mode = true;
+    let mut yolo = Vec::new();
+    adapter.push_mcp_overrides(&mut yolo, &ctx);
+    for name in ["ccpanes", "user-tool", "shared", "ws"] {
+        let index = yolo.iter().position(|arg| *arg == approve(name));
+        assert!(
+            index.is_some_and(|i| yolo[i - 1] == "-c"),
+            "{name}: {yolo:?}"
+        );
+    }
+    // 没有传输方式的、被 hub 接管而禁用的，都不能凭空造段
+    for name in ["no-transport", "hubbed"] {
+        assert!(
+            !yolo.iter().any(|arg| *arg == approve(name)),
+            "{name}: {yolo:?}"
+        );
+    }
+    assert_eq!(
+        yolo.iter()
+            .filter(|arg| **arg == approve("ccpanes"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn yolo_auto_approve_skips_servers_disabled_by_isolation() {
+    let account = tempdir().unwrap();
+    fs::write(
+        account.path().join("config.toml"),
+        "[mcp_servers.kept]\ncommand = \"x\"\n[mcp_servers.blocked]\ncommand = \"y\"\n",
+    )
+    .unwrap();
+    let mut ctx = login_account_context(account.path());
+    ctx.skip_mcp = false;
+    ctx.yolo_mode = true;
+    ctx.disable_unlisted_mcp_servers = true;
+    ctx.allowed_mcp_server_ids = vec!["kept".to_string()];
+
+    let args = CodexAdapter::new().build_command(&ctx).unwrap().args;
+
+    assert!(args.iter().any(|arg| *arg == approve("kept")), "{args:?}");
+    assert!(
+        !args.iter().any(|arg| *arg == approve("blocked")),
+        "{args:?}"
+    );
+    assert!(args
+        .iter()
+        .any(|arg| arg == "mcp_servers.blocked.enabled=false"));
+}
