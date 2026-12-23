@@ -1,4 +1,5 @@
 import type { Tab } from "@/types";
+import type { PrepareChatForkRequest, PreparedChatFork } from "@/types/forkReview";
 import type { CreateTabOptions } from "@/stores/panesStoreTypes";
 import { terminalForkSource, type ChatForkMode } from "./chatForkService";
 import { forkReviewService } from "./forkReviewService";
@@ -22,6 +23,22 @@ export function nextForkTitle(parentTitle: string, existingTitles: Iterable<stri
   return `${base} (${n})`;
 }
 
+/** 源会话在 WSL 里实际所在的目录：显式启动目录优先，否则是项目的 guest 路径。 */
+async function prepareWslWorktree(
+  request: PrepareChatForkRequest,
+  wsl: NonNullable<Tab["wsl"]>,
+  launchCwd?: string,
+): Promise<PreparedChatFork & { wsl: NonNullable<PreparedChatFork["wsl"]> }> {
+  const prepared = await forkReviewService.prepare({
+    ...request,
+    cwd: launchCwd ?? wsl.remotePath,
+    wsl: { distro: wsl.distro },
+  });
+  // 没带回 guest 目标说明后端不认识 WSL 分叉；继续启动会落到错误的目录。
+  if (!prepared.wsl) throw new Error("This CC-Panes host cannot create WSL worktrees");
+  return { ...prepared, wsl: prepared.wsl };
+}
+
 export async function buildTerminalFork(
   tab: Tab,
   mode: ChatForkMode,
@@ -33,20 +50,21 @@ export async function buildTerminalFork(
     throw new Error("This terminal has no supported conversation to fork");
   if (source.ssh)
     throw new Error("SSH conversation forks are not supported yet");
-  if (source.wsl && mode === "worktree")
-    throw new Error("Create WSL worktrees inside the WSL project first");
   const cwd =
     source.launchExtras?.launchCwd ??
     source.workspacePath ??
     source.projectPath;
   const childTabId = `tab-${crypto.randomUUID()}`;
+  const request: PrepareChatForkRequest = {
+    cwd, mode, sourceTabId: tab.id, childTabId,
+    sourceSessionId: source.resumeId, title: tab.title, engineId: source.cliTool,
+  };
   // WSL paths belong to the distro; host-side snapshots must not inspect them.
-  const prepared = source.wsl
-    ? { cwd, record: null }
-    : await forkReviewService.prepare({
-        cwd, mode, sourceTabId: tab.id, childTabId,
-        sourceSessionId: source.resumeId, title: tab.title, engineId: source.cliTool,
-      });
+  const prepared: PreparedChatFork = !source.wsl
+    ? await forkReviewService.prepare(request)
+    : mode === "worktree"
+      ? await prepareWslWorktree(request, source.wsl, source.launchExtras?.launchCwd)
+      : { cwd, record: null };
   const destination = prepared.cwd;
   return {
     projectId: `proj-${crypto.randomUUID()}`,
@@ -64,7 +82,8 @@ export async function buildTerminalFork(
     cliTool: source.cliTool,
     customTitle: nextForkTitle(tab.title, existingTitles),
     titleRenamed: true,
-    wsl: source.wsl,
+    // 新工作树换掉整个 WSL 目标：remotePath 还用于会话 ID 回填，留着旧值会认错目录。
+    wsl: prepared.wsl ?? source.wsl,
     machineName: source.machineName,
     // Deliberately no sessionId/resumeId/savedSessionId: these belong to the parent.
     launchExtras: {

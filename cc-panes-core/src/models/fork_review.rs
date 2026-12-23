@@ -18,6 +18,25 @@ pub struct PrepareChatForkRequest {
     pub source_session_id: Option<String>,
     pub title: Option<String>,
     pub engine_id: Option<String>,
+    /// 源会话在 WSL 里：git 在该发行版内跑，`cwd` 可以是 guest 路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<ForkWslSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkWslSource {
+    /// 缺省为默认发行版。
+    #[serde(default)]
+    pub distro: Option<String>,
+}
+
+/// 分叉会话要用的 WSL 启动目标。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkWslTarget {
+    pub distro: String,
+    pub remote_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +62,8 @@ pub struct PreparedChatFork {
     pub cwd: String,
     pub record: Option<ForkReviewRecord>,
     pub unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<ForkWslTarget>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

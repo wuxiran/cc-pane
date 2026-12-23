@@ -29,12 +29,16 @@ export interface PrepareChatForkRequest {
   sourceSessionId?: string;
   title?: string;
   engineId?: string;
+  /** 源会话在 WSL 里：git 在该发行版内跑，cwd 可以是 guest 路径。 */
+  wsl?: { distro?: string };
 }
 
 export interface PreparedChatFork {
+  /** 宿主路径；WSL 分叉的 guest 路径在 `wsl.remotePath`。 */
   cwd: string;
   record: ForkReviewRecord | null;
   unavailableReason?: string;
+  wsl?: { distro: string; remotePath: string };
 }
 
 export interface ForkHunk {

@@ -6,6 +6,10 @@
 
 ## 0.13.13
 
+### Added
+
+- Forking a Claude Code or Codex terminal that runs in WSL can now create a separate Git worktree, like local forks. Git inside the same distro creates it next to the project, uncommitted changes included, and the forked session starts there. Failures are explained in the dialog and undone. Comparing fork results is still local-only.
+
 ### Changed
 
 - **Machine-local caches moved out of the project**: Local History snapshots, the session journal, CLI hook state and plan archives of projects outside any workspace now live in CC-Panes' data folder (`~/.cc-panes/project-cache/<name>-<hash>/`) instead of `<project>/.ccpanes/.cache/`. Projects kept in Synology Drive, iCloud Drive, Dropbox, OneDrive or Google Drive no longer push tens of thousands of snapshot files through the sync client. Nothing is moved on upgrade (that would force-download every cloud placeholder): history recorded before the upgrade is still shown, read in place. Once you no longer need it, "Clean up old in-project cache" in the Local History panel deletes the old copy. Long prompts handed to the CLI and Cursor handoff notes stay in the project, since the CLI may only be able to read the project folder; old prompt files are now cleaned up after 7 days.

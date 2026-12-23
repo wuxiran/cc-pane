@@ -34,7 +34,7 @@ pub use context_size::{
 };
 pub use error::{AppError, AppResult};
 pub use git_command::{
-    git_https_credential_env, output_with_timeout, output_with_timeout_limit,
+    git_https_credential_env, output_with_stdin, output_with_timeout, output_with_timeout_limit,
     prepare_git_clone_auth, redact_git_url, GIT_CHECKOUT_TIMEOUT, GIT_LOCAL_TIMEOUT,
     GIT_MAX_OUTPUT_BYTES, GIT_NETWORK_TIMEOUT,
 };

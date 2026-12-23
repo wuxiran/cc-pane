@@ -61,6 +61,7 @@ impl Fixture {
                 source_session_id: Some("parent-session".into()),
                 title: Some("Plan A".into()),
                 engine_id: Some("codex".into()),
+                wsl: None,
             })
             .unwrap()
             .record
@@ -452,6 +453,7 @@ fn prepare_request(source: &Path) -> PrepareChatForkRequest {
         source_session_id: None,
         title: None,
         engine_id: None,
+        wsl: None,
     }
 }
 
@@ -547,4 +549,22 @@ fn unexpected_failure_after_creation_preserves_the_worktree_and_reports_recovery
     assert!(fs::symlink_metadata(retained.join("hook-unsupported-node")).is_ok());
     assert!(error.to_string().contains(retained.to_str().unwrap()));
     assert!(error.to_string().contains("recover"));
+}
+
+/// WSL 源不能退回宿主 git：要么在发行版里建，要么报错且不碰源仓库。
+#[cfg(not(windows))]
+#[test]
+fn wsl_source_never_falls_back_to_a_host_worktree() {
+    let f = Fixture::new();
+    let branches = git(&f.source, &["branch", "--list"]);
+    let error = f
+        .service
+        .prepare(PrepareChatForkRequest {
+            wsl: Some(ForkWslSource { distro: None }),
+            ..prepare_request(&f.source)
+        })
+        .unwrap_err();
+    assert_eq!(error.code(), Some("WSL_UNSUPPORTED"));
+    assert_eq!(git(&f.source, &["branch", "--list"]), branches);
+    assert!(!f.source.with_file_name("source-worktrees").exists());
 }

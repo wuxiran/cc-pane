@@ -73,7 +73,53 @@ describe("chat fork launch", () => {
     const child = await buildTerminalFork(parent, "same-directory");
     expect(child.forkReviewId).toBeUndefined();
     expect(forkReviewService.prepare).not.toHaveBeenCalled();
+  });
+  it("creates WSL worktrees in the distro and retargets the whole WSL launch", async () => {
+    vi.mocked(forkReviewService.prepare).mockResolvedValue({
+      cwd: "\\\\wsl.localhost\\Ubuntu\\home\\u\\repo-worktrees\\chat-1",
+      record: null,
+      wsl: { distro: "Ubuntu", remotePath: "/home/u/repo-worktrees/chat-1" },
+    });
+    const parent = tab();
+    parent.projectPath = "\\\\wsl.localhost\\Ubuntu\\home\\u\\repo";
+    parent.workspacePath = "D:\\workspace";
+    parent.wsl = { remotePath: "/home/u/repo" };
+    const child = await buildTerminalFork(parent, "worktree");
+    // The project directory in the guest, not the workspace folder on the host.
+    expect(forkReviewService.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: "/home/u/repo", mode: "worktree", wsl: { distro: undefined },
+    }));
+    expect(child.wsl).toEqual({ distro: "Ubuntu", remotePath: "/home/u/repo-worktrees/chat-1" });
+    expect(child.projectPath).toBe("\\\\wsl.localhost\\Ubuntu\\home\\u\\repo-worktrees\\chat-1");
+    expect(child.launchExtras?.launchCwd).toBe(child.projectPath);
+    expect(child.launchExtras?.adapterOptions?.forkSessionId).toBe("parent-conversation");
+    expect(child.cliTool).toBe("codex");
+    expect(child.workspacePath).toBeUndefined();
+    expect(child.forkReviewId).toBeUndefined();
+  });
+  it("prefers the explicit launch directory of a WSL source", async () => {
+    vi.mocked(forkReviewService.prepare).mockResolvedValue({
+      cwd: "D:\\repo-worktrees\\chat-1", record: null,
+      wsl: { distro: "Ubuntu", remotePath: "/mnt/d/repo-worktrees/chat-1" },
+    });
+    const parent = tab();
+    parent.wsl = { distro: "Ubuntu", remotePath: "/mnt/d/repo" };
+    parent.launchExtras = { launchCwd: "D:\\repo\\sub" };
+    await buildTerminalFork(parent, "worktree");
+    expect(forkReviewService.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: "D:\\repo\\sub", wsl: { distro: "Ubuntu" },
+    }));
+  });
+  it("does not launch when the host ignored the WSL request", async () => {
+    const parent = tab();
+    parent.wsl = { distro: "Ubuntu", remotePath: "/home/u/repo" };
     await expect(buildTerminalFork(parent, "worktree")).rejects.toThrow("WSL");
+  });
+  it("still rejects SSH forks", async () => {
+    const parent = tab();
+    parent.ssh = { host: "h" } as Tab["ssh"];
+    await expect(buildTerminalFork(parent, "worktree")).rejects.toThrow("SSH");
+    expect(forkReviewService.prepare).not.toHaveBeenCalled();
   });
   it("rejects unsupported or unidentified conversations", async () => {
     const parent = tab();

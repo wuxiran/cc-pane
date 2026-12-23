@@ -20,7 +20,8 @@ export default function TerminalForkDialog({ open, onOpenChange, tabId, leafId }
     <ChatForkDialog
       open={open}
       onOpenChange={onOpenChange}
-      allowWorktree={!source?.wsl}
+      allowWorktree={!source?.ssh}
+      wsl={Boolean(source?.wsl)}
       onFork={async (mode) => {
         const store = usePanesStore.getState();
         const location = store.findTabAcrossLayouts(tabId);
