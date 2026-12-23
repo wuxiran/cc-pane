@@ -60,6 +60,7 @@ export interface CanvasBook {
   autoBind: boolean;
   /** 自动整理：任务增删、卡片尺寸变了就重新整理（手动拖卡会关掉它） */
   autoTidy: boolean;
+  zoneBy: "workspace" | "layout";
   panel: PanelRect | null;
 }
 
@@ -80,6 +81,7 @@ export function emptyBook(): CanvasBook {
     closed: [],
     autoBind: true,
     autoTidy: true,
+    zoneBy: "workspace",
     panel: null,
   };
 }
@@ -158,7 +160,6 @@ export function parseBook(raw: string | null, legacy: string | null = null): Can
       .filter((sheet): sheet is CanvasSheet => sheet !== null && sheet.id !== ALL_CANVAS_ID)
       .slice(0, CLOSED_CANVAS_LIMIT);
     const ordered = [all, ...others];
-    const panel = parseCanvas(JSON.stringify({ panel: value.panel })).panel;
     return {
       version: 2,
       activeId: ordered.some((sheet) => sheet.id === value.activeId) ? (value.activeId as string) : ALL_CANVAS_ID,
@@ -166,7 +167,8 @@ export function parseBook(raw: string | null, legacy: string | null = null): Can
       closed,
       autoBind: value.autoBind !== false,
       autoTidy: value.autoTidy !== false,
-      panel,
+      zoneBy: value.zoneBy === "layout" ? "layout" : "workspace",
+      panel: parseCanvas(JSON.stringify({ panel: value.panel })).panel,
     };
   } catch {
     return book;

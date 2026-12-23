@@ -122,6 +122,35 @@ describe("workbenchActions", () => {
     expect(openTerminal).toHaveBeenCalled();
   });
 
+  it("带我去 / 双击：会话没在跑但标签在没打开的布局里，就切到那个布局，不另开会话", async () => {
+    const openTerminal = vi.fn();
+    const current = createPanel(createTab({ projectId: "c", projectPath: "/repo/c" }));
+    const hiddenTab = createTab({ projectId: "h", projectPath: "/repo/alpha" });
+    hiddenTab.terminalRootPane = { type: "leaf", id: "h-leaf", sessionId: null, savedSessionId: "s-old" } as never;
+    const hidden = createPanel(hiddenTab);
+    usePanesStore.setState({
+      currentLayoutId: "l-cur",
+      rootPane: current,
+      activePaneId: current.id,
+      layouts: [
+        { id: "l-cur", name: "当前", kind: "normal", rootPane: current, activePaneId: current.id },
+        { id: "l-hidden", name: "隐藏", kind: "normal", rootPane: hidden, activePaneId: hidden.id },
+      ],
+    } as never);
+    useActivityBarStore.setState({ appViewMode: "home" });
+    const thread = makeThread({ sessions: [makeSession({ sessionId: "s-old", alive: false, resumeId: "r-1" })] });
+    await expect(takeMeThere(thread, openTerminal)).resolves.toBe("focused");
+    expect(usePanesStore.getState().currentLayoutId).toBe("l-hidden");
+    expect(useActivityBarStore.getState().appViewMode).toBe("panes");
+    expect(openTerminal).not.toHaveBeenCalled();
+  });
+
+  it("继续：续上的会话落到工作空间自己的布局", async () => {
+    const openTerminal = vi.fn();
+    await continueTask(makeThread({ sessions: [makeSession({ alive: false, resumeId: "r-2" })] }), openTerminal);
+    expect(openTerminal).toHaveBeenCalledWith(expect.objectContaining({ layoutPlacement: "workspace", workspaceName: "ws-a" }));
+  });
+
   it("弹出终端：会话还在就直接弹，不续接", async () => {
     popOut.mockReset().mockResolvedValue(true);
     const openTerminal = vi.fn();

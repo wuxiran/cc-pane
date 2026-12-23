@@ -2,9 +2,12 @@ import { memo } from "react";
 import type { Node, NodeProps } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
+import type { ZoneKind } from "@/lib/workbench/zoning";
 
 export interface ZoneData extends Record<string, unknown> {
   label: string;
+  /** 工作空间 / 布局 / 不在布局里（按布局分区时） */
+  kind?: ZoneKind;
   count: number;
   far: boolean;
   /** 在这个工作空间新建平行任务（同工作空间、无父任务）；缺省不显示「+」 */
@@ -13,7 +16,7 @@ export interface ZoneData extends Record<string, unknown> {
 
 export type ZoneNodeType = Node<ZoneData, "zone">;
 
-/** 工作空间区域：虚线外框 + 标题栏（拖标题栏整体移动区域内的卡）。 */
+/** 自动区域（按工作空间或按布局）：虚线外框 + 标题栏（拖标题栏整体移动区域内的卡）。 */
 function ZoneNodeImpl({ data, width, height }: NodeProps<ZoneNodeType>) {
   const { t } = useTranslation("workbench");
   return (
@@ -23,9 +26,11 @@ function ZoneNodeImpl({ data, width, height }: NodeProps<ZoneNodeType>) {
       style={{ width, height, background: "color-mix(in srgb, var(--app-hover) 40%, transparent)" }}
     >
       <div className="workbench-zone-handle pointer-events-auto absolute left-0 right-0 top-0 flex h-[30px] cursor-grab items-center gap-2 px-3 active:cursor-grabbing">
-        <span className="rounded border border-[var(--app-border)] px-1 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
-          {t("zoneTag")}
-        </span>
+        {data.kind !== "none" && (
+          <span className="rounded border border-[var(--app-border)] px-1 text-[length:var(--text-caption)] text-[var(--app-text-tertiary)]">
+            {data.kind === "layout" ? t("zoneTagLayout") : t("zoneTag")}
+          </span>
+        )}
         <span
           className="truncate font-semibold text-[var(--app-text-secondary)]"
           style={{ fontSize: data.far ? "var(--text-display)" : "var(--text-small)" }}

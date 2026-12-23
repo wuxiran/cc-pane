@@ -29,6 +29,7 @@ import { SelectionToolbar } from "./SelectionToolbar";
 import type { CanvasActions } from "./useCanvasActions";
 import type { CanvasModel } from "./useCanvasModel";
 import { useAutoTidy } from "./useAutoTidy";
+import { useZoningVersion } from "./layoutZoning";
 import { useCanvasLinks } from "./useCanvasLinks";
 import { LinkContextMenu, LinkKindPopover } from "./LinkControls";
 import { stateColor } from "../stateStyle";
@@ -113,6 +114,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     [actions, model, t],
   );
 
+  const zoningVersion = useZoningVersion();
   const graph = useMemo(
     () =>
       buildGraph(threads, {
@@ -129,7 +131,9 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
         onNewTaskInZone: newTaskInWorkspace,
         frames: { zones: sheet.zones, bindings: sheet.bindings, editingZoneId, dropZoneId, handlers: frameHandlers },
       }),
-    [threads, sheet, model.flashing, selected, far, props.now, props.matches, t, markDoneOne, editingZoneId, dropZoneId, frameHandlers, newTaskInWorkspace, links.selectedLinkId],
+    // zoningVersion：按布局分区时窗格变了，区域要跟着重算
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [threads, sheet, model.flashing, selected, far, props.now, props.matches, t, markDoneOne, editingZoneId, dropZoneId, frameHandlers, newTaskInWorkspace, links.selectedLinkId, zoningVersion],
   );
 
   // 选中的卡跟随外部（详情面板 / 飞到）同步；只在外部选中变化时同步，不随框选回写。
@@ -267,7 +271,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const fit = useCallback(() => void flow.fitView({ padding: 0.15, duration: 250 }), [flow]);
 
-  const { tidy, setAutoTidy } = useAutoTidy({ model, actions, flow, threads, containerRef, dragBase });
+  const { tidy, setAutoTidy, setZoneBy } = useAutoTidy({ model, actions, flow, threads, containerRef, dragBase, zoningVersion });
 
   const viewCenter = useCallback((): XY => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -449,6 +453,8 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             onAutoBindChange={model.setAutoBind}
             autoTidy={model.autoTidy}
             onAutoTidyChange={setAutoTidy}
+            zoneBy={model.zoneBy}
+            onZoneByChange={setZoneBy}
             minimap={minimap}
             onMinimapChange={setMinimap}
             helpOpen={helpOpen}

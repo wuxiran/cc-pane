@@ -4,6 +4,7 @@
  * 任务本身来自后端；这里只管「摆在哪」这一层视图状态，不改布局（layout）数据。
  * 画布本和历史放在模块级的 canvasStore 里（只有一份），这个 hook 只订阅、只发命令。
  */
+import type { ZoneBy } from "@/lib/workbench/zoning";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { TaskThread } from "@/types/workbench";
 import { cardSize, placeMissing, prunePositions, type PanelRect, type Viewport, type XY } from "@/lib/workbench/canvasLayout";
@@ -66,6 +67,9 @@ export interface CanvasModel {
   setAutoBind: (value: boolean) => void;
   autoTidy: boolean;
   setAutoTidy: (value: boolean) => void;
+  /** 自动分区按工作空间还是按布局 */
+  zoneBy: ZoneBy;
+  setZoneBy: (value: ZoneBy) => void;
   /** 改当前画布但不进历史（自动整理用：它是跟着任务变化走的，不该占撤销步） */
   adjustSheet: (mutate: (sheet: CanvasSheet) => CanvasSheet) => void;
   switchSheet: (id: string) => void;
@@ -212,6 +216,7 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   const setPanel = useCallback((panel: PanelRect) => setBook((current) => ({ ...current, panel })), []);
   const setAutoBind = useCallback((value: boolean) => setBook((current) => ({ ...current, autoBind: value })), []);
   const setAutoTidy = useCallback((value: boolean) => setBook((current) => ({ ...current, autoTidy: value })), []);
+  const setZoneBy = useCallback((value: ZoneBy) => setBook((current) => ({ ...current, zoneBy: value })), []);
   const adjustSheet = useCallback(
     (mutate: (current: CanvasSheet) => CanvasSheet) => updateSheet(sheetId, mutate),
     [sheetId, updateSheet],
@@ -261,6 +266,8 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
       setAutoBind,
       autoTidy: book.autoTidy,
       setAutoTidy,
+      zoneBy: book.zoneBy,
+      setZoneBy,
       adjustSheet,
       switchSheet,
       createSheet: createSheetFn,
@@ -274,7 +281,7 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
     }),
     [
       book, sheet, threads, sizeOf, setSheet, commitSheet, editSheet, setPositions, commitPositions, reserveSlot,
-      setViewport, setView, setPanel, setAutoBind, setAutoTidy, adjustSheet, switchSheet, createSheetFn, renameSheetFn, closeSheetFn,
+      setViewport, setView, setPanel, setAutoBind, setAutoTidy, setZoneBy, adjustSheet, switchSheet, createSheetFn, renameSheetFn, closeSheetFn,
       restoreSheetFn, addToSheet, removeFromSheet, flashing, flash,
     ],
   );
