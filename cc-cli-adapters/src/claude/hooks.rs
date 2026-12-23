@@ -1,7 +1,7 @@
 //! 项目级 hook：`.claude/settings.local.json` 的 hook 条目
 
 use super::ClaudeAdapter;
-use crate::hook_command::{claude_hook_invocation, hook_entry_command};
+use crate::hook_command::{claude_hook_invocation, hook_entry_command, remove_hooks};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -187,21 +187,8 @@ impl ClaudeAdapter {
         serde_json::json!({ "matcher": def.matcher, "hooks": [hook] })
     }
 
-    pub(super) fn is_ccpanes_hook_entry(entry: &serde_json::Value) -> bool {
-        entry
-            .get("hooks")
-            .and_then(|hooks| hooks.as_array())
-            .map(|items| {
-                items.iter().any(|hook| {
-                    hook.get("command")
-                        .and_then(|cmd| cmd.as_str())
-                        .map(|cmd| {
-                            cmd.contains(HOOK_BINARY_NAME) || cmd.contains(LEGACY_HOOK_BINARY_NAME)
-                        })
-                        .unwrap_or(false)
-                })
-            })
-            .unwrap_or(false)
+    pub(super) fn is_ccpanes_command(command: &str) -> bool {
+        command.contains(HOOK_BINARY_NAME) || command.contains(LEGACY_HOOK_BINARY_NAME)
     }
 
     pub(super) fn merge_ccpanes_hook_entry(
@@ -217,28 +204,19 @@ impl ClaudeAdapter {
             .or_insert_with(|| serde_json::json!([]))
             .as_array_mut()
         {
-            entries.retain(|existing| !Self::ccpanes_hook_entry_matches_def(existing, def));
+            remove_hooks(entries, |matcher, command| {
+                Self::hook_matches_def(matcher, command, def)
+            });
             entries.push(entry);
         }
     }
 
-    fn ccpanes_hook_entry_matches_def(entry: &serde_json::Value, def: &HookDef) -> bool {
-        if !Self::is_ccpanes_hook_entry(entry) {
-            return false;
-        }
-        let matcher = entry.get("matcher").and_then(|v| v.as_str()).unwrap_or("");
-        if matcher != def.matcher && !Self::legacy_matchers_for_def(def).contains(&matcher) {
-            return false;
-        }
-        let command = entry
-            .get("hooks")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(hook_entry_command)
-            .unwrap_or_default();
-        std::iter::once(def.subcommand)
-            .chain(Self::legacy_subcommands_for_def(def).iter().copied())
-            .any(|subcommand| command.contains(subcommand))
+    fn hook_matches_def(matcher: &str, command: &str, def: &HookDef) -> bool {
+        Self::is_ccpanes_command(command)
+            && (matcher == def.matcher || Self::legacy_matchers_for_def(def).contains(&matcher))
+            && std::iter::once(def.subcommand)
+                .chain(Self::legacy_subcommands_for_def(def).iter().copied())
+                .any(|subcommand| command.contains(subcommand))
     }
 
     fn legacy_subcommands_for_def(def: &HookDef) -> &'static [&'static str] {
@@ -273,20 +251,9 @@ impl ClaudeAdapter {
             .get_mut(def.event)
             .and_then(|value| value.as_array_mut())
         {
-            entries.retain(|entry| !Self::ccpanes_hook_entry_matches_def(entry, def));
-        }
-    }
-
-    #[allow(dead_code)]
-    fn unregister_ccpanes_hook_entries(
-        hooks_obj: &mut serde_json::Map<String, serde_json::Value>,
-        event: &str,
-    ) {
-        if let Some(entries) = hooks_obj
-            .get_mut(event)
-            .and_then(|value| value.as_array_mut())
-        {
-            entries.retain(|entry| !Self::is_ccpanes_hook_entry(entry));
+            remove_hooks(entries, |matcher, command| {
+                Self::hook_matches_def(matcher, command, def)
+            });
         }
     }
 

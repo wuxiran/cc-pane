@@ -3,6 +3,7 @@
 use crate::{
     normalize_cli_command, resolve_executable, rewrite_windows_npm_shim, CliProvider,
     RemoteMcpSpec, LAUNCH_CWD_OPTION, MODEL_ID_OPTION, REGISTERED_ROOTS_OPTION,
+    SESSION_HOME_OPTION,
 };
 use anyhow::Result;
 use std::collections::{BTreeMap, HashMap};
@@ -156,6 +157,15 @@ impl CliAdapterContext {
         }
         let path = PathBuf::from(dir);
         (!path.is_file()).then_some(path)
+    }
+
+    /// 这次会话的 CLI 主目录：会话环境变量里指定的（见 [`SESSION_HOME_OPTION`]）优先于登录账号目录。
+    pub fn session_home_dir(&self) -> Option<PathBuf> {
+        self.adapter_options
+            .get(SESSION_HOME_OPTION)
+            .and_then(serde_json::Value::as_str)
+            .map(PathBuf::from)
+            .or_else(|| self.login_account_dir())
     }
 
     pub fn model_id(&self) -> Option<&str> {

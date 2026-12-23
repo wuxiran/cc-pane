@@ -41,7 +41,10 @@ export default function RateLimitIndicator({ terminalContext }: RateLimitIndicat
   const windows = activeRateLimitWindows(rateLimits, now);
   if (!rateLimits || windows.length === 0) return null;
 
-  const limitReached = Boolean(rateLimits.limitReachedType);
+  // Claude 的标记只是「有窗口到 100%」；那个窗口重置后，只看还有效的窗口。
+  const limitReached = rateLimits.source === CLAUDE_STATUSLINE_SOURCE
+    ? windows.some((window) => window.usedPercent >= 100)
+    : Boolean(rateLimits.limitReachedType);
   const worst = mostConstrainedWindow(windows);
   const windowName = (window: RateLimitWindow) => {
     if (window.windowMinutes === 300) return t("rateLimit.window.fiveHour");

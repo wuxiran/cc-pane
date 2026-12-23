@@ -332,3 +332,43 @@ fn every_command_form_is_recognised_and_replaced() {
     let settings = ClaudeAdapter::read_settings(&settings_path).unwrap();
     assert!(!settings.to_string().contains("cc-panes-cli-hook"));
 }
+
+/// 用户把自己的命令加进了 CC-Panes 生成的那一组：升级、关闭、卸载都不能带走它。
+#[test]
+fn user_commands_in_our_group_survive_upgrade_disable_and_cleanup() {
+    let dir = tempdir().unwrap();
+    let settings_path = dir.path().join(".claude/settings.local.json");
+    fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    let old = r#"if exist "C:\x\cc-panes-cli-hook.exe" "C:\x\cc-panes-cli-hook.exe" turn-end"#;
+    let mixed = serde_json::json!({"hooks": {"Stop": [{"matcher": "", "hooks": [
+        {"type": "command", "command": old},
+        {"type": "command", "command": "my-notify", "timeout": 3}
+    ]}]}});
+    let adapter = ClaudeAdapter::new();
+    let binary = Path::new("D:/cc-panes/cc-panes-cli-hook.exe");
+    let off = HOOK_DEFS
+        .iter()
+        .map(|def| (def.name.to_string(), false))
+        .collect::<HashMap<_, _>>();
+    let user_group = serde_json::json!({"matcher": "", "hooks": [
+        {"type": "command", "command": "my-notify", "timeout": 3}
+    ]});
+    let reset = || fs::write(&settings_path, mixed.to_string()).unwrap();
+    let stop = || ClaudeAdapter::read_settings(&settings_path).unwrap()["hooks"]["Stop"].clone();
+
+    reset();
+    adapter
+        .sync_project_hooks(dir.path(), Some(binary), &HashMap::new())
+        .unwrap();
+    assert_eq!(stop()[0], user_group);
+    assert_eq!(stop().as_array().unwrap().len(), 2);
+    assert!(!stop().to_string().contains("if exist"));
+
+    reset();
+    adapter.sync_project_hooks(dir.path(), None, &off).unwrap();
+    assert_eq!(stop(), serde_json::json!([user_group.clone()]));
+
+    reset();
+    adapter.cleanup_project_hooks(dir.path()).unwrap();
+    assert_eq!(stop(), serde_json::json!([user_group]));
+}

@@ -44,6 +44,10 @@ pub const MANAGED_PROVIDER_ENV_OPTION: &str = "__ccpanesProviderEnv";
 /// win over generated ones. May contain sensitive values; never log or forward to CLI arguments.
 pub const MANAGED_PROVIDER_CUSTOM_ENV_OPTION: &str = "__ccpanesProviderCustomEnv";
 
+/// Internal adapter option: the CLI home (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, …) this session's own
+/// environment points at. Set only when the launch environment names one.
+pub const SESSION_HOME_OPTION: &str = "__ccpanesSessionHome";
+
 /// Internal adapter option: merged native Codex config leaves (provider ← profile fragments),
 /// a JSON array of `key=value` strings with TOML literal values. Each becomes one `-c` flag.
 /// Never contains secrets (fragments reject secret-like keys on save).

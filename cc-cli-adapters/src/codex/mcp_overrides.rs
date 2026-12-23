@@ -180,7 +180,12 @@ impl CodexAdapter {
         ctx: &CliAdapterContext,
         workspace_servers: &[String],
     ) {
-        let mut names = Self::configured_mcp_server_names(ctx);
+        // 用包装命令启动时不知道它会把 CODEX_HOME 指到哪，宁可多一次确认框也不能让 Codex 起不来。
+        let mut names = if launches_codex_directly(ctx) {
+            Self::configured_mcp_server_names(ctx)
+        } else {
+            BTreeSet::new()
+        };
         names.extend(workspace_servers.iter().cloned());
         names.extend(ctx.shared_mcp_urls.keys().cloned());
         names.remove("ccpanes");
@@ -341,6 +346,14 @@ impl CodexAdapter {
             Self::configured_mcp_server_names(ctx),
         );
     }
+}
+
+fn launches_codex_directly(ctx: &CliAdapterContext) -> bool {
+    ctx.command_override().is_none_or(|command| {
+        std::path::Path::new(command)
+            .file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("codex"))
+    })
 }
 
 #[cfg(test)]

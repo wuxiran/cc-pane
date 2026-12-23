@@ -61,7 +61,7 @@ impl ClaudeAdapter {
 /// 低优先级在前。
 fn statusline_sources(ctx: &CliAdapterContext) -> Vec<PathBuf> {
     let user_dir = ctx
-        .login_account_dir()
+        .session_home_dir()
         .or_else(|| crate::discovery::env_or_home("CLAUDE_CONFIG_DIR", ".claude"));
     let project = Path::new(ctx.launch_dir()).join(".claude");
     user_dir

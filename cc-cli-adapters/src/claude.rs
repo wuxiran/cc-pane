@@ -392,9 +392,9 @@ impl CliToolAdapter for ClaudeAdapter {
             .values_mut()
             .filter_map(serde_json::Value::as_array_mut)
         {
-            let old_len = entries.len();
-            entries.retain(|entry| !Self::is_ccpanes_hook_entry(entry));
-            changed |= entries.len() != old_len;
+            changed |= crate::hook_command::remove_hooks(entries, |_, command| {
+                Self::is_ccpanes_command(command)
+            });
         }
         hooks_obj.retain(|_, value| {
             value

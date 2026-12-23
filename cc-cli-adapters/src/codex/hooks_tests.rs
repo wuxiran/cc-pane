@@ -213,3 +213,16 @@ fn get_project_hook_statuses_reports_dot_codex_file_conflict() {
         .iter()
         .all(|status| status.reason.as_deref() == Some(DOT_CODEX_FILE_CONFLICT)));
 }
+
+#[test]
+fn user_commands_in_our_group_are_kept() {
+    let user = serde_json::json!({"type": "command", "command": "my-notify"});
+    let ours = serde_json::json!({"type": "command", "command": "'/x/cc-panes-cli-hook' turn-end"});
+    let mut entries = vec![
+        serde_json::json!({"hooks": [ours.clone(), user.clone()]}),
+        serde_json::json!({"hooks": [ours]}),
+    ];
+    assert!(CodexAdapter::remove_ccpanes_hooks(&mut entries));
+    assert_eq!(entries, [serde_json::json!({"hooks": [user]})]);
+    assert!(!CodexAdapter::remove_ccpanes_hooks(&mut entries));
+}
