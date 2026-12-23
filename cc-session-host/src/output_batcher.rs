@@ -15,10 +15,24 @@ pub struct OutputBatcher {
 
 impl OutputBatcher {
     pub fn spawn(self) -> std::io::Result<std::thread::JoinHandle<()>> {
-        cc_pty::thread::spawn_named("cc-panes-pty-batch", move || self.run())
+        cc_pty::thread::spawn_named("cc-panes-pty-batch", move || self.run(Instant::now))
     }
 
-    fn run(self) {
+    /// 测试入口：注入合批窗口用的时钟。
+    ///
+    /// 冻结的时钟让 `batch_clock.due()` 永不成立，于是每条刷出路径（阈值 /
+    /// recv 超时 / 断开）都能被单独、确定地触发，不受测试机调度抖动影响。
+    #[cfg(test)]
+    pub(crate) fn spawn_with_clock(
+        self,
+        now: impl FnMut() -> Instant + Send + 'static,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        cc_pty::thread::spawn_named("cc-panes-pty-batch", move || self.run(now))
+    }
+
+    /// `now` 只喂给合批窗口（`OutputBatchClock`）；生产恒为 `Instant::now`。
+    /// `recv_timeout` 本身仍按真实时间等待。
+    fn run(self, mut now: impl FnMut() -> Instant) {
         let Self {
             session_id: batch_sid,
             sink: batch_sink,
@@ -40,9 +54,9 @@ impl OutputBatcher {
         let mut batch_end_seq: Option<u64> = None;
         let mut batch_clock = output_batch_clock::OutputBatchClock::default();
         loop {
-            match batch_rx.recv_timeout(batch_clock.wait(Instant::now())) {
+            match batch_rx.recv_timeout(batch_clock.wait(now())) {
                 Ok((data, end_seq)) => {
-                    batch_clock.note_data(Instant::now());
+                    batch_clock.note_data(now());
                     batch.push_str(&data);
                     batch_end_seq = end_seq;
                     // 排空通道中已有的数据
@@ -58,7 +72,7 @@ impl OutputBatcher {
                     // src/main/ipc/pty.ts:2681-2682 同款判据）。
                     if batch.len() >= BATCH_SIZE_THRESHOLD
                         || batch_flow.is_interactive_echo(batch.len())
-                        || batch_clock.due(Instant::now())
+                        || batch_clock.due(now())
                     {
                         let end_seq = batch_end_seq.take();
                         let emitted =
