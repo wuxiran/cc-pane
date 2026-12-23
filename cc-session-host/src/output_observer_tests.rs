@@ -301,3 +301,164 @@ fn panics_do_not_stop_output_replay_or_terminal_exit() {
         assert_eq!(*hook_log.lock().unwrap(), expected, "{hook_panic_phase}");
     }
 }
+
+// ---------- name() 自身 panic（M4）：同样在隔离边界内，按回调 panic 处理 ----------
+
+/// `name()` panic 的 observer：记录 on_chunk / after_send 是否被调到。
+struct PanickingNameObserver {
+    calls: Log,
+}
+
+impl OutputObserver for PanickingNameObserver {
+    fn name(&self) -> &'static str {
+        panic!("observer boom in name");
+    }
+
+    fn on_chunk(&mut self, _ctx: &ObserverCtx<'_>, text: &str) {
+        self.calls.lock().unwrap().push(format!("on_chunk:{text}"));
+    }
+
+    fn after_send(&mut self, _ctx: &ObserverCtx<'_>) {
+        self.calls.lock().unwrap().push("after_send".into());
+    }
+}
+
+/// `name()` panic 的退出钩子：记录各阶段是否被调到。
+struct PanickingNameHook {
+    log: Log,
+}
+
+impl ExitHook for PanickingNameHook {
+    fn name(&self) -> &'static str {
+        panic!("exit hook boom in name");
+    }
+    fn on_drained(&mut self, _: &ExitCtx<'_>) {
+        self.log.lock().unwrap().push("panicking:on_drained".into());
+    }
+    fn before_exit_event(&mut self, _: &ExitCtx<'_>) {
+        self.log
+            .lock()
+            .unwrap()
+            .push("panicking:before_exit_event".into());
+    }
+    fn after_exit_event(&mut self, _: &ExitCtx<'_>) {
+        self.log
+            .lock()
+            .unwrap()
+            .push("panicking:after_exit_event".into());
+    }
+}
+
+#[test]
+fn observer_whose_name_panics_is_disabled_and_the_rest_keep_running() {
+    let panicking: Log = Arc::default();
+    let before: Log = Arc::default();
+    let after: Log = Arc::default();
+    let mut set = ObserverSet::new(vec![
+        Box::new(RecordingObserver {
+            log: before.clone(),
+        }),
+        Box::new(PanickingNameObserver {
+            calls: panicking.clone(),
+        }),
+        Box::new(RecordingObserver { log: after.clone() }),
+    ]);
+    let watch = ReaderIoWatch::new();
+    let ctx = ObserverCtx::new("s1", &watch);
+    for chunk in ["a", "b"] {
+        set.dispatch_chunk(&ctx, chunk);
+        set.dispatch_after_send(&ctx);
+    }
+
+    let expected = ["on_chunk:a", "after_send", "on_chunk:b", "after_send"].map(String::from);
+    assert_eq!(*before.lock().unwrap(), expected);
+    assert_eq!(*after.lock().unwrap(), expected);
+    // name() 一 panic 就被禁用：它的回调一次都没被调到。
+    assert!(panicking.lock().unwrap().is_empty());
+}
+
+#[test]
+fn name_panics_do_not_stop_output_or_terminal_exit() {
+    let (exited_tx, exited_rx) = mpsc::channel();
+    let sink = Arc::new(RecordingSink {
+        delivered: Mutex::new(String::new()),
+        exited: Mutex::new(Some(exited_tx)),
+    });
+    let host = SessionHost::new();
+    host.set_sink(sink.clone());
+    let io = HostIo::new("s1", 80, 24, 1 << 20, FlowMode::Disabled);
+    let replay = io.replay_buffer.clone();
+    let (writer_tx, _writer_rx) = mpsc::sync_channel(1);
+    let observed: Log = Arc::default();
+    let panicking_observer: Log = Arc::default();
+    let hook_log: Log = Arc::default();
+    let observer_log = observed.clone();
+    let panicking_observer_log = panicking_observer.clone();
+    let hooks_log = hook_log.clone();
+
+    host.start_threads(
+        SpawnSpec {
+            session_id: "s1".into(),
+            process: Arc::new(ExitedProcess),
+            reader: Box::new(ChunkReader(VecDeque::from([
+                b"one ".as_slice(),
+                b"two".as_slice(),
+            ]))),
+            writer_tx,
+            io,
+            #[cfg(windows)]
+            disable_sanitize: true,
+        },
+        move || {
+            vec![
+                Box::new(PanickingNameObserver {
+                    calls: panicking_observer_log,
+                }),
+                Box::new(RecordingObserver { log: observer_log }),
+            ]
+        },
+        move || {
+            vec![
+                Box::new(PanickingNameHook {
+                    log: hooks_log.clone(),
+                }),
+                Box::new(RecordingHook { log: hooks_log }),
+            ]
+        },
+    )
+    .expect("threads start");
+
+    let exit_code = exited_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("terminal-exit must be emitted despite name() panics");
+    assert_eq!(exit_code, Some(0));
+
+    assert_eq!(*sink.delivered.lock().unwrap(), "one two");
+    assert_eq!(replay.lock().unwrap().snapshot().data, "one two");
+    assert_eq!(
+        *observed.lock().unwrap(),
+        ["on_chunk:one ", "after_send", "on_chunk:two", "after_send"].map(String::from)
+    );
+    assert!(panicking_observer.lock().unwrap().is_empty());
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !hook_log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry == "recording:after_exit_event")
+    {
+        assert!(std::time::Instant::now() < deadline, "hooks never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // name() panic 的钩子一个阶段都不跑；其余钩子三个阶段照常。
+    assert_eq!(
+        *hook_log.lock().unwrap(),
+        [
+            "recording:on_drained",
+            "recording:before_exit_event",
+            "recording:after_exit_event",
+        ]
+        .map(String::from)
+    );
+}
