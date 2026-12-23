@@ -26,6 +26,7 @@ mod output_decode;
 mod output_observer;
 mod output_reader;
 mod output_sink;
+mod output_subscribe;
 mod panic_guard;
 mod plain_output;
 mod replay;
@@ -43,6 +44,10 @@ pub use exit_hook::{ExitCtx, ExitHook};
 pub use output_flow::{OutputFlowDiagnostics, OutputFlowGate};
 pub use output_observer::{ObserverCtx, OutputObserver};
 pub use output_sink::OutputSink;
+pub use output_subscribe::{
+    OutputSubscribers, Subscription, SubscriptionEvent, SubscriptionStart,
+    SUBSCRIPTION_QUEUE_CAPACITY,
+};
 pub use plain_output::OutputBuffer;
 pub use replay::live_replay_max_bytes;
 pub use session::{ExitCodeSlot, FlowMode, HostIo, HostSession};

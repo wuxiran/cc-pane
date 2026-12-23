@@ -7,6 +7,7 @@ use super::output_flow::OutputFlowDiagnostics;
 use super::output_observer::OutputObserver;
 use super::output_reader::{OutputReader, OUTPUT_BATCH_CHANNEL_CAPACITY};
 use super::output_sink::OutputSink;
+use super::output_subscribe::{subscription_start, Subscription, SUBSCRIPTION_QUEUE_CAPACITY};
 use super::plain_output::OutputBuffer;
 use super::replay::{
     ReplayBuffer, DEAD_OUTPUT_MAX_BYTES, DEAD_OUTPUT_MAX_LINES, DEAD_REPLAY_MAX_BYTES,
@@ -169,6 +170,7 @@ impl SessionHost {
             replay_buffer,
             output_flow,
             reader_watch,
+            subscribers,
         } = io;
         let sink = self.sink().ok_or(StartThreadsError::NoSink)?;
         let session_pid = process.pid();
@@ -212,6 +214,7 @@ impl SessionHost {
             replay_buffer,
             output_flow: output_flow.clone(),
             watch: reader_watch,
+            subscribers,
             observers,
             #[cfg(windows)]
             disable_sanitize,
@@ -519,6 +522,60 @@ impl SessionHost {
             .lock()
             .map_err(|_| anyhow!("replay_buffer lock poisoned"))?;
         Ok(Some(replay.snapshot()))
+    }
+
+    /// 从 `from_seq` 续订输出：起点（增量或「要快照」）+ 之后的实时 chunk（见
+    /// `output_subscribe` 模块注释）。纯增量 API，不影响 [`OutputSink`] 路径。
+    ///
+    /// 活跃会话登记一个有界队列（[`SUBSCRIPTION_QUEUE_CAPACITY`]），读线程退出时断开；
+    /// dead 会话只给起点，`events` 立即断开。会话不存在时 `None`。
+    pub fn subscribe(&self, session_id: &str, from_seq: u64) -> Result<Option<Subscription>> {
+        self.subscribe_with_capacity(session_id, from_seq, SUBSCRIPTION_QUEUE_CAPACITY)
+    }
+
+    pub(super) fn subscribe_with_capacity(
+        &self,
+        session_id: &str,
+        from_seq: u64,
+        capacity: usize,
+    ) -> Result<Option<Subscription>> {
+        let live = {
+            let sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| anyhow!("sessions lock poisoned"))?;
+            sessions.get(session_id).map(|session| {
+                (
+                    Arc::clone(&session.replay_buffer),
+                    Arc::clone(&session.subscribers),
+                )
+            })
+        };
+        if let Some((replay_arc, subscribers)) = live {
+            // 锁顺序 replay → subscribers：与读线程 push + 扇出同一把 replay 锁，
+            // 起点与第一个实时 chunk 之间无缝无重。
+            let replay = replay_arc
+                .lock()
+                .map_err(|_| anyhow!("replay_buffer lock poisoned"))?;
+            let start = subscription_start(&replay, from_seq);
+            let events = subscribers
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .add(capacity);
+            return Ok(Some(Subscription { start, events }));
+        }
+        let Some(replay_arc) = self.find_replay_buffer(session_id)? else {
+            return Ok(None);
+        };
+        let replay = replay_arc
+            .lock()
+            .map_err(|_| anyhow!("replay_buffer lock poisoned"))?;
+        // dead 会话不会再有输出：发送端当场丢掉，`events` 立即断开。
+        let (_, events) = mpsc::sync_channel(1);
+        Ok(Some(Subscription {
+            start: subscription_start(&replay, from_seq),
+            events,
+        }))
     }
 
     /// checkpoint+delta 结构化恢复快照（活跃 + dead）。会话不存在时 `None`。
