@@ -22,6 +22,10 @@ impl TerminalModeObserver {
 }
 
 impl OutputObserver for TerminalModeObserver {
+    fn name(&self) -> &'static str {
+        "TerminalModeObserver"
+    }
+
     fn on_chunk(&mut self, ctx: &ObserverCtx<'_>, text: &str) {
         ctx.stage("terminal-modes");
         let paste_ready = &self.paste_ready;
@@ -78,6 +82,10 @@ impl OscStateObserver {
 }
 
 impl OutputObserver for OscStateObserver {
+    fn name(&self) -> &'static str {
+        "OscStateObserver"
+    }
+
     fn on_chunk(&mut self, ctx: &ObserverCtx<'_>, text: &str) {
         // 状态类信号汇入状态机（与 HTTP hook 通道在
         // on_event_with_channel 内跨通道去重）；Progress 走独立

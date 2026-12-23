@@ -61,10 +61,12 @@ impl OutputReader {
             replay_buffer: read_replay_buffer,
             output_flow: read_output_flow,
             watch: read_watch,
-            mut observers,
+            observers,
             #[cfg(windows)]
             disable_sanitize,
         } = self;
+        // 每次回调都隔离 panic：panic 的 observer 被禁用，读线程继续（P11）。
+        let mut observers = output_observer::ObserverSet::new(observers);
         // 每会话只警告一次：队列满往往是连续的，逐 chunk 打日志会把日志刷爆。
         let read_desync_warned = AtomicBool::new(false);
         let _reader_scope = read_watch.reader_scope();
@@ -171,7 +173,7 @@ impl OutputReader {
                     let observer_ctx = output_observer::ObserverCtx::new(&sid, &read_watch);
                     // 会话 id 标题捕获、终端模式（paste_ready）、OSC 状态信号、状态推断：
                     // 必须先于 replay push / 发送。
-                    output_observer::dispatch_chunk(&mut observers, &observer_ctx, &data);
+                    observers.dispatch_chunk(&observer_ctx, &data);
 
                     // 追加到原始 VT 回放缓冲区，并取 push 后的 pushed_seq 作为
                     // 本 chunk 的 end seq——seq 必须与 ReplayBuffer 记账同源
@@ -217,7 +219,7 @@ impl OutputReader {
                     }
 
                     // SSH 自动应答、节流状态事件：输出交出去之后再做。
-                    output_observer::dispatch_after_send(&mut observers, &observer_ctx);
+                    observers.dispatch_after_send(&observer_ctx);
                 }
                 Err(e) => {
                     warn!(

@@ -26,6 +26,7 @@ mod output_decode;
 mod output_observer;
 mod output_reader;
 mod output_sink;
+mod panic_guard;
 mod plain_output;
 mod replay;
 mod session;

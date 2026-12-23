@@ -13,6 +13,10 @@ pub(super) struct PiStateCleanupHook {
 }
 
 impl ExitHook for PiStateCleanupHook {
+    fn name(&self) -> &'static str {
+        "PiStateCleanupHook"
+    }
+
     fn on_drained(&mut self, _ctx: &ExitCtx<'_>) {
         if let Some(cleanup) = self.pi_state_cleanup.as_ref() {
             cleanup.cleanup();
@@ -36,6 +40,10 @@ pub(super) struct ResumeForensicsHook {
 }
 
 impl ExitHook for ResumeForensicsHook {
+    fn name(&self) -> &'static str {
+        "ResumeForensicsHook"
+    }
+
     // resume 启动失败取证：resume 会话在 120s 内退出（ConPTY exit code 不可靠，
     // 时间窗 + 错误特征匹配是主信号）。tail 可能含用户 prompt/模型输出，
     // 仅在命中错误特征或非零退出时记录，且限 20 行。
@@ -122,6 +130,10 @@ pub(super) struct WslNativeCliMissingHook {
 }
 
 impl ExitHook for WslNativeCliMissingHook {
+    fn name(&self) -> &'static str {
+        "WslNativeCliMissingHook"
+    }
+
     // 原生 CLI 缺失（WSL）：解析前置块只找到 Windows shim 时打固定标记后
     // `exit 127`。主判据是输出尾部的标记行；exit code 只作佐证——实测 127 经
     // scope/wsl.exe 转发到这里已是 1，不能拿它当信号，也不设时间窗（Ctrl+C、
@@ -187,6 +199,10 @@ pub(super) struct SessionStatusHook {
 }
 
 impl ExitHook for SessionStatusHook {
+    fn name(&self) -> &'static str {
+        "SessionStatusHook"
+    }
+
     fn before_exit_event(&mut self, ctx: &ExitCtx<'_>) {
         let sid = ctx.session_id;
         {
@@ -239,6 +255,10 @@ pub(super) struct OutputArchiveHook {
 }
 
 impl ExitHook for OutputArchiveHook {
+    fn name(&self) -> &'static str {
+        "OutputArchiveHook"
+    }
+
     fn before_exit_event(&mut self, ctx: &ExitCtx<'_>) {
         let sid = ctx.session_id;
         let archive_lines = self.output_buffer.lock().map(|buffer| buffer.get_recent(0));
@@ -260,6 +280,10 @@ pub(super) struct ExitNotifyHook {
 }
 
 impl ExitHook for ExitNotifyHook {
+    fn name(&self) -> &'static str {
+        "ExitNotifyHook"
+    }
+
     fn before_exit_event(&mut self, ctx: &ExitCtx<'_>) {
         self.notifier
             .notify_session_exited(ctx.session_id, ctx.exit_code);
@@ -274,6 +298,10 @@ pub(super) struct PasteReadyResetHook {
 }
 
 impl ExitHook for PasteReadyResetHook {
+    fn name(&self) -> &'static str {
+        "PasteReadyResetHook"
+    }
+
     fn on_drained(&mut self, _ctx: &ExitCtx<'_>) {
         self.paste_ready.store(false, Ordering::Release);
     }
@@ -288,6 +316,10 @@ pub(super) struct SessionRetireHook {
 }
 
 impl ExitHook for SessionRetireHook {
+    fn name(&self) -> &'static str {
+        "SessionRetireHook"
+    }
+
     // 延迟清理会话：等待读取线程完成后移除 session，
     // 防止僵尸会话永久驻留在 HashMap 中
     // 自然退出也要清理 per-session 输入锁，否则长期运行下每个已退出
@@ -312,6 +344,10 @@ pub(super) struct WslMcpConfigCleanupHook {
 }
 
 impl ExitHook for WslMcpConfigCleanupHook {
+    fn name(&self) -> &'static str {
+        "WslMcpConfigCleanupHook"
+    }
+
     fn after_exit_event(&mut self, ctx: &ExitCtx<'_>) {
         wsl_codex::cleanup_session_mcp_configs(&self.data_dir, ctx.session_id);
     }
