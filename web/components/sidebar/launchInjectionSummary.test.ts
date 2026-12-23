@@ -20,6 +20,7 @@ describe("summarizeInjection", () => {
 
   it.each<[string, "wsl" | "ssh", string, string, string, string, string]>([
     ["WSL：MCP 只进 HTTP 型（partial），skills 走 /mnt 挂载（on）", "wsl", "codex", "partial", "injection.mcpWslHttpOnly", "on", "injection.skillsWslMounted"],
+    ["WSL 的 Claude：stdio 型回 Windows 侧运行", "wsl", "claude", "partial", "injection.mcpWslHostStdio", "on", "injection.skillsWslMounted"],
     ["SSH：工作空间层完全不注入", "ssh", "claude", "off", "injection.mcpSshNone", "off", "injection.skillsSshNone"],
     ["WSL 下不注入 MCP 的 CLI 显示 off（读注入描述，不再一律 partial）", "wsl", "cursor", "off", "injection.mcpWslNone", "off", "injection.skillsWslNone"],
     ["docs/110 批 4：opencode 在 WSL 里 MCP 只进 HTTP 型、技能走提示词", "wsl", "opencode", "partial", "injection.mcpWslHttpOnly", "partial", "injection.skillsWslPrompt"],

@@ -122,6 +122,9 @@ enum Command {
         #[arg(long, default_value_t = 3000)]
         startup_wait_ms: u64,
     },
+    /// Run a host stdio MCP server on behalf of a CLI inside WSL (spec comes from the environment).
+    #[command(hide = true)]
+    McpHostStdio,
 }
 
 #[derive(Debug, Subcommand)]
@@ -364,6 +367,7 @@ pub fn execute(cli: Cli) -> Result<(), CliExit> {
             launch_id,
             startup_wait_ms,
         } => execute_proxy(&context, launch_id, startup_wait_ms),
+        Command::McpHostStdio => commands::host_stdio::run(),
     }
 }
 

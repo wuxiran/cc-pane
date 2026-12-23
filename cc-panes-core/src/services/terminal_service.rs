@@ -121,6 +121,7 @@ mod test_session_tests;
 mod which_cache;
 #[cfg(windows)]
 mod windows_codex;
+mod wsl_claude_mcp;
 mod wsl_codex;
 #[cfg(test)]
 pub(crate) use wsl_codex::native_cli_install_hint;

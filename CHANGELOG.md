@@ -12,6 +12,7 @@
 - **Windows crash logs can be resolved**: `crash.log` now records module + offset for each frame, and releases ship a matching symbols package.
 - **YOLO Codex workers** no longer stop at confirmation prompts of other MCP servers.
 - **Disk cleanup shows what clearing really frees**: data shared through APFS clones or hard links, such as pnpm's `node_modules`, is no longer counted as reclaimable.
+- Claude Code launched inside WSL now gets the same workspace / project and shared MCP servers as a native launch: remote servers keep their request headers and SSE transport, and stdio servers (such as `npx …` or a Windows `.exe`) run on Windows through WSL interop. Previously only HTTP servers got through, without headers. Requires WSL interop to be enabled; Codex and OpenCode in WSL are unchanged.
 
 ### Added
 

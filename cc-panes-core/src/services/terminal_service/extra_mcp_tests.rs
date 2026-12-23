@@ -200,14 +200,31 @@ fn ssh_runtime_drops_extra_servers() {
 }
 
 #[test]
-fn wsl_runtime_keeps_only_headerless_servers() {
-    let injection = resolve_for(
-        "claude",
-        "wsl",
-        false,
-        &[mac_server(), server("plain", "http://192.168.1.2:4000/mcp")],
+fn wsl_runtime_keeps_headers_for_claude_only() {
+    let resolve = |cli: &str| {
+        resolve_for(
+            cli,
+            "wsl",
+            false,
+            &[mac_server(), server("plain", "http://192.168.1.2:4000/mcp")],
+        )
+    };
+    let claude = resolve("claude");
+    assert_eq!(
+        claude.urls.keys().collect::<Vec<_>>(),
+        ["ccpanes-mac", "plain"]
     );
-    assert_eq!(injection.urls.keys().collect::<Vec<_>>(), ["plain"]);
+    assert_eq!(
+        claude.remote["ccpanes-mac"].headers["Authorization"],
+        "Bearer mac-token"
+    );
+    for cli in ["codex", "opencode"] {
+        assert_eq!(
+            resolve(cli).urls.keys().collect::<Vec<_>>(),
+            ["plain"],
+            "{cli}"
+        );
+    }
 }
 
 #[test]

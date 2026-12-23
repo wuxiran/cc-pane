@@ -901,6 +901,7 @@ impl CliToolAdapter for OpenCodeAdapter {
                     launch: true,
                     mcp: RuntimeSupport::Partial,
                     skills: RuntimeSupport::Partial,
+                    native_mcp_entries: false,
                 },
                 ssh: RuntimeInjection::launch_only(),
             },

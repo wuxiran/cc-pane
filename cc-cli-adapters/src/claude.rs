@@ -195,11 +195,13 @@ impl CliToolAdapter for ClaudeAdapter {
                     launch: true,
                     mcp: RuntimeSupport::Partial,
                     skills: RuntimeSupport::Full,
+                    native_mcp_entries: true,
                 },
                 ssh: RuntimeInjection {
                     launch: true,
                     mcp: RuntimeSupport::None,
                     skills: RuntimeSupport::None,
+                    native_mcp_entries: false,
                 },
             },
         }

@@ -401,8 +401,8 @@ impl TerminalService {
         );
         scope.stage(None, "launch.mcp.resolved", "ok");
         // Workspace + project-overlay MCP servers (docs/98). Local sessions get everything;
-        // WSL only gets HTTP entries (stdio commands in mcp.json are written for this machine,
-        // not for the guest); SSH gets none.
+        // stdio commands in mcp.json are written for this machine, so WSL only gets them when
+        // the CLI can run them back on the host (Claude); the others get HTTP only. SSH gets none.
         let workspace_mcp_servers = if ssh.is_none() && !effective_skip_mcp {
             let mcp_layers = crate::services::McpConfigService::with_paths(self.app_paths.clone());
             let mut effective = mcp_layers.effective_servers(
@@ -412,7 +412,7 @@ impl TerminalService {
                     .or(workspace_name),
                 project_path,
             );
-            if wsl.is_some() {
+            if wsl.is_some() && !injection_profile.runtimes.wsl.native_mcp_entries {
                 let before = effective.len();
                 effective.retain(|server| server.config.is_http());
                 if effective.len() != before {

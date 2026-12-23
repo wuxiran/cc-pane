@@ -202,7 +202,9 @@ impl TerminalService {
             effective_yolo_mode,
             sync_project_hooks,
             wsl_skip_mcp,
+            injection_profile,
             effective_shared_mcp_urls,
+            shared_mcp_remote,
             workspace_mcp_servers,
             allowed_mcp_server_ids,
             disable_unlisted_mcp_servers,
@@ -221,21 +223,16 @@ impl TerminalService {
             workspace_skill_name,
             ..
         } = scope;
-        // 调用方附加的 HTTP MCP：WSL 只接无请求头的 HTTP 条目（resolve 时已按运行时过滤），
-        // 和共享 MCP 一样走 URL 映射。
+        // 调用方附加的 HTTP MCP（resolve 时已按 CLI × 运行时过滤）和共享 MCP 走同一份映射；
+        // 请求头只有 Claude 的每会话文件带得上。
         let mut wsl_allowed_mcp_server_ids = allowed_mcp_server_ids.clone();
-        let wsl_shared_mcp_urls = if extra_mcp.is_empty() {
-            effective_shared_mcp_urls.clone()
-        } else {
-            let mut urls = effective_shared_mcp_urls.clone();
-            let mut remote = BTreeMap::new();
-            extra_mcp.merge_into(
-                &mut urls,
-                &mut remote,
-                disable_unlisted_mcp_servers.then_some(&mut wsl_allowed_mcp_server_ids),
-            );
-            urls
-        };
+        let mut wsl_shared_mcp_urls = effective_shared_mcp_urls.clone();
+        let mut wsl_shared_mcp_remote = shared_mcp_remote.clone();
+        extra_mcp.merge_into(
+            &mut wsl_shared_mcp_urls,
+            &mut wsl_shared_mcp_remote,
+            disable_unlisted_mcp_servers.then_some(&mut wsl_allowed_mcp_server_ids),
+        );
         let effective_shared_mcp_urls = &wsl_shared_mcp_urls;
         let allowed_mcp_server_ids = &wsl_allowed_mcp_server_ids;
         let mut outcome = WslLaunchOutcome::default();
@@ -356,7 +353,7 @@ impl TerminalService {
             }
         }
 
-        // 工作空间层里能进 WSL 的部分：HTTP 型 MCP（按启动档 allowed 过滤）+ skill 目录（/mnt 路径）。
+        // 工作空间层里能进 WSL 的部分：MCP（按启动档 allowed 过滤）+ skill 目录（/mnt 路径）。
         let wsl_workspace_injection = wsl_codex::WslWorkspaceInjection::build(
             workspace_mcp_servers,
             allowed_mcp_server_ids,
@@ -368,6 +365,10 @@ impl TerminalService {
             ),
             workspace_skill_mount_root.as_deref(),
             workspace_skill_name,
+        )
+        .with_claude_context(
+            wsl_shared_mcp_remote,
+            self.wsl_host_stdio_runner(injection_profile),
         );
 
         if let Some(adapter) = self.cli_registry.get(cli_tool.as_id()) {

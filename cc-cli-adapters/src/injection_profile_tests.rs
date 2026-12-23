@@ -45,7 +45,14 @@ fn remote_rule_reads_profile() {
     assert!(profile("pi").remote_mcp_supported("http", true, "local"));
     assert!(profile("kimi").remote_mcp_supported("sse", true, "local"));
     assert!(!profile("antigravity").remote_mcp_supported("sse", false, "local"));
-    assert!(!profile("claude").remote_mcp_supported("http", true, "wsl"));
-    assert!(profile("claude").remote_mcp_supported("http", false, "wsl"));
+    // WSL：Claude 的每会话文件带得上请求头与 SSE，其余 CLI 只到无头 HTTP
+    assert!(profile("claude").remote_mcp_supported("http", true, "wsl"));
+    assert!(profile("claude").remote_mcp_supported("sse", false, "wsl"));
+    for other in ["codex", "opencode"] {
+        assert!(profile(other).remote_mcp_supported("http", false, "wsl"));
+        assert!(!profile(other).remote_mcp_supported("http", true, "wsl"));
+        assert!(!profile(other).remote_mcp_supported("sse", false, "wsl"));
+    }
+    assert!(!profile("claude").remote_mcp_supported("http", true, "ssh"));
     assert!(profile("gemini").remote_mcp_supported("http", false, "local"));
 }

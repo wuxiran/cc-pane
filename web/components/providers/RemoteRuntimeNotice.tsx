@@ -1,6 +1,6 @@
 // 工作空间层配置在远端会话里的可达性提示（MCP 页 / Skill 页顶部）：
 // - SSH：工作空间层 MCP / skills 完全不注入
-// - WSL：skills 通过 /mnt 挂载没问题；MCP 只有 HTTP 型能进，stdio 型要提醒
+// - WSL：skills 通过 /mnt 挂载没问题；MCP 的 stdio 型只有 Claude 收得到，要提醒
 import { useTranslation } from "react-i18next";
 import { TriangleAlert } from "lucide-react";
 import type { Workspace } from "@/types";

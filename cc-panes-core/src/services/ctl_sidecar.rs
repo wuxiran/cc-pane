@@ -54,6 +54,11 @@ pub fn session_ctl_env_value(resource_dir: Option<&Path>, is_ssh: bool) -> Optio
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+/// cc-panes-ctl 的绝对路径；找不到返回 None，由调用方决定怎么降级。
+pub(super) fn ctl_binary_path(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    resolve_ctl_binary(resource_dir).ok()
+}
+
 /// Script lives on the mounted data volume. Invoke it with bash in the guest,
 /// without changing PATH or executing Linux tools via Windows interop.
 pub fn materialize_wsl_runner(data_dir: &Path) -> Result<PathBuf> {

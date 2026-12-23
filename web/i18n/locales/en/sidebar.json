@@ -224,6 +224,7 @@
     "memoryLabel": "Memory",
     "mcpFull": "Injects ccpanes, shared MCP, and workspace / project MCP",
     "mcpWslHttpOnly": "WSL sessions get ccpanes, shared MCP, and HTTP-type workspace / project MCP; stdio entries are host commands and cannot run inside WSL",
+    "mcpWslHostStdio": "WSL sessions get ccpanes, shared MCP, and workspace / project MCP; stdio entries still run on Windows and need WSL interop enabled",
     "mcpSshNone": "SSH sessions run the bare CLI on the remote machine and get no MCP. Add the machine under Devices for the full setup",
     "mcpDisabledByProfile": "This launch profile has MCP turned off",
     "mcpCcpanesOff": "This launch profile turned off CC-Panes MCP; shared and workspace / project MCP are still injected locally (WSL sessions get no MCP in this case)",

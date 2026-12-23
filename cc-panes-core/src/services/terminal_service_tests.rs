@@ -1684,9 +1684,14 @@ fn remote_mcp_support_matches_each_cli() {
         &profile(CliTool::Opencode),
         "local"
     ));
+    assert!(remote_mcp_supported(
+        &remote("sse", true),
+        &profile(CliTool::Claude),
+        "wsl"
+    ));
     assert!(!remote_mcp_supported(
         &remote("http", true),
-        &profile(CliTool::Claude),
+        &profile(CliTool::Codex),
         "wsl"
     ));
     assert!(remote_mcp_supported(

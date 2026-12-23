@@ -17,7 +17,7 @@ mod toml_format;
 mod workspace_injection;
 
 pub(super) use env::{strip_wsl_proxy_env_vars, WSL_PROXY_ENV_KEYS};
-pub(super) use mcp_config::cleanup_session_mcp_configs;
+pub(super) use mcp_config::{cleanup_session_mcp_configs, rewrite_local_mcp_url_for_wsl};
 pub(crate) use native_cli::{detect_native_cli_missing, native_cli_install_hint};
 pub(super) use paths::windows_path_to_wsl;
 pub(super) use pi_state::WslManagedPiStateCleanup;

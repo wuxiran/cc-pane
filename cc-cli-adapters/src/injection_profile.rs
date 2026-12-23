@@ -148,6 +148,10 @@ pub struct RuntimeInjection {
     pub launch: bool,
     pub mcp: RuntimeSupport,
     pub skills: RuntimeSupport,
+    /// 共享 / 工作空间层条目在这个运行时按本机口径到达：http / sse 与请求头都带上，工作空间层的
+    /// stdio 命令回宿主侧运行。false = 只到不带请求头的 HTTP 条目。
+    #[serde(default)]
+    pub native_mcp_entries: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +259,7 @@ impl RuntimeInjection {
             launch: true,
             mcp: RuntimeSupport::None,
             skills: RuntimeSupport::None,
+            native_mcp_entries: false,
         }
     }
 
@@ -264,6 +269,7 @@ impl RuntimeInjection {
             launch: false,
             mcp: RuntimeSupport::None,
             skills: RuntimeSupport::None,
+            native_mcp_entries: false,
         }
     }
 }
@@ -300,7 +306,8 @@ impl InjectionProfile {
 
     /// 这条远程 MCP（`http`/`sse`，是否带请求头）能否到达该 CLI。
     ///
-    /// WSL / SSH 走另一条注入路径，不带请求头也不走 SSE（docs/110 §6 批 4）。
+    /// WSL / SSH 走另一条注入路径，除非声明了 `native_mcp_entries`（WSL 的 Claude），
+    /// 否则不带请求头也不走 SSE（docs/110 §6 批 4）。
     pub fn remote_mcp_supported(&self, transport: &str, has_headers: bool, runtime: &str) -> bool {
         let transport = if transport == "sse" {
             McpTransport::Sse
@@ -310,7 +317,10 @@ impl InjectionProfile {
         if !self.mcp.shared || !self.mcp.supports_transport(transport) {
             return false;
         }
-        if self.runtime(runtime).is_some() {
+        if self
+            .runtime(runtime)
+            .is_some_and(|runtime| !runtime.native_mcp_entries)
+        {
             return !has_headers && transport == McpTransport::Http;
         }
         !has_headers || self.mcp.remote_headers

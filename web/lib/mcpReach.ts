@@ -1,6 +1,7 @@
 // 「这条 MCP 会送到哪些 CLI」（docs/110 批 5）：只读 CLI 注入描述（通道 / 传输方式 / 运行时），
 // 规则与后端注入路径同口径——共享 MCP 远程条目走 `remoteMcpSupported`，本地 stdio 条目经 HTTP 桥
-// （`stdioBridge`），工作空间 / 项目层看 `workspace`；WSL 只进 HTTP 型、SSH 什么都不进。
+// （`stdioBridge`），工作空间 / 项目层看 `workspace`；WSL 默认只进 HTTP 型，
+// 声明了 `nativeMcpEntries` 的 CLI（Claude）连 stdio 一起进；SSH 什么都不进。
 import type { InjectionProfile, InjectionProfileMap } from "@/types/cliInjectionProfile";
 import { hasAnyMcp, remoteMcpSupported } from "./cliInjectionRules";
 
@@ -31,8 +32,8 @@ export function cliReceivesMcp(
       if (source.remote) return remoteMcpSupported(profile, source.remote.transport, source.remote.hasHeaders, runtime);
       return mcp.shared && mcp.transports.includes("stdioBridge");
     case "layer":
-      // 工作空间层的 stdio 条目是宿主命令，进不了 WSL
-      return mcp.workspace && (runtime === "local" || source.http);
+      // 工作空间层的 stdio 条目是宿主命令：进 WSL 要 CLI 能把它放回宿主侧运行
+      return mcp.workspace && (runtime === "local" || source.http || profile.runtimes[runtime].nativeMcpEntries);
   }
 }
 

@@ -183,6 +183,7 @@ impl ExtraMcpInjection {
         injection
     }
 
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.urls.is_empty()
     }

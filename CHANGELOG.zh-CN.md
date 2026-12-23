@@ -15,6 +15,7 @@
 - **Windows 崩溃日志可以还原**：`crash.log` 记录每一帧的模块和偏移，发布页附带对应的符号包。
 - **免确认的 Codex worker** 不再停在其他 MCP 的工具确认框上。
 - **磁盘清理显示真正能腾出的空间**：pnpm 的 `node_modules` 这类通过 APFS 克隆或硬链接共用的数据，不再算进可清理的大小。
+- 在 WSL 里启动的 Claude Code 现在能拿到和本机启动一样的工作空间 / 项目层与共享 MCP：远程 server 保留请求头和 SSE，stdio 型 server（如 `npx …` 或 Windows 上的 `.exe`）经 WSL 互操作在 Windows 上运行。以前只有 HTTP 型能进去，而且不带请求头。需要开着 WSL 互操作；WSL 里的 Codex 和 OpenCode 不变。
 
 ### 新增
 

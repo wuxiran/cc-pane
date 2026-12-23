@@ -220,12 +220,23 @@
 | CLI | WSL MCP | WSL 技能 | 做法 |
 |---|---|---|---|
 | opencode | none → **partial** | none → **partial** | WSL 分支改用本机同一个 adapter 生成每会话 `OPENCODE_CONFIG`（ccpanes + 共享 + 工作空间层 HTTP MCP、`instructions`、托管 Provider 合在一份里），宿主写文件后把 `instructions` 路径换成 `/mnt/...`、回环 MCP 地址换成探活得到的 Windows 主机（`terminal_service/wsl_opencode.rs`，纯数据变换，全平台编译 + 测试）。技能不挂载，内置可移植技能与工作空间技能走提示词回退（以前 WSL 下提示词整段丢失）。Partial 的原因：工作空间 stdio 条目是宿主命令；远程不带请求头 / SSE；隔离做不到（要禁用的名字在 guest 的配置里） |
-| claude | partial（不变） | full（不变） | 启动档隔离时 WSL 同样加 `--strict-mcp-config`。降级：guest 自己 `~/.claude.json` 里被启动档选中的 server 宿主侧合并不进来，会一起被挡掉 |
+| claude | partial（不变） | full（不变） | 启动档隔离时 WSL 同样加 `--strict-mcp-config`。降级：guest 自己 `~/.claude.json` 里被启动档选中的 server 宿主侧合并不进来，会一起被挡掉。远程请求头 / SSE 与宿主 stdio 条目后来补上，见下文「WSL Claude 的完整条目」 |
 | codex | partial（不变） | full（不变） | 内置技能从**拷贝**进 guest `~/.codex/skills` 改为**符号链接**到宿主 managed 目录的 `/mnt/...` 路径（清单里记着的旧拷贝换成链接、关掉的 `ccpanes-*` 删除、用户同名真实目录不动、旧版本戳删除；`build_wsl_codex_skill_link_prelude`，前置块在 macOS 的 bash 里真跑过一遍）。没有改用本机那条 `-c skills.config`：它在 codex 0.169.0 里加载不了外部目录（§7 #1） |
 | 其余 | 不变 | 不变 | WSL 仍不经 adapter；项目文件型 CLI 要在宿主侧写 guest 路径下的项目文件、ctl 代理要走 interop，本批没做 |
 | SSH（全部） | none | none | 描述本来就标 none；启动档绑定 SSH / WSL 时 MCP 卡片按描述说明该运行时下到不了 / 只到一部分；右键菜单注入摘要的 WSL 技能状态改读 `runtimes.wsl.skills`（以前一律显示「已挂载」） |
 
 本机（macOS）编译不到、只能靠代码审读的部分（全在 `#[cfg(windows)]` 下）：`build_wsl_supported_cli_command` 里新增的 OpenCode 配置生成与 Claude `--strict-mcp-config`、OpenCode 被排除出托管 Provider 计划、`build_wsl_codex_skill_sync_commands` 改调链接前置块、`terminal_service.rs` 里 Windows 主机探活加上 OpenCode。纯逻辑（`wsl_opencode.rs`、`build_wsl_codex_skill_link_prelude`、`WslWorkspaceInjection::isolate_mcp`）在 `cfg(any(windows, test))` 下，本机测试覆盖。
+
+**WSL Claude 的完整条目（2026-12-23）：** 描述新增 `runtimes.<rt>.nativeMcpEntries`（只有 WSL 的 Claude 为 true），`wsl.mcp` 仍是 partial。
+
+- 远程条目（工作空间 / 项目层、共享、调用方附加）保留 `type` 与 `headers`，回环地址照旧换成 Windows 主机；同名时共享覆盖工作空间层，与本机一致（以前 WSL 里相反）。
+- stdio 条目是宿主命令，改写成 `/mnt/<盘>/…/cc-panes-ctl.exe mcp-host-stdio`，由 ctl 在 Windows 侧跑真正的命令。命令、参数、env 编码成纯 ASCII JSON，放在条目 `env` 的 `CCPANES_HOST_STDIO_SPEC` 里经 `WSLENV` 过 interop（`services/host_stdio_mcp.rs`，写端读端共用）。argv 上只有子命令名：不泄露密钥，也绕开 wsl / cmd 的引号转换；`.cmd` 垫片由 ctl 按 PATH × PATHEXT 解析后交给标准库转义；`${VAR}` 在 Windows 侧展开。不用现成的 `cmd.exe /D /C call`，因为它会拒绝 `%`、`&`、引号等字符。
+- 会话在 guest 自己的文件系统里启动时，server 的工作目录是 Windows 用户目录（cmd.exe 不支持 UNC 当前目录）；`/mnt/<盘>` 下的项目照常是项目目录。guest 侧断开后 3 秒仍不退出的 server 连同子进程一起结束。
+- 找不到 ctl、条目字段不对、编码后超过 32000 字符（Windows 单个环境变量上限 32767）的 stdio 条目跳过，warn 只写名字与原因。
+- 每会话文件还是 `wsl-claude-mcp-<会话>.json`，保护方式、退休标记与 7 天回收和本机的 `mcp-<会话>.json` 相同。启动档的允许名单先于改写生效，`ccpanes` 名字保留。
+- 仍是 partial 的原因：启动档关掉 ccpanes 时 WSL 里全关；隔离时 guest `~/.claude.json` 里被选中的 server 进不来；Hub 不可用；stdio 依赖 WSL interop（禁用时 server 在 Claude 里显示连接失败，不影响启动）；远程条目的 `${VAR}` 按 guest 的环境变量展开。
+- Codex / OpenCode 不变：仍只收 HTTP 型的名字与 URL。
+- 逻辑在 `terminal_service/wsl_claude_mcp.rs`（全平台编译 + 测试，含描述的诚实守卫）；经真实 WSL interop 的往返没有实测过。
 
 ### 批 5 · 入口
 
@@ -236,7 +247,7 @@
 **批 5 已落地（feat/mcp-skills-parity）：**
 
 - **技能「发现」区的安装目标**：资源库技能页的「发现」区（复用技能市场数据层，hook 早已支持工作空间目标）在有当前工作空间时显示「安装到：用户级 / 工作空间 · <名字>」。默认仍是用户级（#100 后这个区是「装进资源库」，改默认会改变已有行为）；选工作空间后安装 / 卸载都落在 `~/.cc-panes/workspaces/<name>/skills`，并刷新页面上的工作空间技能列表。切换或离开工作空间时目标自动回到用户级。
-- **MCP「会送到哪些 CLI」**：MCP 详情面板按 本机 / WSL / SSH 列出能收到这条 server 的 CLI；市场卡片在本机不是全部 CLI 都能收到时显示「N / 总数」。规则在 `web/lib/mcpReach.ts`，只读注入描述（ccpanes 通道、`shared` + `stdioBridge`、远程走 `remoteMcpSupported`、工作空间层看 `workspace` 且 stdio 进不了 WSL、运行时 `mcp: none` 一律收不到）。MCP 市场仍只写共享层（§8）。
+- **MCP「会送到哪些 CLI」**：MCP 详情面板按 本机 / WSL / SSH 列出能收到这条 server 的 CLI；市场卡片在本机不是全部 CLI 都能收到时显示「N / 总数」。规则在 `web/lib/mcpReach.ts`，只读注入描述（ccpanes 通道、`shared` + `stdioBridge`、远程走 `remoteMcpSupported`、工作空间层看 `workspace`，stdio 进 WSL 还要 `nativeMcpEntries`、运行时 `mcp: none` 一律收不到）。MCP 市场仍只写共享层（§8）。
 - **`PROJECT_SKILL_ROOTS`**（`cc-panes-core/src/services/project_skill_service.rs`）补齐 §3 的项目级根：`.agents/skills` 的消费方扩到 codex / cursor / opencode / pi / omp / jcode / kimi / gemini / antigravity，`.claude/skills` 扩到 claude / cursor / opencode / omp / jcode，新增 `.opencode/skills`、`.grok/skills`、`.pi/skills`、`.omp/skills`、`.jcode/skills`、`.kimi-code/skills`。只列 CLI 在**项目级**原生扫描的目录（grok 的 `~/.agents`、antigravity 的 `~/.gemini/config/skills` 是用户级，不列）。opencode 1.17.11（`opencode debug skill`：`.agents` / `.claude` / `.opencode` 三处都读，`.gemini` 不读）与 codex 0.169.0（`codex debug prompt-input`：只读 `.agents`）实测与表一致。
 
 ## 7. 必须实测、不能凭文档定的事项

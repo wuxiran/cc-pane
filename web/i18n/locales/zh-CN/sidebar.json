@@ -224,6 +224,7 @@
     "memoryLabel": "记忆",
     "mcpFull": "注入 ccpanes、共享 MCP 和工作空间 / 项目层 MCP",
     "mcpWslHttpOnly": "WSL 会话拿到 ccpanes、共享 MCP 和工作空间 / 项目层里的 HTTP 型 MCP；stdio 型是宿主命令，进不了 WSL",
+    "mcpWslHostStdio": "WSL 会话拿到 ccpanes、共享 MCP 和工作空间 / 项目层的 MCP；stdio 型仍在 Windows 上运行，需要开着 WSL 互操作",
     "mcpSshNone": "SSH 会话只在远端跑 CLI，不注入任何 MCP。要完整功能，请把这台机器添加为「设备」",
     "mcpDisabledByProfile": "该运行配置关闭了 MCP",
     "mcpCcpanesOff": "该运行配置关闭了 CC-Panes MCP；本机会话仍注入共享和工作空间 / 项目层 MCP（WSL 会话此时不注入 MCP）",
