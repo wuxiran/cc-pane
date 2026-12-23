@@ -319,9 +319,12 @@ impl TerminalService {
         // 看不到 cancelled（terminal_service.rs 循环顶部才检查），kill 会话会挂起。
         let (batch_tx, batch_rx) =
             std::sync::mpsc::sync_channel::<(String, Option<u64>)>(OUTPUT_BATCH_CHANNEL_CAPACITY);
+        // 读线程与合批线程共用同一个 sink：输出批和 desync 走同一出口。
+        let output_sink: Arc<dyn output_sink::OutputSink> =
+            Arc::new(output_sink::EventEmitterSink::new(emitter.clone()));
         let batch_thread = output_batcher::OutputBatcher {
             session_id: session_id.clone(),
-            emitter: emitter.clone(),
+            sink: output_sink.clone(),
             output_flow: output_flow.clone(),
             receiver: batch_rx,
         }
@@ -357,6 +360,7 @@ impl TerminalService {
             batch_tx,
             writer_tx,
             emitter: emitter.clone(),
+            sink: output_sink,
             notifier: notifier.clone(),
             status: status.clone(),
             hook_updated_at: hook_updated_at.clone(),
