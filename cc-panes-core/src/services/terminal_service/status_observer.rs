@@ -5,7 +5,7 @@
 //! （chunk 交给合批线程之后）才发节流状态事件——与内联时代的位置一致，
 //! 前端总是先收到输出、再收到由这段输出推出的状态。
 
-use super::output_observer::{ObserverCtx, OutputObserver};
+use super::host::{ObserverCtx, OutputObserver};
 use super::*;
 
 type StateMachineSlot = Arc<Mutex<Option<Arc<crate::services::SessionStateMachine>>>>;

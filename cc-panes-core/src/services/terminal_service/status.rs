@@ -530,9 +530,7 @@ impl TerminalService {
     /// 附带清理过期 dead_buffers（搭便车，前端周期性调用此方法）
     pub fn get_all_status(&self) -> Result<Vec<SessionStatusInfo>> {
         // 主动清理过期 dead_buffers（>5 分钟），防止内存泄漏
-        if let Ok(mut dead) = self.dead_buffers.lock() {
-            dead.retain(|_, entry| entry.created_at.elapsed().as_secs() < 300);
-        }
+        self.host.prune_dead();
         if let Ok(mut suppressed) = self.cold_replay_suppressed.lock() {
             suppressed.retain(|_, at| at.elapsed().as_secs() < 300);
         }
@@ -624,22 +622,13 @@ impl TerminalService {
             }
         }
 
-        let mut dead = self
-            .dead_buffers
-            .lock()
-            .map_err(|_| anyhow!("dead_buffers lock poisoned"))?;
-        dead.retain(|_, entry| entry.created_at.elapsed().as_secs() < 300);
-        Ok(dead.get(session_id).map(|entry| {
+        Ok(self.host.dead_session(session_id)?.map(|entry| {
             build_session_status_info(
                 session_id.to_string(),
                 SessionStatus::Exited,
                 entry.last_output_at,
                 entry.pid,
-                entry
-                    .exit_code
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .to_owned(),
+                entry.exit_code,
                 self.state_machine
                     .lock()
                     .ok()

@@ -1,17 +1,6 @@
-//! 向终端写入：写线程、粘贴与提交、用户输入记录。
+//! 向终端写入（业务半边）：粘贴与提交、用户输入记录。写线程在 `host::writer`。
 
 use super::*;
-
-pub(super) enum WriterCommand {
-    Write {
-        data: Vec<u8>,
-        ack: mpsc::Sender<Result<(), String>>,
-    },
-}
-
-pub(super) const TERMINAL_WRITE_CHUNK_SIZE: usize = 16 * 1024;
-
-pub(super) const TERMINAL_WRITE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) const SUBMIT_TEXT_MAX_BYTES: usize = 256 * 1024;
 
@@ -53,79 +42,6 @@ pub(super) fn submit_delay_ms(text_len: usize, paste_ready: bool) -> u64 {
         PASTE_READY_SUBMIT_DELAY_MS
     } else {
         std::cmp::min(200 + (text_len as u64 / 512) * 30, 5000)
-    }
-}
-
-pub(super) fn summarize_input_bytes(data: &[u8]) -> serde_json::Value {
-    serde_json::json!({ "charCount": String::from_utf8_lossy(data).chars().count(), "utf8Bytes": data.len() })
-}
-
-pub(super) fn spawn_terminal_writer(
-    session_id: String,
-    mut writer: Box<dyn Write + Send>,
-) -> std::io::Result<mpsc::SyncSender<WriterCommand>> {
-    let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterCommand>(64);
-
-    crate::pty::thread::spawn_named("cc-panes-pty-writer", move || {
-        let mut logged_first_write = false;
-        while let Ok(command) = writer_rx.recv() {
-            match command {
-                WriterCommand::Write { data, ack } => {
-                    // INFO 级首笔写入：「应用里输入无反应」取证的分界点——daemon 收没收
-                    // 到 IPC 写入，一条日志即可分辨（debug 级 trace 生产版不可见）。
-                    if !logged_first_write {
-                        logged_first_write = true;
-                        info!(
-                            session_id = %session_id,
-                            input = %summarize_input_bytes(&data),
-                            "terminal-input.info pty.writer.first-write"
-                        );
-                    }
-                    debug!(
-                        session_id = %session_id,
-                        input = %summarize_input_bytes(&data),
-                        "terminal-input.trace pty.writer.write"
-                    );
-                    let result = writer
-                        .write_all(&data)
-                        .and_then(|_| writer.flush())
-                        .map_err(|error| error.to_string());
-                    let should_stop = result.is_err();
-                    let _ = ack.send(result);
-
-                    if should_stop {
-                        warn!(session_id = %session_id, "Terminal writer stopped after write error");
-                        break;
-                    }
-                }
-            }
-        }
-    })?;
-
-    Ok(writer_tx)
-}
-
-pub(super) fn write_via_writer_tx(
-    writer_tx: &mpsc::SyncSender<WriterCommand>,
-    data: Vec<u8>,
-) -> Result<()> {
-    if data.is_empty() {
-        return Ok(());
-    }
-
-    let (ack_tx, ack_rx) = mpsc::channel();
-    writer_tx
-        .try_send(WriterCommand::Write { data, ack: ack_tx })
-        .map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => anyhow!("Terminal input queue is full"),
-            mpsc::TrySendError::Disconnected(_) => anyhow!("Terminal writer is closed"),
-        })?;
-
-    match ack_rx.recv_timeout(TERMINAL_WRITE_ACK_TIMEOUT) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(anyhow!(error)),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(anyhow!("Terminal write timed out")),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(anyhow!("Terminal writer stopped")),
     }
 }
 
@@ -180,7 +96,7 @@ impl TerminalService {
     }
 
     pub(super) fn tty_cooked_echo(&self, session_id: &str) -> Option<bool> {
-        let process = self.sessions.lock().ok()?.get(session_id)?.process.clone();
+        let process = self.host.process(session_id)?;
         process.cooked_echo_enabled()
     }
 
@@ -244,41 +160,11 @@ impl TerminalService {
     }
 
     pub(super) fn write_unlocked(&self, session_id: &str, data: &str) -> Result<()> {
-        let bytes = data.as_bytes();
-        let chunks: Vec<&[u8]> = bytes.chunks(TERMINAL_WRITE_CHUNK_SIZE).collect();
-        debug!(
-            session_id = %session_id,
-            chunk_count = chunks.len(),
-            input = %summarize_input_bytes(bytes),
-            "terminal-input.trace service.write"
-        );
-        let writer_tx = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| anyhow!("sessions lock poisoned"))?;
-            sessions
-                .get(session_id)
-                .map(|session| session.writer_tx.clone())
-                .ok_or_else(|| anyhow!("Session not found: {}", session_id))?
-        };
-
-        for chunk in chunks {
-            // The writer acknowledgement supplies backpressure; no fixed per-chunk sleep.
-            write_via_writer_tx(&writer_tx, chunk.to_vec())?;
-        }
-        Ok(())
+        self.host.write(session_id, data)
     }
 
     pub(super) fn input_mutex_for_session(&self, session_id: &str) -> AppResult<Arc<Mutex<()>>> {
-        let mut mutexes = self
-            .input_mutexes
-            .lock()
-            .map_err(|_| AppError::from("terminal input mutexes lock poisoned"))?;
-        Ok(mutexes
-            .entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone())
+        self.host.input_lock(session_id).map_err(AppError::from)
     }
 
     /// 原子提交一条用户消息：终端声明支持时使用 bracketed paste，否则发送原始文本；

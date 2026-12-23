@@ -1,7 +1,10 @@
-//! 两张会话表（host `sessions` + 业务 `session_meta`）的成对访问。
+//! 两张会话表（宿主表 `SessionHost.sessions` + 业务 `session_meta`）的成对访问。
 //!
 //! 锁顺序见 `TerminalService` 的类型文档：host → meta，绝不反向。这里是唯一
 //! 同时拿两把锁的入口，所有成对增删都经由它，保证两张表 key 集合在锁外恒相同。
+//!
+//! 宿主不知道 meta 的存在：它只交出自己会话表的 guard（`SessionHost::lock_sessions`），
+//! 「持有 host guard 时再锁 meta」由这里负责。
 
 use super::*;
 use std::sync::MutexGuard;
@@ -10,7 +13,7 @@ use std::sync::MutexGuard;
 ///
 /// 字段按声明顺序析构：先放 host 再放 meta。放锁顺序与死锁无关，只是固定下来便于推理。
 pub(super) struct SessionTablesGuard<'a> {
-    host: MutexGuard<'a, HashMap<String, HostSession>>,
+    host: HostSessionsGuard<'a>,
     meta: MutexGuard<'a, HashMap<String, SessionMeta>>,
 }
 
@@ -81,20 +84,20 @@ impl<'a> SessionTablesGuard<'a> {
 
 /// 按 host → meta 顺序拿两张表；任一中毒即失败。
 pub(super) fn lock_session_tables<'a>(
-    host: &'a Mutex<HashMap<String, HostSession>>,
+    host: &'a SessionHost,
     meta: &'a Mutex<HashMap<String, SessionMeta>>,
 ) -> Result<SessionTablesGuard<'a>, SessionTablesPoisoned> {
-    let host = host.lock().map_err(|_| SessionTablesPoisoned)?;
+    let host = host.lock_sessions().map_err(|_| SessionTablesPoisoned)?;
     let meta = meta.lock().map_err(|_| SessionTablesPoisoned)?;
     Ok(SessionTablesGuard { host, meta })
 }
 
 /// 同上，但中毒时照常取出内部数据（对应原先 `unwrap_or_else(into_inner)` 的调用点）。
 pub(super) fn lock_session_tables_recover<'a>(
-    host: &'a Mutex<HashMap<String, HostSession>>,
+    host: &'a SessionHost,
     meta: &'a Mutex<HashMap<String, SessionMeta>>,
 ) -> SessionTablesGuard<'a> {
-    let host = host.lock().unwrap_or_else(|error| error.into_inner());
+    let host = host.lock_sessions_recover();
     let meta = meta.lock().unwrap_or_else(|error| error.into_inner());
     SessionTablesGuard { host, meta }
 }
@@ -104,12 +107,12 @@ impl TerminalService {
     pub(super) fn lock_session_tables(
         &self,
     ) -> Result<SessionTablesGuard<'_>, SessionTablesPoisoned> {
-        lock_session_tables(&self.sessions, &self.session_meta)
+        lock_session_tables(&self.host, &self.session_meta)
     }
 
     /// 同上，中毒时恢复内部数据。
     pub(super) fn lock_session_tables_recover(&self) -> SessionTablesGuard<'_> {
-        lock_session_tables_recover(&self.sessions, &self.session_meta)
+        lock_session_tables_recover(&self.host, &self.session_meta)
     }
 }
 

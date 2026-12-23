@@ -2,13 +2,13 @@
 
 /// ConPTY style-only 空闲帧：\x1b[39m\x1b[49m\x1b[59m\x1b[0m\x1b[?25l  (25 字节)
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) const CONPTY_STYLE_ONLY: &[u8] = b"\x1b[39m\x1b[49m\x1b[59m\x1b[0m\x1b[?25l";
+pub const CONPTY_STYLE_ONLY: &[u8] = b"\x1b[39m\x1b[49m\x1b[59m\x1b[0m\x1b[?25l";
 
 /// 跨块缓冲状态，仅保留 carry 用于处理被拆分到两次 read() 的模式
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Default)]
-pub(super) struct WindowsOutputSanitizeState {
-    pub(super) carry: Vec<u8>,
+pub struct WindowsOutputSanitizeState {
+    pub carry: Vec<u8>,
 }
 
 /// 单次线性扫描剥离 ConPTY 光标渲染伪影
@@ -21,7 +21,7 @@ pub(super) struct WindowsOutputSanitizeState {
 /// 它们是标准的 SGR 反显序列，无条件剥离会导致 vim/less 等 TUI 应用渲染乱码。
 /// 残留的 \x1b[27m 传到 xterm.js 后是无害的（当前无反显则为 no-op）。
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn strip_conpty_artifacts(data: &[u8]) -> Vec<u8> {
+pub fn strip_conpty_artifacts(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut i = 0;
     while i < data.len() {
@@ -56,7 +56,7 @@ pub(super) fn strip_conpty_artifacts(data: &[u8]) -> Vec<u8> {
 /// 返回需要保留到下一次 read() 的尾部字节数。
 /// 所有模式的起始字节是 0x08 或 0x1b，只需检查以这些字节开头的后缀。
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn trailing_partial_len(input: &[u8]) -> usize {
+pub fn trailing_partial_len(input: &[u8]) -> usize {
     if input.is_empty() {
         return 0;
     }
@@ -84,7 +84,7 @@ pub(super) fn trailing_partial_len(input: &[u8]) -> usize {
 
 /// 检查 `data` 是否是任意一个可识别模式的前缀（但不是完整匹配）
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn is_prefix_of_any_pattern(data: &[u8]) -> bool {
+pub fn is_prefix_of_any_pattern(data: &[u8]) -> bool {
     let len = data.len();
 
     // 模式 A: \x08 <any> \x1b[7m <space>  (7 字节)
@@ -107,7 +107,7 @@ pub(super) fn is_prefix_of_any_pattern(data: &[u8]) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn sanitize_windows_output(
+pub fn sanitize_windows_output(
     chunk: &[u8],
     state: &mut WindowsOutputSanitizeState,
     disable_sanitize: bool,
@@ -143,7 +143,7 @@ pub(super) fn sanitize_windows_output(
 /// 如果 chunk 末尾是不完整的 UTF-8 序列，将其保留到下一次 read。
 /// Windows PowerShell 5.1 在中文系统上可能输出 GBK/GB2312 字节，因此 UTF-8
 /// 严格解码失败时回退到 GBK，避免中文直接变成 replacement characters。
-pub(super) fn utf8_safe_process(buf: &[u8], carry: &mut Vec<u8>) -> Option<String> {
+pub fn utf8_safe_process(buf: &[u8], carry: &mut Vec<u8>) -> Option<String> {
     let mut combined = Vec::with_capacity(carry.len() + buf.len());
     combined.extend_from_slice(carry);
     combined.extend_from_slice(buf);
@@ -168,7 +168,7 @@ pub(super) fn utf8_safe_process(buf: &[u8], carry: &mut Vec<u8>) -> Option<Strin
     }
 }
 
-pub(super) fn decode_terminal_output(bytes: &[u8]) -> String {
+pub fn decode_terminal_output(bytes: &[u8]) -> String {
     if let Ok(output) = std::str::from_utf8(bytes) {
         return output.to_string();
     }

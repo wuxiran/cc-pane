@@ -3,7 +3,7 @@
 //! 应答直接走 writer_tx，**不经过会话输入互斥锁**（input_mutexes），与内联时代一致：
 //! 读线程上不能去等一把可能被用户输入长时间持有的锁。
 
-use super::output_observer::{ObserverCtx, OutputObserver};
+use super::host::{ObserverCtx, OutputObserver};
 use super::*;
 
 pub(super) struct SshAuthObserver {

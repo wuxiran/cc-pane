@@ -2,18 +2,6 @@
 
 use super::*;
 
-/// 会话宿主半边与读取 / 合批 / 等待线程共享的状态（进入 [`HostSession`]）。
-#[derive(Clone)]
-pub(super) struct HostIo {
-    pub(super) exit_code: ExitCodeSlot,
-    pub(super) last_output_at: Arc<Mutex<Instant>>,
-    pub(super) cancelled: Arc<AtomicBool>,
-    pub(super) output_buffer: Arc<Mutex<OutputBuffer>>,
-    pub(super) replay_buffer: Arc<Mutex<ReplayBuffer>>,
-    pub(super) output_flow: Arc<OutputFlowGate>,
-    pub(super) reader_watch: Arc<ReaderIoWatch>,
-}
-
 /// 会话业务半边与 observer / 退出钩子共享的状态（进入 [`SessionMeta`]）。
 #[derive(Clone)]
 pub(super) struct MetaIo {
@@ -23,40 +11,11 @@ pub(super) struct MetaIo {
     pub(super) paste_ready: Arc<AtomicBool>,
 }
 
-/// 会话与它的几个线程共享的状态。
+/// 会话与它的几个线程共享的状态（宿主半边 [`HostIo`] 定义在 `host`）。
 #[derive(Clone)]
 pub(super) struct SessionIo {
     pub(super) host: HostIo,
     pub(super) meta: MetaIo,
-}
-
-impl HostIo {
-    pub(super) fn into_host_session(
-        self,
-        process: Arc<dyn PtyProcess>,
-        writer_tx: mpsc::SyncSender<WriterCommand>,
-    ) -> HostSession {
-        let HostIo {
-            exit_code,
-            last_output_at,
-            cancelled,
-            output_buffer,
-            replay_buffer,
-            output_flow,
-            reader_watch,
-        } = self;
-        HostSession {
-            process,
-            writer_tx,
-            exit_code,
-            last_output_at,
-            cancelled,
-            output_buffer,
-            replay_buffer,
-            output_flow,
-            reader_watch,
-        }
-    }
 }
 
 /// 已登记会话的宿主半边：进程、尚未交给读线程的 reader、写入通道。
@@ -108,6 +67,21 @@ pub(super) struct ReaderObserverInputs<'a> {
     pub(super) osc_capture: Option<osc_resume_capture::OscResumeCapture>,
     pub(super) runtime_kind: &'a str,
     pub(super) wsl_distro: Option<&'a str>,
+}
+
+/// 构造退出钩子所需的会话上下文（[`TerminalService::exit_hooks`]）。
+struct ExitHookInputs<'s, 'a> {
+    scope: &'s LaunchScope<'a>,
+    emitter: &'s Arc<dyn EventEmitter>,
+    notifier: Arc<dyn SessionNotifier>,
+    output_buffer: &'s Arc<Mutex<OutputBuffer>>,
+    status: Arc<Mutex<SessionStatus>>,
+    paste_ready: Arc<AtomicBool>,
+    issued_session_id: Option<String>,
+    wsl_distro: Option<String>,
+    resume_diag: Option<(String, String, String)>,
+    pi_state_cleanup: Option<PiManagedStateCleanup>,
+    wsl_pi_state_cleanup: Option<WslManagedPiStateCleanup>,
 }
 
 /// CLI 可能把会话记录写在哪些目录下，供会话 id 捕获扫描。
@@ -255,41 +229,24 @@ impl TerminalService {
     ) -> SessionIo {
         let status = Arc::new(Mutex::new(SessionStatus::Active));
         let hook_updated_at = Arc::new(Mutex::new(None));
-        let exit_code = Arc::new(Mutex::new(None));
-        let last_output_at = Arc::new(Mutex::new(Instant::now()));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let output_buffer = Arc::new(Mutex::new(OutputBuffer::with_size(
-            LIVE_OUTPUT_MAX_LINES,
-            LIVE_OUTPUT_MAX_BYTES,
-            cols,
-            rows,
-        )));
         // replay 上限跟随用户的 scrollback 设置：把 scrollback 调到 50k 行的用户
         // 不该在 attach/desync 重建时被 8MB 的硬编码窗口白白截史。
-        let replay_buffer = Arc::new(Mutex::new(ReplayBuffer::new(live_replay_max_bytes(
-            self.settings_service.get_settings().terminal.scrollback,
-        ))));
-        if let Ok(mut replay) = replay_buffer.lock() {
-            replay.record_geometry(cols, rows);
-        }
-        let paste_ready = Arc::new(AtomicBool::new(false));
-        let output_flow = Arc::new(if is_ssh_session {
-            OutputFlowGate::disabled()
-        } else {
-            OutputFlowGate::new()
-        });
-        output_flow.attach_session_id(session_id);
-        let reader_watch = Arc::new(ReaderIoWatch::new());
-        SessionIo {
-            host: HostIo {
-                exit_code,
-                last_output_at,
-                cancelled,
-                output_buffer,
-                replay_buffer,
-                output_flow,
-                reader_watch,
+        let replay_max_bytes =
+            live_replay_max_bytes(self.settings_service.get_settings().terminal.scrollback);
+        let host = HostIo::new(
+            session_id,
+            cols,
+            rows,
+            replay_max_bytes,
+            if is_ssh_session {
+                FlowMode::Disabled
+            } else {
+                FlowMode::Park
             },
+        );
+        let paste_ready = Arc::new(AtomicBool::new(false));
+        SessionIo {
+            host,
             meta: MetaIo {
                 status,
                 hook_updated_at,
@@ -341,9 +298,9 @@ impl TerminalService {
     pub(super) fn reader_observers(
         &self,
         inputs: ReaderObserverInputs<'_>,
-    ) -> Vec<Box<dyn output_observer::OutputObserver>> {
+    ) -> Vec<Box<dyn OutputObserver>> {
         let cli_id = inputs.cli_tool.as_id();
-        let mut observers: Vec<Box<dyn output_observer::OutputObserver>> = Vec::new();
+        let mut observers: Vec<Box<dyn OutputObserver>> = Vec::new();
         if let Some(capture) = inputs.osc_capture {
             observers.push(Box::new(capture));
         }
@@ -407,7 +364,6 @@ impl TerminalService {
             cli_tool,
             resume_id,
             runtime_kind,
-            wsl,
             ..
         } = *scope;
         let SpawnedSession {
@@ -422,15 +378,6 @@ impl TerminalService {
             writer_tx,
             io: host_io,
         } = host;
-        let HostIo {
-            exit_code,
-            last_output_at,
-            cancelled,
-            output_buffer,
-            replay_buffer,
-            output_flow,
-            reader_watch,
-        } = host_io;
         let SpawnedMeta {
             issued_session_id,
             io: meta_io,
@@ -458,91 +405,115 @@ impl TerminalService {
             .terminal
             .disable_conpty_sanitize
             .unwrap_or(true);
-        // 启动输出批量合并线程（减少 IPC 事件频率，防止 WKWebView 主线程死锁）
-        // 策略：≥16KB 或固定截止时间刷出；普通输出 16ms，键盘交互期间 2ms。
-        // 每个 chunk 附带 ReplayBuffer 记账的 end seq（同一字节流同一计数，M3b-2）；
-        // 合批时取批内最后一个 chunk 的 end seq，emit 是整数个 read-chunk 拼接，
-        // 前端见到的任何 endSeq 必落 chunk 边界。
-        // 有界兜底（B-1）：生产者暂停是主机制，正常情况下根本触不到这个上限；
-        // 它只在 pause 被关掉、对端无回执能力、或洪流快过闸门反应时兜底。容量与
-        // WS 层对齐（ws_emitter.rs SESSION_CHANNEL_CAPACITY = 256）。
-        //
-        // **发送端必须 try_send 而非阻塞 send**：reader 线程一旦阻塞在 send() 里就
-        // 看不到 cancelled（terminal_service.rs 循环顶部才检查），kill 会话会挂起。
-        let (batch_tx, batch_rx) =
-            std::sync::mpsc::sync_channel::<(String, Option<u64>)>(OUTPUT_BATCH_CHANNEL_CAPACITY);
-        // 读线程与合批线程共用同一个 sink：输出批和 desync 走同一出口。
-        let output_sink: Arc<dyn output_sink::OutputSink> =
-            Arc::new(output_sink::EventEmitterSink::new(emitter.clone()));
-        let batch_thread = output_batcher::OutputBatcher {
-            session_id: session_id.clone(),
-            sink: output_sink.clone(),
-            output_flow: output_flow.clone(),
-            receiver: batch_rx,
-        }
-        .spawn()?;
+        // observer / 退出钩子要的宿主共享状态，在 host_io 交给宿主之前各留一份。
+        let last_output_at = host_io.last_output_at.clone();
+        let output_buffer = host_io.output_buffer.clone();
+        let output_flow = host_io.output_flow.clone();
+        let observer_writer_tx = writer_tx.clone();
 
-        // 会话 id 捕获（终端标题 / 会话目录扫描）：方式由适配器声明。
-        let osc_capture = resume_capture::start(
-            self.resume_id_strategy(cli_tool),
-            resume_capture::ResumeCaptureContext {
+        // 宿主依次起合批 → 读取 → 等待线程；observer 在合批线程之后、退出钩子在
+        // 读线程之后构造（与拆分前内联代码顺序一致）。
+        let started = self.host.start_threads(
+            SpawnSpec {
                 session_id: session_id.clone(),
-                runtime_kind: runtime_kind.to_string(),
-                launch_id: launch_id.map(str::to_string),
-                project_path: project_path.to_string(),
-                workspace_path: workspace_path.map(str::to_string),
-                wsl_distro: wsl_distro.clone(),
-                launch_started_at,
-                resuming: resume_id.is_some(),
-                capture_cwd: wsl_rollout_cwd
-                    .clone()
-                    .unwrap_or_else(|| local_cwd.to_string()),
-                rollout_cwds: rollout_cwds(scope, wsl_rollout_cwd.as_deref()),
-                login_account_dir: login_account_dir.clone(),
+                process,
+                reader,
+                writer_tx,
+                io: host_io,
+                #[cfg(windows)]
+                disable_sanitize,
             },
-            &emitter,
+            || {
+                // 会话 id 捕获（终端标题 / 会话目录扫描）：方式由适配器声明。
+                let osc_capture = resume_capture::start(
+                    self.resume_id_strategy(cli_tool),
+                    resume_capture::ResumeCaptureContext {
+                        session_id: session_id.clone(),
+                        runtime_kind: runtime_kind.to_string(),
+                        launch_id: launch_id.map(str::to_string),
+                        project_path: project_path.to_string(),
+                        workspace_path: workspace_path.map(str::to_string),
+                        wsl_distro: wsl_distro.clone(),
+                        launch_started_at,
+                        resuming: resume_id.is_some(),
+                        capture_cwd: wsl_rollout_cwd
+                            .clone()
+                            .unwrap_or_else(|| local_cwd.to_string()),
+                        rollout_cwds: rollout_cwds(scope, wsl_rollout_cwd.as_deref()),
+                        login_account_dir: login_account_dir.clone(),
+                    },
+                    &emitter,
+                );
+
+                self.reader_observers(ReaderObserverInputs {
+                    cli_tool,
+                    pid: session_pid,
+                    emitter: &emitter,
+                    notifier: &notifier,
+                    status: &status,
+                    hook_updated_at: &hook_updated_at,
+                    last_output_at: &last_output_at,
+                    paste_ready: &paste_ready,
+                    output_flow: &output_flow,
+                    writer_tx: &observer_writer_tx,
+                    ssh_auth_runtime: ssh_auth_runtime.as_ref(),
+                    osc_capture,
+                    runtime_kind,
+                    wsl_distro: wsl_distro.as_deref(),
+                })
+            },
+            || {
+                self.exit_hooks(ExitHookInputs {
+                    scope,
+                    emitter: &emitter,
+                    notifier: notifier.clone(),
+                    output_buffer: &output_buffer,
+                    status: status.clone(),
+                    paste_ready: paste_ready.clone(),
+                    issued_session_id: issued_session_id.clone(),
+                    wsl_distro: wsl_distro.clone(),
+                    resume_diag,
+                    pi_state_cleanup,
+                    wsl_pi_state_cleanup,
+                })
+            },
         );
+        started.map_err(|error| match error {
+            StartThreadsError::ThreadSpawn { stage, error } => {
+                launch_threads::spawn_error(stage, error)
+            }
+            StartThreadsError::NoSink => {
+                anyhow!("TerminalService not initialized: emitter not set (call set_emitter first)")
+            }
+        })
+    }
 
-        let observers = self.reader_observers(ReaderObserverInputs {
+    /// 退出钩子：同一阶段内按此顺序执行，顺序即拆分前 exit_waiter 里的书写顺序。
+    /// on_drained: Pi 清理 → resume 取证/冷回放抑制 → WSL 原生 CLI 缺失 → 标记已退出（paste_ready）
+    /// before_exit_event: 状态置 Exited → 归档 → 退出通知
+    /// after_exit_event: 最终状态 → 会话移除/dead_buffers → WSL MCP 配置清理
+    fn exit_hooks(&self, inputs: ExitHookInputs<'_, '_>) -> Vec<Box<dyn ExitHook>> {
+        let ExitHookInputs {
+            scope,
+            emitter,
+            notifier,
+            output_buffer,
+            status,
+            paste_ready,
+            issued_session_id,
+            wsl_distro,
+            resume_diag,
+            pi_state_cleanup,
+            wsl_pi_state_cleanup,
+        } = inputs;
+        let LaunchScope {
+            launch_id,
             cli_tool,
-            pid: session_pid,
-            emitter: &emitter,
-            notifier: &notifier,
-            status: &status,
-            hook_updated_at: &hook_updated_at,
-            last_output_at: &last_output_at,
-            paste_ready: &paste_ready,
-            output_flow: &output_flow,
-            writer_tx: &writer_tx,
-            ssh_auth_runtime: ssh_auth_runtime.as_ref(),
-            osc_capture,
             runtime_kind,
-            wsl_distro: wsl_distro.as_deref(),
-        });
-
-        // 启动读取线程（含状态检测 + UTF-8 安全）
-        let reader_thread = output_reader::OutputReader {
-            session_id: session_id.clone(),
-            reader,
-            batch_tx,
-            writer_tx,
-            sink: output_sink,
-            cancelled: cancelled.clone(),
-            output_buffer: output_buffer.clone(),
-            replay_buffer: replay_buffer.clone(),
-            output_flow: output_flow.clone(),
-            watch: reader_watch.clone(),
-            observers,
-            #[cfg(windows)]
-            disable_sanitize,
-        }
-        .spawn()?;
-
-        // 退出钩子：同一阶段内按此顺序执行，顺序即拆分前 exit_waiter 里的书写顺序。
-        // on_drained: Pi 清理 → resume 取证/冷回放抑制 → WSL 原生 CLI 缺失
-        // before_exit_event: 状态置 Exited → 归档 → 退出通知
-        // after_exit_event: 最终状态 → 会话移除/dead_buffers → WSL MCP 配置清理
-        let mut exit_hooks: Vec<Box<dyn exit_hook::ExitHook>> =
+            wsl,
+            ..
+        } = *scope;
+        let mut exit_hooks: Vec<Box<dyn ExitHook>> =
             vec![Box::new(exit_hook::PiStateCleanupHook {
                 pi_state_cleanup,
                 wsl_pi_state_cleanup,
@@ -566,9 +537,11 @@ impl TerminalService {
                 runtime_kind: runtime_kind.to_string(),
                 wsl_distro: wsl_distro.clone(),
                 launch_id: launch_id.map(str::to_string),
-                issued_resume_id: issued_session_id.clone(),
+                issued_resume_id: issued_session_id,
             }));
         }
+        // on_drained 阶段的最后一个：前面的钩子还能看到 paste_ready 的原值。
+        exit_hooks.push(Box::new(exit_hook::PasteReadyResetHook { paste_ready }));
         exit_hooks.push(Box::new(exit_hook::SessionStatusHook {
             status,
             state_machine: self.state_machine.clone(),
@@ -578,7 +551,7 @@ impl TerminalService {
             job_memory_store: Arc::clone(&self.job_memory_warning_store),
             emitter: emitter.clone(),
             runtime_kind: runtime_kind.to_string(),
-            wsl_distro: wsl_distro.clone(),
+            wsl_distro,
             resolved_state_machine: None,
         }));
         exit_hooks.push(Box::new(exit_hook::OutputArchiveHook {
@@ -587,29 +560,12 @@ impl TerminalService {
         }));
         exit_hooks.push(Box::new(exit_hook::ExitNotifyHook { notifier }));
         exit_hooks.push(Box::new(exit_hook::SessionRetireHook {
-            sessions: Arc::clone(&self.sessions),
+            host: Arc::clone(&self.host),
             session_meta: Arc::clone(&self.session_meta),
-            dead_buffers: Arc::clone(&self.dead_buffers),
-            input_mutexes: Arc::clone(&self.input_mutexes),
         }));
         exit_hooks.push(Box::new(exit_hook::WslMcpConfigCleanupHook {
             data_dir: self.app_paths.data_dir().to_path_buf(),
         }));
-
-        // 启动等待线程
-        exit_waiter::ExitWaiter {
-            session_id: session_id.clone(),
-            process,
-            pid: session_pid,
-            reader_thread,
-            batch_thread,
-            emitter,
-            exit_code: exit_code.clone(),
-            paste_ready,
-            output_flow,
-            hooks: exit_hooks,
-        }
-        .spawn()?;
-        Ok(())
+        exit_hooks
     }
 }

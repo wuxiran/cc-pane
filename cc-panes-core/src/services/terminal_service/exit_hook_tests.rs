@@ -1,4 +1,3 @@
-use super::super::exit_waiter::ExitWaiter;
 use super::*;
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -68,7 +67,7 @@ impl ExitHook for RecordingHook {
     }
 }
 
-fn waiter(emitter: Arc<dyn EventEmitter>, paste_ready: Arc<AtomicBool>, log: &Log) -> ExitWaiter {
+fn waiter(emitter: Arc<dyn EventEmitter>, log: &Log) -> ExitWaiter {
     let reader_log = log.clone();
     let batch_log = log.clone();
     ExitWaiter {
@@ -77,9 +76,8 @@ fn waiter(emitter: Arc<dyn EventEmitter>, paste_ready: Arc<AtomicBool>, log: &Lo
         pid: 42,
         reader_thread: std::thread::spawn(move || reader_log.lock().unwrap().push("reader".into())),
         batch_thread: std::thread::spawn(move || batch_log.lock().unwrap().push("batcher".into())),
-        emitter,
+        sink: Arc::new(output_sink::EventEmitterSink::new(emitter)),
         exit_code: Arc::new(Mutex::new(None)),
-        paste_ready,
         output_flow: Arc::new(OutputFlowGate::new()),
         hooks: Vec::new(),
     }
@@ -93,7 +91,7 @@ fn hooks_run_by_phase_in_vec_order_around_exit_event() {
         log: log.clone(),
         suppressed: None,
     });
-    let mut waiter = waiter(emitter, paste_ready.clone(), &log);
+    let mut waiter = waiter(emitter, &log);
     let exit_code = waiter.exit_code.clone();
     for name in ["a", "b"] {
         waiter.hooks.push(Box::new(RecordingHook {
@@ -102,6 +100,10 @@ fn hooks_run_by_phase_in_vec_order_around_exit_event() {
             paste_ready: paste_ready.clone(),
         }));
     }
+    // 与生产注册顺序一致：「标记已退出」是 on_drained 阶段最后一个钩子。
+    waiter.hooks.push(Box::new(PasteReadyResetHook {
+        paste_ready: paste_ready.clone(),
+    }));
     waiter.spawn().unwrap().join().unwrap();
 
     let log = log.lock().unwrap().clone();
@@ -141,7 +143,7 @@ fn resume_failure_is_suppressed_before_terminal_exit() {
         .lock()
         .unwrap()
         .push("No conversation found with session ID: abc\n");
-    let mut waiter = waiter(emitter.clone(), Arc::new(AtomicBool::new(true)), &log);
+    let mut waiter = waiter(emitter.clone(), &log);
     waiter.hooks.push(Box::new(ResumeForensicsHook {
         resume_id: "abc".into(),
         cli_tool_id: "claude".into(),
