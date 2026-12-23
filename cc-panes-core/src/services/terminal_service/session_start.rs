@@ -121,15 +121,22 @@ fn rollout_cwds(scope: &LaunchScope<'_>, wsl_rollout_cwd: Option<&str>) -> Vec<S
 ///   分支里发（15s），park 超时即掉线。改由有界通道整段丢弃 + desync 兜底。
 /// - 本机：`Local` + `FlowMode::Park`。cwd 闸门在这里先做（与 `crate::pty::spawn_pty`
 ///   同一道校验）：带错误码的 `AppError` 只能在 core 生成，宿主只调 `cc_pty::spawn_pty`。
+///
+/// `spawn_ssh` 生产恒为 [`spawn_ssh_terminal`]；可注入只是为了让测试不连真远端也能
+/// 走完 SSH 分支（来源选择 + 流控模式），锁住「SSH 不 park」的接线。
 fn session_spawn_source(
     ssh_connection_service: &SshConnectionService,
     ssh: Option<&SshConnectionInfo>,
     ssh_remote_command: Option<&(String, Vec<(String, String)>)>,
     config: PtyConfig,
+    spawn_ssh: impl FnOnce(
+        &SshConnectionService,
+        SshTerminalConfig<'_>,
+    ) -> Result<crate::pty::PtySpawnResult>,
 ) -> Result<(SpawnSource, FlowMode)> {
     match (ssh, ssh_remote_command) {
         (Some(connection), Some((remote_command, secret_env))) => {
-            let spawned = spawn_ssh_terminal(
+            let spawned = spawn_ssh(
                 ssh_connection_service,
                 SshTerminalConfig {
                     connection,
@@ -160,6 +167,32 @@ impl TerminalService {
         command_for_log: &str,
         cwd_for_log: &str,
     ) -> Result<(crate::pty::PtySpawnResult, FlowMode)> {
+        self.spawn_session_process_with(
+            scope,
+            session_id,
+            ssh_remote_command,
+            config,
+            command_for_log,
+            cwd_for_log,
+            spawn_ssh_terminal,
+        )
+    }
+
+    /// [`Self::spawn_session_process`] 的本体，SSH 起进程可注入（见 [`session_spawn_source`]）。
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_session_process_with(
+        &self,
+        scope: &LaunchScope<'_>,
+        session_id: &str,
+        ssh_remote_command: Option<&(String, Vec<(String, String)>)>,
+        config: PtyConfig,
+        command_for_log: &str,
+        cwd_for_log: &str,
+        spawn_ssh: impl FnOnce(
+            &SshConnectionService,
+            SshTerminalConfig<'_>,
+        ) -> Result<crate::pty::PtySpawnResult>,
+    ) -> Result<(crate::pty::PtySpawnResult, FlowMode)> {
         let LaunchScope { ssh, .. } = *scope;
         let launch_claude = scope.cli_tool != CliTool::None;
         let spawn_attempt = session_spawn_source(
@@ -167,6 +200,7 @@ impl TerminalService {
             ssh,
             ssh_remote_command,
             config,
+            spawn_ssh,
         )
         .and_then(|(source, flow)| Ok((self.host.spawn_process(source)?, flow)));
         match spawn_attempt {
