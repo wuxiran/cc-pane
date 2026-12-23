@@ -19,15 +19,12 @@ pub(super) struct OutputReader {
     pub(super) cancelled: Arc<AtomicBool>,
     pub(super) output_buffer: Arc<Mutex<OutputBuffer>>,
     pub(super) replay_buffer: Arc<Mutex<ReplayBuffer>>,
-    pub(super) paste_ready: Arc<AtomicBool>,
     pub(super) output_flow: Arc<OutputFlowGate>,
     pub(super) watch: Arc<ReaderIoWatch>,
     pub(super) ssh_auth_runtime: Option<Arc<Mutex<SshAuthRuntime>>>,
     pub(super) osc_capture: Option<osc_resume_capture::OscResumeCapture>,
-    /// OSC 7501 按 PTY 的 CLI 限定来源（任何程序都能吐出这个格式）。
-    pub(super) osc7501_scope: osc_state_detect::Osc7501Scope,
-    /// 自报终端状态的 CLI 才把一轮的开始 / 结束转给桌面；有 hook 的走 HTTP，不重复报。
-    pub(super) osc_reports_turns: bool,
+    /// 业务 observer，按顺序在 OSC 标题捕获之后、状态推断之前逐 chunk 调用。
+    pub(super) observers: Vec<Box<dyn output_observer::OutputObserver>>,
     pub(super) state_machine: Arc<Mutex<Option<Arc<crate::services::SessionStateMachine>>>>,
     pub(super) osc_progress_store: Arc<parking_lot::RwLock<HashMap<String, OscProgressEntry>>>,
     pub(super) resource_policy_store:
@@ -63,13 +60,11 @@ impl OutputReader {
             cancelled: read_cancelled,
             output_buffer: read_output_buffer,
             replay_buffer: read_replay_buffer,
-            paste_ready: read_paste_ready,
             output_flow: read_output_flow,
             watch: read_watch,
             ssh_auth_runtime: read_ssh_auth_runtime,
             mut osc_capture,
-            osc7501_scope: read_osc7501_scope,
-            osc_reports_turns,
+            mut observers,
             state_machine: read_machines,
             osc_progress_store: read_osc_store,
             resource_policy_store: read_policy_store,
@@ -82,14 +77,6 @@ impl OutputReader {
         } = self;
         // 每会话只警告一次：队列满往往是连续的，逐 chunk 打日志会把日志刷爆。
         let read_desync_warned = AtomicBool::new(false);
-        let osc_fallback = std::sync::LazyLock::new({
-            let (status, hook_at, notifier) = (
-                read_status.clone(),
-                read_hook_updated_at.clone(),
-                read_notifier.clone(),
-            );
-            move || osc_fallback_state_machine(status, hook_at, notifier, osc_reports_turns)
-        });
         let _reader_scope = read_watch.reader_scope();
         let mut buf = [0u8; 4096];
         let prev_status = Mutex::new(SessionStatus::Active);
@@ -107,9 +94,6 @@ impl OutputReader {
         let mut read_window_start = Instant::now();
         #[cfg(windows)]
         let mut sanitize_state = WindowsOutputSanitizeState::default();
-        let mut osc_detector =
-            osc_state_detect::OscStateDetector::new().with_osc7501_scope(read_osc7501_scope);
-        let mut csi_mode_detector = csi_mode_detect::CsiModeDetector::new();
         loop {
             if read_cancelled.load(Ordering::Relaxed) {
                 break;
@@ -208,36 +192,16 @@ impl OutputReader {
                         capture.scan(&data);
                     }
 
-                    read_watch.processing("terminal-modes");
-                    csi_mode_detector.process(data.as_bytes(), |signal| match signal {
-                        csi_mode_detect::CsiModeSignal::PasteReady(ready) => {
-                            read_paste_ready.store(ready, Ordering::Release);
-                        }
-                        csi_mode_detect::CsiModeSignal::AlternateBufferExited => {
-                            read_paste_ready.store(false, Ordering::Release);
-                        }
-                    });
+                    // 终端模式（paste_ready）与 OSC 状态信号：必须先于 replay push / 发送。
+                    output_observer::dispatch_chunk(
+                        &mut observers,
+                        &output_observer::ObserverCtx::new(&sid, &read_watch),
+                        &data,
+                    );
 
-                    // OSC 状态信号（in-band 通道）：hook 的 terminalSequence 标记、
-                    // shell 集成的 133 命令边界、OSC 9 通知、OSC 9;4 进度。
-                    // 状态类信号汇入状态机（与 HTTP hook 通道在
-                    // on_event_with_channel 内跨通道去重）；Progress 走独立
-                    // 旁路存储，**不进状态机**（F5.1），所以处理不被 sm 门控——
-                    // OSC-only CLI（无 hook）也要能显示进度徽章。
-                    // A PTY can outlive many daemon host terms. Never retain a previous
-                    // term's listener set in the reader or waiter.
+                    // 状态推断与节流 emit 共用同一份状态机快照。
                     let read_state_machine =
                         read_machines.lock().ok().and_then(|slot| slot.clone());
-                    osc_detector.process(data.as_bytes(), |signal| {
-                        apply_osc_progress_signal(&read_osc_store, &sid, &signal);
-                        apply_osc_signal(
-                            read_state_machine.as_ref().unwrap_or_else(|| &osc_fallback),
-                            &sid,
-                            signal,
-                        );
-                        // CLI 自报的状态信号与 HTTP hook 同样权威
-                        note_status_source(&read_source_store, &sid, StatusSource::Hook);
-                    });
 
                     read_watch.processing("status-inference");
                     // 更新状态（先记下距上一段输出的间隔，供无人触发输出的判定用）

@@ -351,6 +351,28 @@ impl TerminalService {
             &emitter,
         );
 
+        // 读线程 observer：顺序即调用顺序，paste_ready 必须先于 OSC 状态信号。
+        let observers: Vec<Box<dyn output_observer::OutputObserver>> = vec![
+            Box::new(signal_observers::TerminalModeObserver::new(
+                paste_ready.clone(),
+            )),
+            Box::new(signal_observers::OscStateObserver::new(
+                osc_state_detect::Osc7501Scope::for_cli_tool(&self.cli_registry, cli_tool.as_id()),
+                self.state_machine.clone(),
+                signal_observers::OscFallbackInputs {
+                    status: status.clone(),
+                    hook_updated_at: hook_updated_at.clone(),
+                    notifier: notifier.clone(),
+                    reports_turns: self
+                        .cli_registry
+                        .get(cli_tool.as_id())
+                        .is_some_and(|adapter| adapter.terminal_state().is_some()),
+                },
+                Arc::clone(&self.osc_progress_store),
+                Arc::clone(&self.status_source_store),
+            )),
+        ];
+
         // 启动读取线程（含状态检测 + UTF-8 安全）
         let reader_thread = output_reader::OutputReader {
             session_id: session_id.clone(),
@@ -368,19 +390,11 @@ impl TerminalService {
             cancelled: cancelled.clone(),
             output_buffer: output_buffer.clone(),
             replay_buffer: replay_buffer.clone(),
-            paste_ready: paste_ready.clone(),
             output_flow: output_flow.clone(),
             watch: reader_watch.clone(),
             ssh_auth_runtime: ssh_auth_runtime.clone(),
             osc_capture,
-            osc7501_scope: osc_state_detect::Osc7501Scope::for_cli_tool(
-                &self.cli_registry,
-                cli_tool.as_id(),
-            ),
-            osc_reports_turns: self
-                .cli_registry
-                .get(cli_tool.as_id())
-                .is_some_and(|adapter| adapter.terminal_state().is_some()),
+            observers,
             state_machine: self.state_machine.clone(),
             osc_progress_store: Arc::clone(&self.osc_progress_store),
             resource_policy_store: Arc::clone(&self.resource_policy_store),
