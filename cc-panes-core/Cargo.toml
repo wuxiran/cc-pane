@@ -12,6 +12,8 @@ cc-memory = { path = "../cc-memory" }
 cc-cli-adapters = { path = "../cc-cli-adapters" }
 cc-notify = { path = "../cc-notify" }
 cc-panes-paths = { path = "../cc-panes-paths" }
+# PTY 层（portable-pty 包装 + Windows Job / Unix nice 资源策略），由 core::pty re-export。
+cc-pty = { path = "../cc-pty" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -38,7 +40,6 @@ strip-ansi-escapes = "0.2"
 vte = "0.14"
 unicode-width = "0.2"
 trash = "5"
-portable-pty = "0.8"
 parking_lot = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "fs"] }
 rand = "0.8"
@@ -72,6 +73,8 @@ secret-service = ["keyring/sync-secret-service", "keyring/crypto-rust"]
 [dev-dependencies]
 # 测试构建里机器缓存不落真实数据目录（见 cc-panes-paths 的 test-isolated-cache）
 cc-panes-paths = { path = "../cc-panes-paths", features = ["test-isolated-cache"] }
+# 测试里要用 `pty::thread::fail_next_spawn` 注入线程创建失败。
+cc-pty = { path = "../cc-pty", features = ["test-util"] }
 axum = { version = "0.8", default-features = false, features = ["json"] }
 # test-util 提供 `#[tokio::test(start_paused = true)]`：orchestration::wait 的跃迁 / 定时重查
 # 唤醒路径、workflow 驱动器的 60 秒安全 tick（docs/121 3.1）用受控时钟验证

@@ -1,0 +1,43 @@
+[package]
+name = "cc-pty"
+version = "0.1.0"
+description = "CC-Panes PTY layer (portable-pty wrapper, Windows Job / Unix nice resource policy) - no internal business dependencies"
+authors = ["wuxiran"]
+license = "MIT"
+edition = "2021"
+
+[dependencies]
+cc-panes-paths = { path = "../cc-panes-paths" }
+serde = { version = "1", features = ["derive"] }
+anyhow = "1"
+portable-pty = "0.8"
+tracing = "0.1"
+
+[features]
+# 暴露 `thread::fail_next_spawn` 等故障注入钩子给下游 crate 的测试（cc-panes-core 的
+# dev-dependencies 打开）。只影响测试构建，生产构建里不存在。
+test-util = []
+
+[target.'cfg(windows)'.dependencies]
+# 特性集与 cc-panes-core 对齐，工作区内不多编一份。
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_JobObjects",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Wdk_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+errno = "0.3"
+libc = "0.2"
+
+[dev-dependencies]
+# Windows Job 内存通知测试用临时目录做握手（与 cc-panes-core 同版本）。
+tempfile = "3"

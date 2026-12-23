@@ -1049,6 +1049,7 @@ dependencies = [
  "cc-memory",
  "cc-notify",
  "cc-panes-paths",
+ "cc-pty",
  "chrono",
  "cron",
  "dirs",
@@ -1065,7 +1066,6 @@ dependencies = [
  "netstat2",
  "notify",
  "parking_lot",
- "portable-pty",
  "rand 0.8.5",
  "regex",
  "reqwest",
@@ -1219,6 +1219,21 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "urlencoding",
+]
+
+[[package]]
+name = "cc-pty"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc-panes-paths",
+ "errno",
+ "libc",
+ "portable-pty",
+ "serde",
+ "tempfile",
+ "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

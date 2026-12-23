@@ -1,5 +1,5 @@
 //! Reapplying a policy must target the inherited priority, never add another +5.
-use crate::models::{PolicyOutcome, SessionResourcePolicy};
+use crate::resource_policy::{PolicyOutcome, SessionResourcePolicy};
 
 pub(super) fn read(pid: u32) -> Result<i32, String> {
     if pid == 0 {

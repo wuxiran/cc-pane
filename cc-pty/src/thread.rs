@@ -9,7 +9,7 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     if FAIL_NEXT.with(|flag| flag.replace(false)) {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -29,11 +29,12 @@ pub fn spawn_optional(name: &str, task: impl FnOnce() + Send + 'static) {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 thread_local! { static FAIL_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
-#[cfg(test)]
-pub(crate) fn fail_next_spawn() {
+/// 测试用故障注入：让本线程下一次 [`spawn_named`] 返回错误。
+#[cfg(any(test, feature = "test-util"))]
+pub fn fail_next_spawn() {
     FAIL_NEXT.with(|flag| flag.set(true));
 }
 
