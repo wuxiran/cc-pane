@@ -48,6 +48,7 @@ mod osc_progress;
 mod output;
 mod output_batcher;
 mod output_decode;
+mod output_observer;
 mod output_reader;
 mod output_sink;
 mod pi_rpc_launch;
@@ -56,9 +57,12 @@ mod resource_policy;
 mod session_env;
 mod session_start;
 mod shells;
+mod signal_observers;
+mod ssh_auth_observer;
 mod ssh_launch;
 mod status;
 mod status_inference;
+mod status_observer;
 mod termination;
 
 // 子模块之间经由这里互相引用。

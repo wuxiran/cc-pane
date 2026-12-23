@@ -1,41 +1,24 @@
-//! 读取线程：读 PTY 输出，解码后写入缓冲、识别状态信号，再交给合批线程。
+//! 读取线程（宿主）：读 PTY 输出、解码，依次交给业务 observer，再写入缓冲并交给合批线程。
 
 use super::*;
 
 pub(super) struct OutputReader {
     pub(super) session_id: String,
-    pub(super) cli_tool: CliTool,
-    pub(super) pid: u32,
     pub(super) reader: Box<dyn Read + Send>,
     pub(super) batch_tx: mpsc::SyncSender<(String, Option<u64>)>,
+    /// 读线程活着就持有一份写端：写线程（及其 PTY 写句柄）的寿命至少延续到
+    /// 读线程退出，与 observer 拆分前一致（不论是否 SSH）。
     pub(super) writer_tx: mpsc::SyncSender<WriterCommand>,
-    pub(super) emitter: Arc<dyn EventEmitter>,
-    /// 输出流事件（目前只有 desync）走 sink；状态类事件仍走 emitter。
+    /// 输出流事件（目前只有 desync）走 sink。
     pub(super) sink: Arc<dyn output_sink::OutputSink>,
-    pub(super) notifier: Arc<dyn SessionNotifier>,
-    pub(super) status: Arc<Mutex<SessionStatus>>,
-    pub(super) hook_updated_at: Arc<Mutex<Option<Instant>>>,
-    pub(super) last_output_at: Arc<Mutex<Instant>>,
     pub(super) cancelled: Arc<AtomicBool>,
     pub(super) output_buffer: Arc<Mutex<OutputBuffer>>,
     pub(super) replay_buffer: Arc<Mutex<ReplayBuffer>>,
-    pub(super) paste_ready: Arc<AtomicBool>,
     pub(super) output_flow: Arc<OutputFlowGate>,
     pub(super) watch: Arc<ReaderIoWatch>,
-    pub(super) ssh_auth_runtime: Option<Arc<Mutex<SshAuthRuntime>>>,
-    pub(super) osc_capture: Option<osc_resume_capture::OscResumeCapture>,
-    /// OSC 7501 按 PTY 的 CLI 限定来源（任何程序都能吐出这个格式）。
-    pub(super) osc7501_scope: osc_state_detect::Osc7501Scope,
-    /// 自报终端状态的 CLI 才把一轮的开始 / 结束转给桌面；有 hook 的走 HTTP，不重复报。
-    pub(super) osc_reports_turns: bool,
-    pub(super) state_machine: Arc<Mutex<Option<Arc<crate::services::SessionStateMachine>>>>,
-    pub(super) osc_progress_store: Arc<parking_lot::RwLock<HashMap<String, OscProgressEntry>>>,
-    pub(super) resource_policy_store:
-        Arc<parking_lot::RwLock<HashMap<String, ResourcePolicyStatus>>>,
-    pub(super) job_memory_store: Arc<parking_lot::RwLock<HashMap<String, JobMemoryWarning>>>,
-    pub(super) status_source_store: StatusSourceStore,
-    pub(super) runtime_kind: String,
-    pub(super) wsl_distro: Option<String>,
+    /// 业务 observer，按注册顺序逐 chunk 调用：
+    /// `on_chunk` 在 replay push 之前，`after_send` 在交给合批线程之后。
+    pub(super) observers: Vec<Box<dyn output_observer::OutputObserver>>,
     #[cfg(windows)]
     pub(super) disable_sanitize: bool,
 }
@@ -49,67 +32,30 @@ impl OutputReader {
     fn run(self) {
         let Self {
             session_id: sid,
-            cli_tool,
-            pid: reader_pid,
             mut reader,
             batch_tx,
-            writer_tx: read_writer_tx,
-            emitter: read_emitter,
+            writer_tx: _writer_keepalive,
             sink: read_sink,
-            notifier: read_notifier,
-            status: read_status,
-            hook_updated_at: read_hook_updated_at,
-            last_output_at: read_last_output,
             cancelled: read_cancelled,
             output_buffer: read_output_buffer,
             replay_buffer: read_replay_buffer,
-            paste_ready: read_paste_ready,
             output_flow: read_output_flow,
             watch: read_watch,
-            ssh_auth_runtime: read_ssh_auth_runtime,
-            mut osc_capture,
-            osc7501_scope: read_osc7501_scope,
-            osc_reports_turns,
-            state_machine: read_machines,
-            osc_progress_store: read_osc_store,
-            resource_policy_store: read_policy_store,
-            job_memory_store: read_memory_store,
-            status_source_store: read_source_store,
-            runtime_kind: read_runtime_kind,
-            wsl_distro: read_wsl_distro,
+            mut observers,
             #[cfg(windows)]
             disable_sanitize,
         } = self;
         // 每会话只警告一次：队列满往往是连续的，逐 chunk 打日志会把日志刷爆。
         let read_desync_warned = AtomicBool::new(false);
-        let osc_fallback = std::sync::LazyLock::new({
-            let (status, hook_at, notifier) = (
-                read_status.clone(),
-                read_hook_updated_at.clone(),
-                read_notifier.clone(),
-            );
-            move || osc_fallback_state_machine(status, hook_at, notifier, osc_reports_turns)
-        });
         let _reader_scope = read_watch.reader_scope();
         let mut buf = [0u8; 4096];
-        let prev_status = Mutex::new(SessionStatus::Active);
-        // 连续确认计数（issue #61）：Codex 强判据需连续 2 个 chunk 复现，
-        // 单个 chunk 或弱提示不改变状态，也不触发 WaitingInput 通知。
-        let mut codex_waiting_strong_streak = 0u8;
-        let mut idle_output_streak = IdleOutputStreak::default();
-        let mut unsolicited_output_streak = IdleOutputStreak::default();
         let mut utf8_carry: Vec<u8> = Vec::new();
         let mut first_output = true;
-        let mut last_emitted_status = SessionStatus::Active;
-        let mut last_status_emit_time = Instant::now();
         // busy-loop 检测：每秒 read 次数超过阈值则警告
         let mut read_count: u64 = 0;
         let mut read_window_start = Instant::now();
         #[cfg(windows)]
         let mut sanitize_state = WindowsOutputSanitizeState::default();
-        let mut osc_detector =
-            osc_state_detect::OscStateDetector::new().with_osc7501_scope(read_osc7501_scope);
-        let mut csi_mode_detector = csi_mode_detect::CsiModeDetector::new();
         loop {
             if read_cancelled.load(Ordering::Relaxed) {
                 break;
@@ -202,130 +148,10 @@ impl OutputReader {
                         break;
                     }
 
-                    read_watch.processing("osc-capture");
-                    // Codex OSC 标题捕获（done 后仅一次原子读，开销可忽略）
-                    if let Some(capture) = osc_capture.as_mut() {
-                        capture.scan(&data);
-                    }
-
-                    read_watch.processing("terminal-modes");
-                    csi_mode_detector.process(data.as_bytes(), |signal| match signal {
-                        csi_mode_detect::CsiModeSignal::PasteReady(ready) => {
-                            read_paste_ready.store(ready, Ordering::Release);
-                        }
-                        csi_mode_detect::CsiModeSignal::AlternateBufferExited => {
-                            read_paste_ready.store(false, Ordering::Release);
-                        }
-                    });
-
-                    // OSC 状态信号（in-band 通道）：hook 的 terminalSequence 标记、
-                    // shell 集成的 133 命令边界、OSC 9 通知、OSC 9;4 进度。
-                    // 状态类信号汇入状态机（与 HTTP hook 通道在
-                    // on_event_with_channel 内跨通道去重）；Progress 走独立
-                    // 旁路存储，**不进状态机**（F5.1），所以处理不被 sm 门控——
-                    // OSC-only CLI（无 hook）也要能显示进度徽章。
-                    // A PTY can outlive many daemon host terms. Never retain a previous
-                    // term's listener set in the reader or waiter.
-                    let read_state_machine =
-                        read_machines.lock().ok().and_then(|slot| slot.clone());
-                    osc_detector.process(data.as_bytes(), |signal| {
-                        apply_osc_progress_signal(&read_osc_store, &sid, &signal);
-                        apply_osc_signal(
-                            read_state_machine.as_ref().unwrap_or_else(|| &osc_fallback),
-                            &sid,
-                            signal,
-                        );
-                        // CLI 自报的状态信号与 HTTP hook 同样权威
-                        note_status_source(&read_source_store, &sid, StatusSource::Hook);
-                    });
-
-                    read_watch.processing("status-inference");
-                    // 更新状态（先记下距上一段输出的间隔，供无人触发输出的判定用）
-                    let since_prev_output = {
-                        let mut ts = read_last_output.lock().unwrap_or_else(|e| {
-                            warn!("last_output_at lock poisoned, using fallback value");
-                            e.into_inner()
-                        });
-                        let now = Instant::now();
-                        let since = now.saturating_duration_since(*ts);
-                        *ts = now;
-                        since
-                    };
-
-                    // 推断状态
-                    let (raw_inferred, strong_waiting) = infer_status_with_strength(&data);
-                    let raw_strong_waiting =
-                        raw_inferred == SessionStatus::WaitingInput && strong_waiting;
-                    let inferred = stabilize_codex_waiting_status(
-                        cli_tool,
-                        raw_inferred,
-                        raw_strong_waiting,
-                        &mut codex_waiting_strong_streak,
-                    );
-                    let inferred = gate_unsolicited_busy(
-                        *read_status.lock().unwrap_or_else(|e| e.into_inner()),
-                        inferred,
-                        since_prev_output,
-                        read_output_flow.input_within(UNSOLICITED_INPUT_WINDOW),
-                        &mut unsolicited_output_streak,
-                        Instant::now(),
-                    );
-                    // 阶段 2.8：hook 在 30s 内活跃时，ANSI 推断仅作"无变更"兜底，
-                    // 不覆盖 SessionStateMachine 维护的细分 status（Thinking / ToolRunning /
-                    // Compacting / WaitingInput / Error / Idle）。
-                    let hook_active = read_state_machine
-                        .as_ref()
-                        .and_then(|sm| sm.seconds_since_last_hook(&sid))
-                        .map(|secs| secs < 30)
-                        .unwrap_or(false);
-                    if release_hook_idle_on_sustained_output(
-                        &read_status,
-                        &read_hook_updated_at,
-                        &mut idle_output_streak,
-                        Instant::now(),
-                    ) {
-                        debug!(session_id = %sid, "hook idle guard released by sustained output");
-                    }
-                    let (new_status, hook_active) = update_pty_status(
-                        &read_status,
-                        &read_hook_updated_at,
-                        hook_active,
-                        inferred,
-                        Instant::now(),
-                    );
-                    if !hook_active {
-                        // 走了画面推断兜底：按判据强弱记来源（弱等待只该改徽章，不该拉人）
-                        let source =
-                            if new_status == SessionStatus::WaitingInput && !raw_strong_waiting {
-                                StatusSource::PtyWeak
-                            } else {
-                                StatusSource::Pty
-                            };
-                        note_status_source(&read_source_store, &sid, source);
-                    }
-
-                    // 检测状态变更并触发通知
-                    // 阶段 2.8：hook 主导时不再由 PTY 触发 WaitingInput 通知（hook 自己上报更准）。
-                    // 弱判据（`?` 结尾/裸 `>`/shell 提示符）只改徽章不弹通知：grok 这类
-                    // TUI 底栏常驻 `>`，每次重绘都翻出一次伪边沿，曾造成 1-2 分钟一张的
-                    // 「需要你输入」通知洪水。
-                    // Codex 的连续确认已在写入状态前完成；因此通知看到的 WaitingInput
-                    // 一定来自稳定强提示，而不是单个 TUI 重绘 chunk。
-                    let strong_waiting =
-                        new_status == SessionStatus::WaitingInput && raw_strong_waiting;
-                    if !hook_active {
-                        let mut prev = prev_status.lock().unwrap_or_else(|e| {
-                            warn!("prev_status lock poisoned, using fallback value");
-                            e.into_inner()
-                        });
-                        if *prev != SessionStatus::WaitingInput
-                            && new_status == SessionStatus::WaitingInput
-                            && strong_waiting
-                        {
-                            read_notifier.notify_waiting_input(&sid);
-                        }
-                        *prev = new_status;
-                    }
+                    let observer_ctx = output_observer::ObserverCtx::new(&sid, &read_watch);
+                    // 会话 id 标题捕获、终端模式（paste_ready）、OSC 状态信号、状态推断：
+                    // 必须先于 replay push / 发送。
+                    output_observer::dispatch_chunk(&mut observers, &observer_ctx, &data);
 
                     // 追加到原始 VT 回放缓冲区，并取 push 后的 pushed_seq 作为
                     // 本 chunk 的 end seq——seq 必须与 ReplayBuffer 记账同源
@@ -352,10 +178,6 @@ impl OutputReader {
                     // 并发 desync**——绝不掐断 VT 序列中段（同 ws_emitter 契约）。
                     // 字节已进 ReplayBuffer，前端走 snapshot 重放补齐。
                     read_watch.processing("batch-send");
-                    // Only SSH authentication needs this additional text view.
-                    let normalized_prompt = read_ssh_auth_runtime
-                        .as_ref()
-                        .map(|_| normalize_prompt_text(&data));
                     match batch_tx.try_send((data, chunk_end_seq)) {
                         Ok(()) => {}
                         Err(std::sync::mpsc::TrySendError::Full(_)) => {
@@ -374,75 +196,8 @@ impl OutputReader {
                         }
                     }
 
-                    if let (Some(runtime), Some(normalized_prompt)) =
-                        (read_ssh_auth_runtime.as_ref(), normalized_prompt)
-                    {
-                        if let Ok(mut runtime) = runtime.lock() {
-                            runtime.prompt_buffer.push_str(&normalized_prompt);
-                            if runtime.prompt_buffer.len() > 512 {
-                                // keep_from 是字节偏移；SSH MOTD/中文 banner 含多字节
-                                // 字符时可能落在字符中间，drain 非字符边界会 panic
-                                // 并毒化本锁。向后对齐到最近的字符边界（最多多丢 3B）。
-                                let mut keep_from = runtime.prompt_buffer.len() - 512;
-                                while keep_from < runtime.prompt_buffer.len()
-                                    && !runtime.prompt_buffer.is_char_boundary(keep_from)
-                                {
-                                    keep_from += 1;
-                                }
-                                runtime.prompt_buffer.drain(..keep_from);
-                            }
-                            let last_line = runtime
-                                .prompt_buffer
-                                .rsplit('\n')
-                                .next()
-                                .map(|line| line.trim_end().to_string());
-                            if let Some(last_line) = last_line {
-                                if !runtime.auto_response_sent
-                                    && looks_like_ssh_password_prompt(&last_line)
-                                {
-                                    let password = ssh_password_response(&runtime.saved_password);
-                                    if write_via_writer_tx(&read_writer_tx, password).is_ok() {
-                                        runtime.auto_response_sent = true;
-                                        runtime.prompt_buffer.clear();
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    read_watch.processing("status-emit");
-                    // 发送状态事件（节流：仅在 status 变化或距上次发射 ≥2s 时发射）
-                    let now_instant = Instant::now();
-                    let status_changed = new_status != last_emitted_status;
-                    let time_elapsed = now_instant.duration_since(last_status_emit_time)
-                        >= std::time::Duration::from_secs(2);
-
-                    if status_changed || time_elapsed {
-                        let status_for_emit = new_status;
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            let now_ms = current_epoch_millis();
-                            let _ = read_emitter.emit(
-                                EV::TERMINAL_STATUS,
-                                serde_json::to_value(build_session_status_info(
-                                    sid.clone(),
-                                    status_for_emit,
-                                    now_ms,
-                                    Some(reader_pid),
-                                    None,
-                                    read_state_machine.as_ref(),
-                                    Some(&read_osc_store),
-                                    Some(&read_policy_store),
-                                    Some(&read_memory_store),
-                                    Some(read_runtime_kind.as_str()),
-                                    read_wsl_distro.as_deref(),
-                                    Some(&read_source_store),
-                                ))
-                                .unwrap_or_default(),
-                            );
-                        }));
-                        last_emitted_status = new_status;
-                        last_status_emit_time = now_instant;
-                    }
+                    // SSH 自动应答、节流状态事件：输出交出去之后再做。
+                    output_observer::dispatch_after_send(&mut observers, &observer_ctx);
                 }
                 Err(e) => {
                     warn!(
