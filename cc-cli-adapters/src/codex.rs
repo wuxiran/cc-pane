@@ -211,11 +211,13 @@ impl CliToolAdapter for CodexAdapter {
                     launch: true,
                     mcp: RuntimeSupport::Partial,
                     skills: RuntimeSupport::Full,
+                    native_mcp_entries: false,
                 },
                 ssh: RuntimeInjection {
                     launch: true,
                     mcp: RuntimeSupport::None,
                     skills: RuntimeSupport::None,
+                    native_mcp_entries: false,
                 },
             },
         }

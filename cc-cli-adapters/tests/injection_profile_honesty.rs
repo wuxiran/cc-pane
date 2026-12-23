@@ -469,3 +469,17 @@ fn skip_ccpanes_mcp_keeps_shared_and_workspace_layers() {
         failures.join("\n")
     );
 }
+
+/// WSL / SSH 不经 adapter，这里拿不到证据：`native_mcp_entries` 只允许 WSL 的 Claude 声明，
+/// 证据由 cc-panes-core 的 `wsl_claude_mcp_tests.rs` 给出。新 CLI 要声明，先把那边接上。
+#[test]
+fn native_remote_runtime_entries_are_only_declared_for_wsl_claude() {
+    for (cli, profile) in CliToolRegistry::with_builtin_adapters().injection_profiles() {
+        assert!(!profile.runtimes.ssh.native_mcp_entries, "{cli}");
+        assert_eq!(
+            profile.runtimes.wsl.native_mcp_entries,
+            cli == "claude",
+            "{cli}"
+        );
+    }
+}

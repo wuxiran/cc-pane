@@ -50,7 +50,7 @@ export function summarizeInjection(
       mcpReason = wslMcp === "none" ? "injection.mcpWslNone" : "injection.mcpCcpanesOff";
     } else {
       mcp = wslMcp === "full" ? "on" : "partial";
-      mcpReason = "injection.mcpWslHttpOnly";
+      mcpReason = cliProfile?.runtimes.wsl.nativeMcpEntries ? "injection.mcpWslHostStdio" : "injection.mcpWslHttpOnly";
     }
   } else if (mcpPolicy && !mcpPolicy.includeCcpanesMcp) {
     // 本机：只关 ccpanes 自身，共享与工作空间层照常注入（docs/110 批 0）

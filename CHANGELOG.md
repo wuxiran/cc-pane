@@ -10,6 +10,10 @@
 
 - **Machine-local caches moved out of the project**: Local History snapshots, the session journal, CLI hook state and plan archives of projects outside any workspace now live in CC-Panes' data folder (`~/.cc-panes/project-cache/<name>-<hash>/`) instead of `<project>/.ccpanes/.cache/`. Projects kept in Synology Drive, iCloud Drive, Dropbox, OneDrive or Google Drive no longer push tens of thousands of snapshot files through the sync client. Nothing is moved on upgrade (that would force-download every cloud placeholder): history recorded before the upgrade is still shown, read in place. Once you no longer need it, "Clean up old in-project cache" in the Local History panel deletes the old copy. Long prompts handed to the CLI and Cursor handoff notes stay in the project, since the CLI may only be able to read the project folder; old prompt files are now cleaned up after 7 days.
 
+### Fixed
+
+- Claude Code launched inside WSL now gets the same workspace / project and shared MCP servers as a native launch: remote servers keep their request headers and SSE transport, and stdio servers (such as `npx …` or a Windows `.exe`) run on Windows through WSL interop. Previously only HTTP servers got through, without headers. Requires WSL interop to be enabled; Codex and OpenCode in WSL are unchanged.
+
 ## 0.13.12 - 2026-12-20
 
 ### Fixed

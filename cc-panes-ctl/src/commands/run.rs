@@ -38,7 +38,7 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 /// 服务端若不长轮询（旧版 / 异常）而立刻返回 Queued，避免打爆它。
 const QUEUED_RETRY_BACKOFF: Duration = Duration::from_millis(500);
-const EXIT_SPAWN_FAILED: i32 = 127;
+pub(crate) const EXIT_SPAWN_FAILED: i32 = 127;
 
 pub(crate) fn run(
     context: &CommandContext,
@@ -154,7 +154,12 @@ const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 /// bare 名先看当前目录再看 `PATH` 各目录（与 cmd.exe / `CreateProcess` 一致）。
 /// 每个目录内：名字本身带扩展名就先按原样找，再按 `PATHEXT` 顺序补。
 #[cfg_attr(not(windows), allow(dead_code))]
-fn resolve_program(program: &str, path: &str, pathext: &str, cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_program(
+    program: &str,
+    path: &str,
+    pathext: &str,
+    cwd: &Path,
+) -> Option<PathBuf> {
     let program = program.trim();
     if program.is_empty() {
         return None;

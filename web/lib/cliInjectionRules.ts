@@ -12,7 +12,7 @@ export function hasAnyMcp(profile: InjectionProfile | null | undefined): boolean
 
 /**
  * 这条远程 MCP 能不能到达这个 CLI。与 `InjectionProfile::remote_mcp_supported` 一致：
- * WSL / SSH 走另一条注入路径，不带请求头也不走 SSE（批 4）。
+ * WSL / SSH 走另一条注入路径，除非该运行时声明了 `nativeMcpEntries`（WSL 的 Claude），否则不带请求头也不走 SSE。
  */
 export function remoteMcpSupported(
   profile: InjectionProfile | null | undefined,
@@ -23,7 +23,9 @@ export function remoteMcpSupported(
   if (!profile) return false;
   const wanted = transport === "sse" ? "sse" : "http";
   if (!profile.mcp.shared || !profile.mcp.transports.includes(wanted)) return false;
-  if (runtime === "wsl" || runtime === "ssh") return !hasHeaders && wanted === "http";
+  if ((runtime === "wsl" || runtime === "ssh") && !profile.runtimes[runtime].nativeMcpEntries) {
+    return !hasHeaders && wanted === "http";
+  }
   return !hasHeaders || profile.mcp.remoteHeaders;
 }
 
@@ -97,7 +99,7 @@ export function mcpIsolationGap(
 }
 
 /** 启动档绑定到 WSL / SSH 时，这个 CLI 的 MCP 在该运行时能到哪一步（docs/110 批 4）。本机或完整时 null。 */
-export type RuntimeMcpNote = "sshNone" | "wslNone" | "wslPartial";
+export type RuntimeMcpNote = "sshNone" | "wslNone" | "wslPartial" | "wslHostStdio";
 
 export function runtimeMcpNote(
   profile: InjectionProfile | null | undefined,
@@ -107,7 +109,9 @@ export function runtimeMcpNote(
   if (runtime === "ssh") return profile.runtimes.ssh.mcp === "full" ? null : "sshNone";
   if (runtime === "wsl") {
     const support = profile.runtimes.wsl.mcp;
-    return support === "full" ? null : support === "none" ? "wslNone" : "wslPartial";
+    if (support === "full") return null;
+    if (support === "none") return "wslNone";
+    return profile.runtimes.wsl.nativeMcpEntries ? "wslHostStdio" : "wslPartial";
   }
   return null;
 }

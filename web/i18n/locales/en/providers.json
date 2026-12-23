@@ -12,7 +12,7 @@
       "skills": "Sessions in this workspace launch over SSH by default. Workspace skills are not mounted into SSH sessions. Add the machine under Devices for the full setup."
     },
     "wsl": {
-      "mcp": "Sessions in this workspace launch on WSL by default. HTTP-type MCP servers in this layer are injected; stdio entries (started via command) are host commands and cannot run inside WSL — move them to a shared service (HTTP bridge) if needed."
+      "mcp": "Sessions in this workspace launch on WSL by default. HTTP-type MCP servers in this layer are injected; stdio entries (started via command) are Windows commands and only reach Claude, which runs them on Windows through WSL interop — for other CLIs, move them to a shared service (HTTP bridge)."
     }
   },
   "mcpMode": {
@@ -264,7 +264,8 @@
   "mcpRuntimeNote": {
     "sshNone": "SSH sessions run the bare CLI on the remote machine: no MCP (CC-Panes, shared or workspace) reaches it.",
     "wslNone": "This CLI gets no MCP injection inside WSL.",
-    "wslPartial": "Inside WSL only HTTP servers reach this CLI: workspace stdio entries are host commands, and remote servers go without request headers or SSE."
+    "wslPartial": "Inside WSL only HTTP servers reach this CLI: workspace stdio entries are host commands, and remote servers go without request headers or SSE.",
+    "wslHostStdio": "Inside WSL, workspace stdio servers still run on Windows, which needs WSL interop to be enabled. Turning off the CC-Panes MCP leaves WSL sessions without any MCP server."
   },
   "providerAccounts": {
     "endpoints": {

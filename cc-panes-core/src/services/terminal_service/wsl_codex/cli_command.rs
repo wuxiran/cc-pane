@@ -227,7 +227,7 @@ impl TerminalService {
                     env_vars,
                     adapter_options,
                     shared_mcp_urls,
-                    &workspace_injection.mcp_http_servers,
+                    &workspace_injection.claude_mcp,
                 )?;
             }
             // 隔离：与本机同口径（docs/110 批 3）。guest 自己 `~/.claude.json` 里被启动档选中的

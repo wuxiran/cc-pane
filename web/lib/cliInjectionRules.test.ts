@@ -10,6 +10,7 @@ import {
   mcpProfileHints,
   nativeSkillSources,
   remoteMcpSupported,
+  runtimeMcpNote,
   supportsSshLaunch,
 } from "./cliInjectionRules";
 
@@ -33,8 +34,14 @@ describe("cliInjectionRules 镜像 Rust 规则", () => {
     expect(remoteMcpSupported(profile("claude"), "sse", true, "local")).toBe(true);
     expect(remoteMcpSupported(profile("codex"), "http", true, "local")).toBe(true);
     expect(remoteMcpSupported(profile("codex"), "sse", false, "local")).toBe(false);
-    expect(remoteMcpSupported(profile("claude"), "http", true, "wsl")).toBe(false);
-    expect(remoteMcpSupported(profile("claude"), "http", false, "wsl")).toBe(true);
+    expect(remoteMcpSupported(profile("claude"), "http", true, "wsl")).toBe(true);
+    expect(remoteMcpSupported(profile("claude"), "sse", false, "wsl")).toBe(true);
+    for (const other of ["codex", "opencode"]) {
+      expect(remoteMcpSupported(profile(other), "http", false, "wsl")).toBe(true);
+      expect(remoteMcpSupported(profile(other), "http", true, "wsl")).toBe(false);
+      expect(remoteMcpSupported(profile(other), "sse", false, "wsl")).toBe(false);
+    }
+    expect(remoteMcpSupported(profile("claude"), "http", true, "ssh")).toBe(false);
     expect(remoteMcpSupported(null, "http", false, "local")).toBe(false);
   });
 
@@ -50,6 +57,13 @@ describe("cliInjectionRules 镜像 Rust 规则", () => {
     expect(supportsSshLaunch(profile("claude"))).toBe(true);
     expect(supportsSshLaunch(profile("pi"))).toBe(false);
     expect(supportsSshLaunch(null)).toBe(true);
+  });
+
+  it("WSL 提示：Claude 说明 stdio 回宿主侧运行，其余 partial 的 CLI 说明只进 HTTP", () => {
+    expect(runtimeMcpNote(profile("claude"), "wsl")).toBe("wslHostStdio");
+    expect(runtimeMcpNote(profile("codex"), "wsl")).toBe("wslPartial");
+    expect(runtimeMcpNote(profile("cursor"), "wsl")).toBe("wslNone");
+    expect(runtimeMcpNote(profile("claude"), "local")).toBeNull();
   });
 
   it("没有 MCP 的 CLI 不给提示", () => {

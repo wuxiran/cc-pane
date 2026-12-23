@@ -74,7 +74,7 @@ describe("LaunchProfileMcpCard 运行时提示（docs/110 批 4）", () => {
     renderClaude({ targetRuntime: "wsl" });
     const note = screen.getByTestId("mcp-runtime-note");
     expect(note).toHaveTextContent(line("SSH", "sshNone"));
-    expect(note).not.toHaveTextContent(String(i18n.t("providers:mcpRuntimeNote.wslPartial" as never)));
+    expect(note).not.toHaveTextContent(String(i18n.t("providers:mcpRuntimeNote.wslHostStdio" as never)));
   });
 
   it("Windows 宿主 + SSH 机器时 WSL 与 SSH 提示都给出", () => {
@@ -82,7 +82,7 @@ describe("LaunchProfileMcpCard 运行时提示（docs/110 批 4）", () => {
     useSshMachinesStore.setState({ machines: [sshMachine] });
     renderClaude();
     const note = screen.getByTestId("mcp-runtime-note");
-    expect(note).toHaveTextContent(line("WSL", "wslPartial"));
+    expect(note).toHaveTextContent(line("WSL", "wslHostStdio"));
     expect(note).toHaveTextContent(line("SSH", "sshNone"));
   });
 });

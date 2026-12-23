@@ -82,8 +82,7 @@ pub(super) fn push_codex_ccpanes_mcp_overrides(
     codex_args.push(cc_cli_adapters::ccpanes_enabled_tools_override());
 }
 
-#[cfg(windows)]
-pub(super) fn rewrite_local_mcp_url_for_wsl(url: &str, windows_host: &str) -> String {
+pub(in super::super) fn rewrite_local_mcp_url_for_wsl(url: &str, windows_host: &str) -> String {
     for prefix in ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"] {
         if let Some(rest) = url.strip_prefix(prefix) {
             return format!("http://{}:{}", windows_host, rest);
@@ -292,7 +291,7 @@ impl TerminalService {
         env_vars: &HashMap<String, String>,
         adapter_options: &HashMap<String, serde_json::Value>,
         shared_mcp_urls: &HashMap<String, String>,
-        workspace_http_servers: &[(String, String)],
+        claude_mcp: &super::super::wsl_claude_mcp::WslClaudeMcp,
     ) -> Result<Option<String>> {
         let proxy = super::super::wsl_mcp_proxy::invocation(
             adapter_options,
@@ -349,9 +348,8 @@ impl TerminalService {
                 }
             })
         };
-        // 共享 MCP → 工作空间 / 项目层 HTTP MCP → ccpanes：后者覆盖前者，ccpanes 名字永远保留。
-        let mut servers =
-            Self::wsl_claude_http_servers(wsl, shared_mcp_urls, workspace_http_servers);
+        // 工作空间 / 项目层 → 共享 → ccpanes：后者覆盖前者（同本机），ccpanes 名字永远保留。
+        let mut servers = claude_mcp.servers(shared_mcp_urls, wsl.windows_host.as_deref());
         servers.insert("ccpanes".to_string(), ccpanes);
         let config = serde_json::json!({ "mcpServers": servers });
 
@@ -359,39 +357,6 @@ impl TerminalService {
         std::fs::write(&config_path, serde_json::to_string_pretty(&config)?)?;
 
         Ok(Some(wsl_config_path))
-    }
-
-    /// 共享 MCP 与工作空间 / 项目层 HTTP MCP 的条目，回环地址换成 guest 能连到的宿主。
-    #[cfg(windows)]
-    fn wsl_claude_http_servers(
-        wsl: &ResolvedWslLaunch,
-        shared_mcp_urls: &HashMap<String, String>,
-        workspace_http_servers: &[(String, String)],
-    ) -> serde_json::Map<String, serde_json::Value> {
-        let mut servers = serde_json::Map::new();
-        let http_entries = shared_mcp_urls
-            .iter()
-            .map(|(name, url)| (name.as_str(), url.as_str()))
-            .chain(
-                workspace_http_servers
-                    .iter()
-                    .map(|(name, url)| (name.as_str(), url.as_str())),
-            );
-        for (name, url) in http_entries {
-            if name == "ccpanes" {
-                continue;
-            }
-            let url = wsl
-                .windows_host
-                .as_deref()
-                .map(|host| rewrite_local_mcp_url_for_wsl(url, host))
-                .unwrap_or_else(|| url.to_string());
-            servers.insert(
-                name.to_string(),
-                serde_json::json!({ "type": "http", "url": url }),
-            );
-        }
-        servers
     }
 
     #[cfg(not(windows))]
@@ -402,7 +367,7 @@ impl TerminalService {
         _env_vars: &HashMap<String, String>,
         _adapter_options: &HashMap<String, serde_json::Value>,
         _shared_mcp_urls: &HashMap<String, String>,
-        _workspace_http_servers: &[(String, String)],
+        _claude_mcp: &super::super::wsl_claude_mcp::WslClaudeMcp,
     ) -> Result<Option<String>> {
         unreachable!("WSL launch is only supported on Windows")
     }

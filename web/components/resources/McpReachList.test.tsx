@@ -34,10 +34,10 @@ describe("McpReachList（docs/110 批 5）", () => {
     expect(local.getByText("claude")).toBeInTheDocument();
     // codex 不收 SSE
     expect(local.queryByText("codex")).not.toBeInTheDocument();
-    // WSL 不走 SSE、SSH 不注入
-    expect(screen.getByTestId("mcp-reach-wsl")).toHaveTextContent(
-      String(i18n.t("settings:resourceLibrary.reachNone" as never)),
-    );
+    // WSL 里只有 Claude 走得了 SSE、SSH 不注入
+    const wsl = within(screen.getByTestId("mcp-reach-wsl"));
+    expect(wsl.getByText("claude")).toBeInTheDocument();
+    expect(wsl.queryByText("opencode")).not.toBeInTheDocument();
     expect(screen.getByTestId("mcp-reach-ssh")).toHaveTextContent(
       String(i18n.t("settings:resourceLibrary.reachSshNone" as never)),
     );

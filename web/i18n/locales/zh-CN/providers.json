@@ -12,7 +12,7 @@
       "skills": "这个工作空间的会话默认在 SSH 启动。工作空间 skills 不会挂进 SSH 会话。要完整功能，请在「设备」里添加这台机器。"
     },
     "wsl": {
-      "mcp": "这个工作空间的会话默认在 WSL 启动。本层里 HTTP 型 MCP 会注入；stdio 型（command 启动的）是宿主命令，进不了 WSL——需要的话改成共享服务（HTTP 桥接）。"
+      "mcp": "这个工作空间的会话默认在 WSL 启动。本层里 HTTP 型 MCP 会注入；stdio 型（command 启动的）是 Windows 上的命令，只有 Claude 能用（经 WSL 互操作在 Windows 上运行）；其他 CLI 需要的话改成共享服务（HTTP 桥接）。"
     }
   },
   "mcpMode": {
@@ -264,7 +264,8 @@
   "mcpRuntimeNote": {
     "sshNone": "SSH 会话只在远端跑裸 CLI：CC-Panes、共享与工作空间层的 MCP 都带不过去。",
     "wslNone": "这个 CLI 在 WSL 里不注入任何 MCP。",
-    "wslPartial": "在 WSL 里只有 HTTP 型 server 能到达这个 CLI：工作空间层的 stdio 条目是宿主命令，远程 server 不带请求头、不走 SSE。"
+    "wslPartial": "在 WSL 里只有 HTTP 型 server 能到达这个 CLI：工作空间层的 stdio 条目是宿主命令，远程 server 不带请求头、不走 SSE。",
+    "wslHostStdio": "在 WSL 里，工作空间层的 stdio server 仍在 Windows 上运行，需要开着 WSL 互操作（interop）。关掉 CC-Panes MCP 会让 WSL 会话一个 MCP 都收不到。"
   },
   "providerAccounts": {
     "endpoints": {

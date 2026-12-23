@@ -18,11 +18,13 @@
       "ssh": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -52,11 +54,13 @@
       "ssh": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "partial",
+        "nativeMcpEntries": true,
         "skills": "full"
       }
     },
@@ -88,11 +92,13 @@
       "ssh": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "partial",
+        "nativeMcpEntries": false,
         "skills": "full"
       }
     },
@@ -124,11 +130,13 @@
       "ssh": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -154,11 +162,13 @@
       "ssh": {
         "launch": false,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -184,11 +194,13 @@
       "ssh": {
         "launch": false,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -218,11 +230,13 @@
       "ssh": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -251,11 +265,13 @@
       "ssh": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "partial",
+        "nativeMcpEntries": false,
         "skills": "partial"
       }
     },
@@ -285,11 +301,13 @@
       "ssh": {
         "launch": false,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -319,11 +337,13 @@
       "ssh": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -349,11 +369,13 @@
       "ssh": {
         "launch": false,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -379,11 +401,13 @@
       "ssh": {
         "launch": false,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -412,11 +436,13 @@
       "ssh": {
         "launch": false,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },
@@ -445,11 +471,13 @@
       "ssh": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "partial",
+        "nativeMcpEntries": false,
         "skills": "partial"
       }
     },
@@ -478,11 +506,13 @@
       "ssh": {
         "launch": false,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       },
       "wsl": {
         "launch": true,
         "mcp": "none",
+        "nativeMcpEntries": false,
         "skills": "none"
       }
     },

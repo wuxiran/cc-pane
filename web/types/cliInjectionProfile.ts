@@ -10,6 +10,8 @@ export interface RuntimeInjection {
   launch: boolean;
   mcp: RuntimeSupport;
   skills: RuntimeSupport;
+  /** 共享 / 工作空间层条目按本机口径到达：SSE、请求头、宿主 stdio（WSL 的 Claude） */
+  nativeMcpEntries: boolean;
 }
 
 export interface InjectionProfile {

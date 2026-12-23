@@ -1,17 +1,22 @@
-//! 工作空间层进 WSL 会话的部分：HTTP MCP 与 skill 目录（docs/98）。
+//! 工作空间层进 WSL 会话的部分：MCP 与 skill 目录（docs/98）。
 
+use super::super::wsl_claude_mcp::WslClaudeMcp;
 use super::paths::windows_path_to_wsl;
 use std::path::{Path, PathBuf};
 
 /// 工作空间层里能进 WSL 会话的那部分（docs/98）：
 /// - `mcp_http_servers`：工作空间 / 项目 `mcp.json` 里的 **HTTP** 型条目（name → url），
-///   stdio 条目是宿主命令，进不了 guest，已在上游过滤掉；启动档的 allowed 过滤也已应用。
+///   给 Codex / OpenCode 用，它们的 stdio 条目已在上游过滤掉；启动档的 allowed 过滤也已应用。
+/// - `claude_mcp`：Claude 专用的完整条目（请求头、SSE、宿主 stdio），同样过了 allowed 过滤。
 /// - `claude_plugin_dirs`：内置 + 工作空间 skill 根目录的 `/mnt/...` 路径，Claude 走 `--plugin-dir`。
 /// - `codex_workspace_skills`：工作空间下每个 skill 目录 → `(WSL 内链接名, /mnt 目标)`，
 ///   Codex 在 `$CODEX_HOME/skills` 下建符号链接（内置 skill 仍走既有的拷贝同步）。
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// 不派生 Debug：`claude_mcp` 里有密钥。
+#[derive(Clone, Default, PartialEq)]
 pub(in super::super) struct WslWorkspaceInjection {
     pub mcp_http_servers: Vec<(String, String)>,
+    pub claude_mcp: WslClaudeMcp,
     pub claude_plugin_dirs: Vec<String>,
     pub codex_workspace_skills: Vec<(String, String)>,
     /// 用来清理本工作空间旧链接的前缀（`ccpanes-ws-<slug>-`）
@@ -29,11 +34,15 @@ impl WslWorkspaceInjection {
         workspace_skill_root: Option<&Path>,
         workspace_name: Option<&str>,
     ) -> Self {
-        let mcp_http_servers = workspace_mcp_servers
+        let allowed_servers: std::collections::BTreeMap<_, _> = workspace_mcp_servers
             .iter()
             .filter(|(name, _)| {
                 !disable_unlisted_mcp_servers || allowed_mcp_server_ids.iter().any(|id| id == *name)
             })
+            .map(|(name, config)| (name.clone(), config.clone()))
+            .collect();
+        let mcp_http_servers = allowed_servers
+            .iter()
             .filter_map(|(name, config)| {
                 config
                     .get("url")
@@ -73,11 +82,26 @@ impl WslWorkspaceInjection {
         };
         Self {
             mcp_http_servers,
+            claude_mcp: WslClaudeMcp {
+                workspace_servers: allowed_servers,
+                ..Default::default()
+            },
             claude_plugin_dirs,
             codex_workspace_skills,
             codex_workspace_link_prefix,
             isolate_mcp: disable_unlisted_mcp_servers,
         }
+    }
+
+    /// 补上 Claude 条目需要的共享远程规格与宿主 stdio 运行器。
+    pub(in super::super) fn with_claude_context(
+        mut self,
+        shared_remote: std::collections::BTreeMap<String, cc_cli_adapters::RemoteMcpSpec>,
+        host_runner: Option<String>,
+    ) -> Self {
+        self.claude_mcp.shared_remote = shared_remote;
+        self.claude_mcp.host_runner = host_runner;
+        self
     }
 }
 
