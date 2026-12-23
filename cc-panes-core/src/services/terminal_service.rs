@@ -6,8 +6,7 @@ use crate::models::{
     LaunchProfileSkillMode, LaunchProviderSelection, McpDelivery, PolicyOutcome,
     ResourcePolicyStatus, SessionResourcePolicy, SshConnectionInfo, StoreCheckpointOutcome,
     TerminalBufferMode, TerminalCheckpoint, TerminalDeltaResize, TerminalExit, TerminalGeometry,
-    TerminalOutput, TerminalOutputFlowStat, TerminalRecoverySnapshot, TerminalReplaySnapshot,
-    WslLaunchInfo,
+    TerminalOutputFlowStat, TerminalRecoverySnapshot, TerminalReplaySnapshot, WslLaunchInfo,
 };
 use crate::pty::{spawn_pty, PtyConfig, PtyProcess, ReaderIoWatch};
 use crate::services::pi_rpc_service::PiManagedStateCleanup;
@@ -49,6 +48,7 @@ mod output;
 mod output_batcher;
 mod output_decode;
 mod output_reader;
+mod output_sink;
 mod pi_rpc_launch;
 mod replay;
 mod resource_policy;

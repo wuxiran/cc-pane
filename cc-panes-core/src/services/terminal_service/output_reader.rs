@@ -10,6 +10,8 @@ pub(super) struct OutputReader {
     pub(super) batch_tx: mpsc::SyncSender<(String, Option<u64>)>,
     pub(super) writer_tx: mpsc::SyncSender<WriterCommand>,
     pub(super) emitter: Arc<dyn EventEmitter>,
+    /// 输出流事件（目前只有 desync）走 sink；状态类事件仍走 emitter。
+    pub(super) sink: Arc<dyn output_sink::OutputSink>,
     pub(super) notifier: Arc<dyn SessionNotifier>,
     pub(super) status: Arc<Mutex<SessionStatus>>,
     pub(super) hook_updated_at: Arc<Mutex<Option<Instant>>>,
@@ -53,6 +55,7 @@ impl OutputReader {
             batch_tx,
             writer_tx: read_writer_tx,
             emitter: read_emitter,
+            sink: read_sink,
             notifier: read_notifier,
             status: read_status,
             hook_updated_at: read_hook_updated_at,
@@ -126,8 +129,7 @@ impl OutputReader {
                     sid,
                     PRODUCER_PAUSE_FAILSAFE.as_secs() * FAILSAFE_TIMEOUTS_BEFORE_DESYNC
                 );
-                let _ =
-                    read_emitter.emit(EV::TERMINAL_DESYNC, serde_json::json!({ "sessionId": sid }));
+                read_sink.desync(&sid);
             }
             if read_cancelled.load(Ordering::Relaxed) {
                 break;
@@ -364,8 +366,7 @@ impl OutputReader {
                                     sid, OUTPUT_BATCH_CHANNEL_CAPACITY
                                 );
                             }
-                            let _ = read_emitter
-                                .emit(EV::TERMINAL_DESYNC, serde_json::json!({ "sessionId": sid }));
+                            read_sink.desync(&sid);
                         }
                         Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
                             warn!(session_id = %sid, "[pty-read] batcher disconnected; reader stopping");

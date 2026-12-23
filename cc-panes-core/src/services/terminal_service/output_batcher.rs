@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct OutputBatcher {
     pub(super) session_id: String,
-    pub(super) emitter: Arc<dyn EventEmitter>,
+    pub(super) sink: Arc<dyn output_sink::OutputSink>,
     pub(super) output_flow: Arc<OutputFlowGate>,
     pub(super) receiver: mpsc::Receiver<(String, Option<u64>)>,
 }
@@ -18,7 +18,7 @@ impl OutputBatcher {
     fn run(self) {
         let Self {
             session_id: batch_sid,
-            emitter: batch_emitter,
+            sink: batch_sink,
             output_flow: batch_flow,
             receiver: batch_rx,
         } = self;
@@ -60,18 +60,12 @@ impl OutputBatcher {
                         let end_seq = batch_end_seq.take();
                         let emitted =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                batch_emitter
-                                    .emit(
-                                        EV::TERMINAL_OUTPUT,
-                                        serde_json::to_value(&TerminalOutput {
-                                            session_id: batch_sid.clone(),
-                                            data: std::mem::take(&mut batch),
-                                            end_seq,
-                                            geometry: batch_flow.take_geometry(),
-                                        })
-                                        .unwrap_or_default(),
-                                    )
-                                    .is_ok()
+                                batch_sink.deliver(
+                                    &batch_sid,
+                                    &batch,
+                                    end_seq,
+                                    batch_flow.take_geometry(),
+                                )
                             }))
                             .unwrap_or(false);
                         note_emitted(&batch_flow, emitted, end_seq);
@@ -85,18 +79,12 @@ impl OutputBatcher {
                         let end_seq = batch_end_seq.take();
                         let emitted =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                batch_emitter
-                                    .emit(
-                                        EV::TERMINAL_OUTPUT,
-                                        serde_json::to_value(&TerminalOutput {
-                                            session_id: batch_sid.clone(),
-                                            data: std::mem::take(&mut batch),
-                                            end_seq,
-                                            geometry: batch_flow.take_geometry(),
-                                        })
-                                        .unwrap_or_default(),
-                                    )
-                                    .is_ok()
+                                batch_sink.deliver(
+                                    &batch_sid,
+                                    &batch,
+                                    end_seq,
+                                    batch_flow.take_geometry(),
+                                )
                             }))
                             .unwrap_or(false);
                         note_emitted(&batch_flow, emitted, end_seq);
@@ -110,18 +98,12 @@ impl OutputBatcher {
                         let end_seq = batch_end_seq.take();
                         let emitted =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                batch_emitter
-                                    .emit(
-                                        EV::TERMINAL_OUTPUT,
-                                        serde_json::to_value(&TerminalOutput {
-                                            session_id: batch_sid.clone(),
-                                            data: batch,
-                                            end_seq,
-                                            geometry: batch_flow.take_geometry(),
-                                        })
-                                        .unwrap_or_default(),
-                                    )
-                                    .is_ok()
+                                batch_sink.deliver(
+                                    &batch_sid,
+                                    &batch,
+                                    end_seq,
+                                    batch_flow.take_geometry(),
+                                )
                             }))
                             .unwrap_or(false);
                         note_emitted(&batch_flow, emitted, end_seq);
