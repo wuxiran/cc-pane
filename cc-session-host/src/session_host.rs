@@ -7,7 +7,9 @@ use super::output_flow::OutputFlowDiagnostics;
 use super::output_observer::OutputObserver;
 use super::output_reader::{OutputReader, OUTPUT_BATCH_CHANNEL_CAPACITY};
 use super::output_sink::OutputSink;
-use super::output_subscribe::{subscription_start, Subscription, SUBSCRIPTION_QUEUE_CAPACITY};
+use super::output_subscribe::{
+    subscription_start, Subscription, SubscriptionEvents, SUBSCRIPTION_QUEUE_CAPACITY,
+};
 use super::plain_output::OutputBuffer;
 use super::replay::{
     ReplayBuffer, DEAD_OUTPUT_MAX_BYTES, DEAD_OUTPUT_MAX_LINES, DEAD_REPLAY_MAX_BYTES,
@@ -571,10 +573,9 @@ impl SessionHost {
             .lock()
             .map_err(|_| anyhow!("replay_buffer lock poisoned"))?;
         // dead 会话不会再有输出：发送端当场丢掉，`events` 立即断开。
-        let (_, events) = mpsc::sync_channel(1);
         Ok(Some(Subscription {
             start: subscription_start(&replay, from_seq),
-            events,
+            events: SubscriptionEvents::disconnected(),
         }))
     }
 

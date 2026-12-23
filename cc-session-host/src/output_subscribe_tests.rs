@@ -72,18 +72,88 @@ fn overflow_drops_whole_chunks_then_marks_desync() {
     // 队列满：整段丢弃并闩住 desync。
     subscribers.publish("c", 3);
     assert_eq!(events.try_recv().unwrap(), chunk("a", 1));
-    // 只空出一个位：desync 标记占掉它，本 chunk 仍跳过——标记之后又丢了一段，
-    // 所以重新闩住。
+    // 闩住期间即使队列有空位也不恢复投递：d 同样跳过，Desync 之前只有丢失点之前的 chunk。
     subscribers.publish("d", 4);
     assert_eq!(events.try_recv().unwrap(), chunk("b", 2));
     assert_eq!(events.try_recv().unwrap(), SubscriptionEvent::Desync);
-    assert!(events.try_recv().is_err());
-    // 有空位后先补标记（d 丢在上一个标记之后），再恢复投递；end_seq 照旧落 chunk 边界。
+    assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Empty));
+    // 消费方取走 Desync 后恢复投递；end_seq 照旧落 chunk 边界。
     subscribers.publish("e", 5);
-    assert_eq!(events.try_recv().unwrap(), SubscriptionEvent::Desync);
     assert_eq!(events.try_recv().unwrap(), chunk("e", 5));
     subscribers.publish("f", 6);
     assert_eq!(events.try_recv().unwrap(), chunk("f", 6));
+}
+
+/// M1：丢的是最后一段输出、之后再无 publish——排空队列后照样看到 Desync。
+#[test]
+fn overflow_on_the_last_chunk_is_observable_without_more_output() {
+    let mut subscribers = OutputSubscribers::default();
+    let events = subscribers.add(2);
+    subscribers.publish("a", 1);
+    subscribers.publish("b", 2);
+    subscribers.publish("c", 3); // 丢弃，此后终端不再输出
+    assert_eq!(events.try_recv().unwrap(), chunk("a", 1));
+    assert_eq!(events.try_recv().unwrap(), chunk("b", 2));
+    assert_eq!(events.try_recv().unwrap(), SubscriptionEvent::Desync);
+    assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    // 阻塞式接收同样不会空等：排空后立刻拿到 Desync。
+    let blocking = subscribers.add(1);
+    subscribers.publish("x", 4);
+    subscribers.publish("y", 5); // 丢弃
+    assert_eq!(
+        blocking.recv_timeout(Duration::from_secs(10)),
+        Ok(chunk("x", 4))
+    );
+    assert_eq!(
+        blocking.recv_timeout(Duration::from_secs(10)),
+        Ok(SubscriptionEvent::Desync)
+    );
+    assert_eq!(
+        blocking.recv_timeout(Duration::from_millis(20)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+}
+
+/// M1：溢出后读线程随即退出（close 丢掉发送端）——先报 Desync，再报断开。
+#[test]
+fn overflow_followed_by_reader_exit_reports_desync_before_disconnect() {
+    let mut subscribers = OutputSubscribers::default();
+    let polled = subscribers.add(1);
+    let blocking = subscribers.add(1);
+    let iterated = subscribers.add(1);
+    subscribers.publish("a", 1);
+    subscribers.publish("b", 2); // 三个都丢弃
+    subscribers.close();
+
+    assert_eq!(polled.try_recv().unwrap(), chunk("a", 1));
+    assert_eq!(polled.try_recv().unwrap(), SubscriptionEvent::Desync);
+    assert_eq!(polled.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+
+    assert_eq!(blocking.recv(), Ok(chunk("a", 1)));
+    assert_eq!(blocking.recv(), Ok(SubscriptionEvent::Desync));
+    assert_eq!(blocking.recv(), Err(mpsc::RecvError));
+
+    assert_eq!(
+        iterated.iter().collect::<Vec<_>>(),
+        vec![chunk("a", 1), SubscriptionEvent::Desync]
+    );
+}
+
+/// replay 锁失败时没有「队列满」在先：阻塞在空队列上的消费方也要被叫醒，且只报一次。
+#[test]
+fn mark_desynced_wakes_an_idle_consumer_once() {
+    let mut subscribers = OutputSubscribers::default();
+    let events = subscribers.add(4);
+    subscribers.mark_desynced();
+    subscribers.publish("lost", 1); // 闩住期间跳过
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(10)),
+        Ok(SubscriptionEvent::Desync)
+    );
+    assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Empty));
+    subscribers.publish("next", 2);
+    assert_eq!(events.try_recv().unwrap(), chunk("next", 2));
 }
 
 #[test]
@@ -98,7 +168,11 @@ fn slow_subscriber_does_not_affect_others() {
         fast.try_iter().collect::<Vec<_>>(),
         vec![chunk("a", 1), chunk("b", 2), chunk("c", 3)]
     );
-    assert_eq!(slow.try_iter().collect::<Vec<_>>(), vec![chunk("a", 1)]);
+    // 慢的那个丢了 b、c：排空后报 Desync，不拖累快的。
+    assert_eq!(
+        slow.try_iter().collect::<Vec<_>>(),
+        vec![chunk("a", 1), SubscriptionEvent::Desync]
+    );
 }
 
 #[test]

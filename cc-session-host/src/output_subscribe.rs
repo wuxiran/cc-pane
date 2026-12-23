@@ -7,9 +7,13 @@
 //! # 契约（同 daemon `ws_emitter` 的 desync 契约）
 //!
 //! - 每个订阅者一个有界队列；读线程只 `try_send`，绝不阻塞。
-//! - 队列满时**整段丢弃**当前 chunk 并闩住 desync——绝不掐断 VT 序列中段。队列有空位后
-//!   先插一条 [`SubscriptionEvent::Desync`]，再恢复投递；消费方收到 desync 应丢弃画面，
-//!   用快照（或带最后见到的 end_seq 重新 `subscribe`）重建。
+//! - 队列满时**整段丢弃**当前 chunk 并闩住 desync——绝不掐断 VT 序列中段。闩是两端共享的
+//!   标志而不是队列里的一条消息：读线程不必等下一个 chunk、也不必等队列有空位，消费方
+//!   ([`SubscriptionEvents`]) 排空闩住之前已入队的 chunk 后，下一次 `recv` / `try_recv`
+//!   就拿到 [`SubscriptionEvent::Desync`]——哪怕丢的是最后一段输出、之后再无输出，或读线程
+//!   随即退出（先报 Desync，再报断开）。闩住期间读线程跳过该订阅者，消费方取走 Desync
+//!   之后才恢复投递，所以 Desync 之前的 chunk 全部早于丢失点。消费方收到 desync 应丢弃
+//!   画面，用快照（或带最后见到的 end_seq 重新 `subscribe`）重建。
 //! - 增量与实时流无缝无重：增量在 replay 锁内算出、订阅者在同一把锁内登记，而读线程
 //!   push 与扇出也在这把锁内完成。所以第一个实时 chunk 的起点恰好是增量的 `end_seq`。
 //! - 读线程退出（进程退出 / kill）时关闭全部订阅：`events` 随即断开。
@@ -18,7 +22,9 @@
 
 use crate::models::TerminalRecoverySnapshot;
 use crate::replay::ReplayBuffer;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 /// 每个订阅者的队列容量。与 WS 层（`ws_emitter.rs` SESSION_CHANNEL_CAPACITY）和合批通道对齐。
 pub const SUBSCRIPTION_QUEUE_CAPACITY: usize = 256;
@@ -46,12 +52,131 @@ pub enum SubscriptionEvent {
 /// [`super::SessionHost::subscribe`] 的结果。`events` 断开即会话输出结束。
 pub struct Subscription {
     pub start: SubscriptionStart,
-    pub events: mpsc::Receiver<SubscriptionEvent>,
+    pub events: SubscriptionEvents,
+}
+
+/// 订阅的接收端：在 mpsc 接收端外面合上共享的 desync 闩（见模块注释）。
+///
+/// 接口与 [`mpsc::Receiver`] 对齐；区别只在闩住时——排空已入队的 chunk 后先给一条
+/// [`SubscriptionEvent::Desync`]，之后才报「空」或「断开」。
+pub struct SubscriptionEvents {
+    rx: mpsc::Receiver<SubscriptionEvent>,
+    desynced: Arc<AtomicBool>,
+}
+
+impl SubscriptionEvents {
+    /// 已断开、无待报 Desync 的接收端（会话不会再有输出）。
+    pub(super) fn disconnected() -> Self {
+        let (_, rx) = mpsc::sync_channel(1);
+        Self {
+            rx,
+            desynced: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// 非阻塞取一条。
+    pub fn try_recv(&self) -> Result<SubscriptionEvent, mpsc::TryRecvError> {
+        // 先读闩再读队列：闩住后读线程不再入队，读到闩时队列里只剩丢失点之前的 chunk，
+        // 此时再见到「空」就说明它们已经取完，可以交出 Desync。
+        let latched = self.desynced.load(Ordering::SeqCst);
+        match self.rx.try_recv() {
+            Ok(event) => Ok(self.observe(event)),
+            Err(mpsc::TryRecvError::Empty) if latched => {
+                self.desynced.store(false, Ordering::SeqCst);
+                Ok(SubscriptionEvent::Desync)
+            }
+            Err(mpsc::TryRecvError::Empty) => Err(mpsc::TryRecvError::Empty),
+            // 发送端已全部丢掉，闩不会再变：有闩先报 Desync，下一次才报断开。
+            Err(mpsc::TryRecvError::Disconnected) => {
+                if self.desynced.swap(false, Ordering::SeqCst) {
+                    Ok(SubscriptionEvent::Desync)
+                } else {
+                    Err(mpsc::TryRecvError::Disconnected)
+                }
+            }
+        }
+    }
+
+    /// 阻塞取一条；断开（且没有待报的 Desync）时 `Err`。
+    pub fn recv(&self) -> Result<SubscriptionEvent, mpsc::RecvError> {
+        loop {
+            match self.try_recv() {
+                Ok(event) => return Ok(event),
+                Err(mpsc::TryRecvError::Disconnected) => return Err(mpsc::RecvError),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            // 队列空且未闩时才阻塞：闩只会在队列满（之后先有 chunk 可取）或 replay 锁
+            // 失败（读线程同时塞一条带内 Desync 唤醒）时出现，阻塞不会错过它。
+            match self.rx.recv() {
+                Ok(event) => return Ok(self.observe(event)),
+                // 断开：回到 try_recv，由它决定先报 Desync 还是断开。
+                Err(mpsc::RecvError) => continue,
+            }
+        }
+    }
+
+    /// 带超时的 [`Self::recv`]。
+    pub fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<SubscriptionEvent, mpsc::RecvTimeoutError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.try_recv() {
+                Ok(event) => return Ok(event),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(mpsc::RecvTimeoutError::Disconnected)
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(event) => return Ok(self.observe(event)),
+                Err(mpsc::RecvTimeoutError::Disconnected) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return self.try_recv().map_err(|error| match error {
+                        mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout,
+                        mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
+                    });
+                }
+            }
+        }
+    }
+
+    /// 取完当前可取的事件（不阻塞），含待报的 Desync。
+    pub fn try_iter(&self) -> impl Iterator<Item = SubscriptionEvent> + '_ {
+        std::iter::from_fn(|| self.try_recv().ok())
+    }
+
+    /// 阻塞迭代，直到断开（断开前会先给出待报的 Desync）。
+    pub fn iter(&self) -> impl Iterator<Item = SubscriptionEvent> + '_ {
+        std::iter::from_fn(|| self.recv().ok())
+    }
+
+    /// 带内 Desync（replay 锁失败时读线程塞的唤醒）也算交出了闩。
+    fn observe(&self, event: SubscriptionEvent) -> SubscriptionEvent {
+        if event == SubscriptionEvent::Desync {
+            self.desynced.store(false, Ordering::SeqCst);
+        }
+        event
+    }
 }
 
 struct Subscriber {
     tx: mpsc::SyncSender<SubscriptionEvent>,
-    desynced: bool,
+    /// 与 [`SubscriptionEvents`] 共享：读线程置位，消费方交出 Desync 时复位。
+    desynced: Arc<AtomicBool>,
+}
+
+impl Subscriber {
+    /// 闩住（只置位，从不阻塞）。
+    fn latch(&self) {
+        self.desynced.store(true, Ordering::SeqCst);
+    }
+
+    fn is_latched(&self) -> bool {
+        self.desynced.load(Ordering::SeqCst)
+    }
 }
 
 /// 一个会话的订阅表（宿主半边持有，读线程扇出）。
@@ -64,15 +189,16 @@ pub struct OutputSubscribers {
 
 impl OutputSubscribers {
     /// 登记一个订阅者（调用方持有 replay 锁，见模块注释）。已关闭时返回已断开的接收端。
-    pub(super) fn add(&mut self, capacity: usize) -> mpsc::Receiver<SubscriptionEvent> {
+    pub(super) fn add(&mut self, capacity: usize) -> SubscriptionEvents {
         let (tx, rx) = mpsc::sync_channel(capacity.max(1));
+        let desynced = Arc::new(AtomicBool::new(false));
         if !self.closed {
             self.subscribers.push(Subscriber {
                 tx,
-                desynced: false,
+                desynced: Arc::clone(&desynced),
             });
         }
-        rx
+        SubscriptionEvents { rx, desynced }
     }
 
     /// 把一个 chunk 扇出给所有订阅者（读线程，持有 replay 锁）。只 try_send。
@@ -81,13 +207,9 @@ impl OutputSubscribers {
             return;
         }
         self.subscribers.retain_mut(|sub| {
-            if sub.desynced {
-                // 先补 desync 标记；补不进说明队列还满，本 chunk 照样整段跳过。
-                match sub.tx.try_send(SubscriptionEvent::Desync) {
-                    Ok(()) => sub.desynced = false,
-                    Err(mpsc::TrySendError::Full(_)) => return true,
-                    Err(mpsc::TrySendError::Disconnected(_)) => return false,
-                }
+            if sub.is_latched() {
+                // 消费方还没取走 Desync：本 chunk 照样整段跳过（流已不连续）。
+                return true;
             }
             match sub.tx.try_send(SubscriptionEvent::Chunk {
                 data: data.to_string(),
@@ -95,7 +217,7 @@ impl OutputSubscribers {
             }) {
                 Ok(()) => true,
                 Err(mpsc::TrySendError::Full(_)) => {
-                    sub.desynced = true;
+                    sub.latch();
                     true
                 }
                 // 消费方已丢掉接收端：顺手清理。
@@ -105,13 +227,19 @@ impl OutputSubscribers {
     }
 
     /// 有一段没能扇出（replay 锁中毒，拿不到 seq）：全部订阅者闩上 desync。
+    ///
+    /// 这里没有「队列满」在先，阻塞在空队列上的消费方不会被 chunk 唤醒，所以顺手塞一条
+    /// 带内 Desync 叫醒它（塞不进说明队列非空，消费方取完自然会看到闩）。
     pub(super) fn mark_desynced(&mut self) {
         for sub in &mut self.subscribers {
-            sub.desynced = true;
+            if !sub.is_latched() {
+                sub.latch();
+                let _ = sub.tx.try_send(SubscriptionEvent::Desync);
+            }
         }
     }
 
-    /// 读线程退出：断开全部订阅，之后的订阅不再登记。
+    /// 读线程退出：断开全部订阅，之后的订阅不再登记。闩在共享标志里，不随发送端丢失。
     pub(super) fn close(&mut self) {
         self.closed = true;
         self.subscribers.clear();
