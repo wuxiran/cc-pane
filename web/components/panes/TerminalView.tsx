@@ -827,7 +827,7 @@ const TerminalView = forwardRef<TerminalViewHandle, TerminalViewProps>(
           onReclaimLease={drivesBackendPty && props.readOnly ? () => requestLeaseReclaim(getMenuSessionId()) : undefined}
           sessionMenu={sessionMenu}
         >
-          <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div className="cc-terminal-gutter relative min-h-0 min-w-0 flex-1 overflow-hidden">
             {/* 这里不要再挂 onContextMenu：原生菜单由外层 TerminalContextMenu（Radix）打开时
                 preventDefault 压制；这里 stopPropagation 或 preventDefault 都会让 Radix 不开菜单。 */}
             <div
