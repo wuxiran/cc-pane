@@ -117,3 +117,7 @@ impl OutputBatcher {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "output_batcher_tests.rs"]
+mod tests;

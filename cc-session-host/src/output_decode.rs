@@ -176,3 +176,7 @@ pub fn decode_terminal_output(bytes: &[u8]) -> String {
     let (decoded, _, _) = encoding_rs::GBK.decode(bytes);
     decoded.into_owned()
 }
+
+#[cfg(test)]
+#[path = "output_decode_tests.rs"]
+mod tests;

@@ -33,7 +33,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 // 只给测试用（`use super::*`）：宿主搬走后生产代码不再直接用到这些名字。
 #[cfg(test)]
-use crate::models::{TerminalBufferMode, TerminalDeltaResize, TerminalGeometry};
+use crate::models::TerminalBufferMode;
 #[cfg(test)]
 use crate::pty::ReaderIoWatch;
 #[cfg(test)]
@@ -47,8 +47,8 @@ use uuid::Uuid;
 mod create_session;
 mod exit_hook;
 mod extra_mcp;
-// 会话宿主（PTY 字节流层）：只依赖 cc-pty / std / 少量 models，见模块文档。
-pub(super) mod host;
+// 会话宿主（PTY 字节流层）：独立 crate cc-session-host，只依赖 cc-pty / std，见其 crate 文档。
+pub(super) use cc_session_host as host;
 mod input;
 mod launch_command;
 mod launch_lifecycle;

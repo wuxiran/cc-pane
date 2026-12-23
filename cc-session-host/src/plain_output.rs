@@ -32,7 +32,7 @@ struct Screen {
 }
 
 impl OutputBuffer {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn new(max_lines: usize, max_bytes: usize) -> Self {
         Self::with_size(max_lines, max_bytes, 120, 30)
     }

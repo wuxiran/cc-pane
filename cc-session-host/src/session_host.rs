@@ -379,8 +379,8 @@ impl SessionHost {
         }))
     }
 
-    /// 测试用：直接摆放 / 检查 dead_buffers 条目。
-    #[cfg(test)]
+    /// 测试用：直接摆放 / 检查 dead_buffers 条目（下游测试经 `test-util` feature 使用）。
+    #[cfg(any(test, feature = "test-util"))]
     pub fn lock_dead_buffers(&self) -> MutexGuard<'_, HashMap<String, DeadBufferEntry>> {
         self.dead_buffers.lock().unwrap_or_else(|e| e.into_inner())
     }
