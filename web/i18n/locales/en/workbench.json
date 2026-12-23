@@ -80,7 +80,9 @@
       "failed": "Link failed: {{message}}"
     }
   },
-  "search": "Search tasks",
+  "search": "Search tasks, workspaces, projects, layouts",
+  "searchCount_one": "{{count}} hit",
+  "searchCount_other": "{{count}} hits",
   "searchNoMatch": "No matching task",
   "newTask": "New task",
   "inDock": {
