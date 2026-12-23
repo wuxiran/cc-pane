@@ -15,6 +15,7 @@
 - **Windows 崩溃日志可以还原**：`crash.log` 记录每一帧的模块和偏移，发布页附带对应的符号包。
 - **免确认的 Codex worker** 不再停在其他 MCP 的工具确认框上。
 - **磁盘清理显示真正能腾出的空间**：pnpm 的 `node_modules` 这类通过 APFS 克隆或硬链接共用的数据，不再算进可清理的大小。
+- 在 WSL 里启动的 Claude Code 现在能拿到和本机启动一样的工作空间 / 项目层与共享 MCP：远程 server 保留请求头和 SSE，stdio 型 server（如 `npx …` 或 Windows 上的 `.exe`）经 WSL 互操作在 Windows 上运行。以前只有 HTTP 型能进去，而且不带请求头。需要开着 WSL 互操作；WSL 里的 Codex 和 OpenCode 不变。
 
 ### 新增
 
@@ -24,10 +25,6 @@
 ### 变更
 
 - **机器缓存搬出项目**：本地历史快照、会话日志、CLI hooks 状态，以及不属于任何工作空间的项目的 plan 归档，从 `<项目>/.ccpanes/.cache/` 改存 CC-Panes 数据目录（`~/.cc-panes/project-cache/<名称>-<哈希>/`）。项目放在群晖 Drive、iCloud 云盘、Dropbox、OneDrive、Google Drive 里时，不会再有几万个快照文件压给同步客户端。升级时不搬旧文件（那会把所有云端占位文件逐个下载下来）：升级前记录的历史照常显示，原地只读。确认不再需要后，可以在本地历史面板点「清理项目内旧缓存」删掉旧副本。交给 CLI 的外置长 prompt 和 Cursor 交接文件仍留在项目里（CLI 可能只能读项目目录），旧的 prompt 文件现在 7 天后自动清理。
-
-### 修复
-
-- 在 WSL 里启动的 Claude Code 现在能拿到和本机启动一样的工作空间 / 项目层与共享 MCP：远程 server 保留请求头和 SSE，stdio 型 server（如 `npx …` 或 Windows 上的 `.exe`）经 WSL 互操作在 Windows 上运行。以前只有 HTTP 型能进去，而且不带请求头。需要开着 WSL 互操作；WSL 里的 Codex 和 OpenCode 不变。
 
 ## 0.13.12 - 2026-12-20
 
