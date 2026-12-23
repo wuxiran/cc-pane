@@ -21,6 +21,8 @@ describe("feature translations loaded with lazy components", () => {
     await import("./forkReviewResources");
     const zh = i18n.getFixedT("zh-CN", "panes");
     const en = i18n.getFixedT("en", "panes");
+    expect(zh("forkWorktreeWslDescription")).toContain("WSL 发行版内的 Git");
+    expect(en("forkWorktreeWslDescription")).toContain("Git inside the WSL distro");
     expect(zh("forkReviewPartialConflict")).toContain("单独的代码片段");
     expect(en("forkReviewPartialConflict")).toContain("individual hunks");
     expect(zh("forkReviewPreviewTruncated", { count: 2000 })).toContain("2000 行");

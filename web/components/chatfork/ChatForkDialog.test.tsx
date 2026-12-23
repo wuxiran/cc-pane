@@ -35,4 +35,18 @@ describe("ChatForkDialog", () => {
     );
     expect(close).not.toHaveBeenCalled();
   });
+  it("explains the WSL worktree and translates coded failures", async () => {
+    const failure = {
+      code: "FORK_WSL_GIT_MISSING", message: "raw", params: { distro: "Ubuntu" },
+    };
+    render(<ChatForkDialog open wsl onOpenChange={vi.fn()} onFork={vi.fn().mockRejectedValue(failure)} />);
+    const user = userEvent.setup();
+    expect(screen.getByText(i18n.t("forkWorktreeWslDescription", { ns: "panes" }))).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: t("forkWorktree") }));
+    await user.click(screen.getByRole("button", { name: t("forkChat") }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      i18n.t("FORK_WSL_GIT_MISSING", { ns: "errors", distro: "Ubuntu" }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Ubuntu");
+  });
 });

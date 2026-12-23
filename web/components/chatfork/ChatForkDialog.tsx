@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { getErrorMessage } from "@/utils";
+import { translateError } from "@/utils/errorTranslation";
 import type { ChatForkMode } from "@/services/chatForkService";
 
 interface Props {
@@ -17,6 +17,8 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   onFork: (mode: ChatForkMode) => Promise<void>;
   allowWorktree?: boolean;
+  /** 源会话在 WSL 里：工作树建在发行版内，且没有分叉比较。 */
+  wsl?: boolean;
 }
 
 export default function ChatForkDialog({
@@ -24,6 +26,7 @@ export default function ChatForkDialog({
   onOpenChange,
   onFork,
   allowWorktree = true,
+  wsl = false,
 }: Props) {
   const { t } = useTranslation("panes");
   const [mode, setMode] = useState<ChatForkMode>("same-directory");
@@ -36,7 +39,7 @@ export default function ChatForkDialog({
       await onFork(mode);
       onOpenChange(false);
     } catch (error) {
-      setError(getErrorMessage(error));
+      setError(translateError(error));
     } finally {
       setBusy(false);
     }
@@ -79,9 +82,11 @@ export default function ChatForkDialog({
           </label>
           <p className="text-xs text-[var(--app-text-secondary)]">
             {t(
-              allowWorktree
-                ? "forkWorktreeDescription"
-                : "forkWorktreeLocalOnly",
+              !allowWorktree
+                ? "forkWorktreeLocalOnly"
+                : wsl
+                  ? "forkWorktreeWslDescription"
+                  : "forkWorktreeDescription",
             )}
           </p>
         </fieldset>

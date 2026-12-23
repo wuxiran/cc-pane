@@ -28,6 +28,9 @@ impl ForkReviewService {
     }
 
     pub fn prepare(&self, request: PrepareChatForkRequest) -> AppResult<PreparedChatFork> {
+        if let Some(wsl) = &request.wsl {
+            return prepare_in_wsl(&request, wsl);
+        }
         let source = Path::new(&request.cwd);
         if !source.is_absolute() || !source.is_dir() {
             return Err(AppError::coded(
@@ -42,6 +45,7 @@ impl ForkReviewService {
                 cwd: request.cwd,
                 record: None,
                 unavailable_reason: Some("Code comparison requires a Git repository".into()),
+                wsl: None,
             });
         }
         // Reject unsupported source trees and unavailable storage before adding
@@ -97,6 +101,7 @@ impl ForkReviewService {
             cwd,
             record: Some(record),
             unavailable_reason: None,
+            wsl: None,
         })
     }
 
@@ -182,6 +187,30 @@ impl ForkReviewService {
         }
         Ok((parent, child))
     }
+}
+
+/// WSL 源：只建 worktree，不存审阅基线——快照与采纳都用宿主 git，读不了发行版里的仓库。
+fn prepare_in_wsl(
+    request: &PrepareChatForkRequest,
+    wsl: &ForkWslSource,
+) -> AppResult<PreparedChatFork> {
+    if request.mode != ForkReviewMode::Worktree {
+        return Err(AppError::coded(
+            "FORK_INVALID_REQUEST",
+            "Same-directory WSL forks need no preparation",
+        ));
+    }
+    let fork =
+        WorktreeService::new().fork_chat_worktree_in_wsl(wsl.distro.as_deref(), &request.cwd)?;
+    Ok(PreparedChatFork {
+        cwd: fork.host_cwd,
+        record: None,
+        unavailable_reason: Some("Code comparison is not available for WSL forks".into()),
+        wsl: Some(ForkWslTarget {
+            distro: fork.distro,
+            remote_path: fork.guest_cwd,
+        }),
+    })
 }
 
 fn retained_worktree_error(cwd: &str, error: AppError) -> AppError {

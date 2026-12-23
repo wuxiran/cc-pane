@@ -16,6 +16,7 @@
 ### Added
 
 - **Claude subscription usage** (5-hour and weekly windows) in the status bar. A status line you configured yourself keeps working.
+- Forking a Claude Code or Codex terminal that runs in WSL can now create a separate Git worktree, like local forks. Git inside the same distro creates it next to the project, uncommitted changes included, and the forked session starts there. Failures are explained in the dialog and undone. Comparing fork results is still local-only.
 
 ### Changed
 

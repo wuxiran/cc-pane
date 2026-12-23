@@ -67,6 +67,7 @@ impl Fixture {
                 source_session_id: None,
                 title: None,
                 engine_id: None,
+                wsl: None,
             })
             .unwrap()
             .record

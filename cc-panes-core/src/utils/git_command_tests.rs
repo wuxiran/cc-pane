@@ -178,3 +178,27 @@ fn test_output_with_timeout_expires() {
     let err = result.unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
 }
+
+#[cfg(unix)]
+#[test]
+fn stdin_input_reaches_the_command_and_does_not_defeat_the_timeout() {
+    // 大于管道缓冲，确认写端不阻塞读端。
+    let input = vec![b'x'; 300_000];
+    let output = output_with_stdin(
+        &mut Command::new("cat"),
+        input.clone(),
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    assert_eq!(output.stdout, input);
+
+    let started = Instant::now();
+    let error = output_with_stdin(
+        Command::new("sleep").arg("30"),
+        input,
+        Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}

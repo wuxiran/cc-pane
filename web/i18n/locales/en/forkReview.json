@@ -36,6 +36,7 @@
   "forkSameDirectory": "Fork in the current directory",
   "forkWorktree": "Fork into a new Git worktree",
   "forkWorktreeDescription": "The worktree includes uncommitted changes and non-ignored new files. Requires a local Git repository with a commit.",
-  "forkWorktreeLocalOnly": "Worktree forks are currently available for local projects.",
+  "forkWorktreeWslDescription": "Git inside the WSL distro creates the worktree in <project>-worktrees, next to the project, with your uncommitted changes and non-ignored new files. Requires a repository with a commit. Comparing and adopting fork results is not available for WSL; review, merge and remove the worktree with Git inside WSL.",
+  "forkWorktreeLocalOnly": "Worktree forks are available for local and WSL projects.",
   "forkCreating": "Creating…"
 }
