@@ -13,22 +13,21 @@ impl TerminalService {
         policy: SessionResourcePolicy,
     ) -> AppResult<ResourcePolicyStatus> {
         let (process, status, pid, runtime_kind, wsl_distro) = {
-            let sessions = self
-                .sessions
-                .lock()
+            let tables = self
+                .lock_session_tables()
                 .map_err(|_| AppError::from("sessions lock poisoned"))?;
-            let Some(session) = sessions.get(session_id) else {
+            let Some((session, meta)) = tables.get(session_id) else {
                 return Err(AppError::NotFound(format!(
                     "Session not found: {session_id}"
                 )));
             };
-            let status = *session.status.lock().unwrap_or_else(|e| e.into_inner());
+            let status = *meta.status.lock().unwrap_or_else(|e| e.into_inner());
             (
                 Arc::clone(&session.process),
                 status,
                 session.process.pid(),
-                session.runtime_kind.clone(),
-                session.wsl_distro.clone(),
+                meta.runtime_kind.clone(),
+                meta.wsl_distro.clone(),
             )
         };
         let outcome = match process.set_resource_policy(&policy) {
@@ -93,17 +92,16 @@ impl TerminalService {
             return Ok(false);
         }
         let Some((process, status, pid, runtime_kind, wsl_distro)) = ({
-            let sessions = self
-                .sessions
-                .lock()
+            let tables = self
+                .lock_session_tables()
                 .map_err(|_| AppError::from("sessions lock poisoned"))?;
-            sessions.get(session_id).map(|session| {
+            tables.get(session_id).map(|(session, meta)| {
                 (
                     Arc::clone(&session.process),
-                    *session.status.lock().unwrap_or_else(|e| e.into_inner()),
+                    *meta.status.lock().unwrap_or_else(|e| e.into_inner()),
                     session.process.pid(),
-                    session.runtime_kind.clone(),
-                    session.wsl_distro.clone(),
+                    meta.runtime_kind.clone(),
+                    meta.wsl_distro.clone(),
                 )
             })
         }) else {

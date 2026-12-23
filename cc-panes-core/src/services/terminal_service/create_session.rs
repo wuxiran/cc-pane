@@ -492,7 +492,7 @@ impl TerminalService {
         // 状态追踪
         let io = self.new_session_io(&session_id, cols, rows, is_ssh_session);
         let _ = job_memory_emit_ctx.set(JobMemoryEmitContext {
-            status: Arc::clone(&io.status),
+            status: Arc::clone(&io.meta.status),
             pid: process.pid(),
             runtime_kind: runtime_kind.to_string(),
             wsl_distro: effective_wsl_distro.clone(),
@@ -503,24 +503,17 @@ impl TerminalService {
             self.insert_launched_session(
                 launch_id,
                 &session_id,
-                TerminalSession {
+                io.host
+                    .into_host_session(Arc::clone(&process), writer_tx.clone()),
+                SessionMeta {
                     launch_id: launch_id.map(str::to_string),
                     project_path: project_path.to_string(),
                     runtime_kind: runtime_kind.to_string(),
                     wsl_distro: effective_wsl_distro.clone(),
                     cli_tool,
-                    process: Arc::clone(&process),
-                    writer_tx: writer_tx.clone(),
-                    status: io.status,
-                    hook_updated_at: io.hook_updated_at,
-                    exit_code: io.exit_code,
-                    last_output_at: io.last_output_at,
-                    cancelled: io.cancelled,
-                    output_buffer: io.output_buffer,
-                    replay_buffer: io.replay_buffer,
-                    paste_ready: io.paste_ready,
-                    output_flow: io.output_flow,
-                    reader_watch: io.reader_watch,
+                    status: io.meta.status,
+                    hook_updated_at: io.meta.hook_updated_at,
+                    paste_ready: io.meta.paste_ready,
                     managed_pi_state_cleanup: managed_pi_state_cleanup.clone(),
                     managed_wsl_pi_state_cleanup: managed_wsl_pi_state_cleanup.clone(),
                 },
@@ -534,8 +527,8 @@ impl TerminalService {
             None => register(),
         };
         if let Err(error) = registered {
-            if let Ok(mut sessions) = self.sessions.lock() {
-                sessions.remove(&session_id);
+            if let Ok(mut tables) = self.lock_session_tables() {
+                tables.remove(&session_id);
             }
             if let Some(cleanup) = managed_pi_state_cleanup.as_ref() {
                 cleanup.cleanup();
@@ -556,21 +549,26 @@ impl TerminalService {
             &scope,
             SpawnedSession {
                 session_id: session_id.clone(),
-                issued_session_id,
-                process,
-                reader,
-                writer_tx,
-                io,
                 emitter,
-                notifier,
-                wsl_distro: effective_wsl_distro,
-                ssh_auth_runtime,
-                launch_started_at,
-                wsl_rollout_cwd,
-                login_account_dir,
-                resume_diag,
-                pi_state_cleanup: managed_pi_state_cleanup,
-                wsl_pi_state_cleanup: managed_wsl_pi_state_cleanup,
+                host: SpawnedHost {
+                    process,
+                    reader,
+                    writer_tx,
+                    io: io.host,
+                },
+                meta: SpawnedMeta {
+                    issued_session_id,
+                    io: io.meta,
+                    notifier,
+                    wsl_distro: effective_wsl_distro,
+                    ssh_auth_runtime,
+                    launch_started_at,
+                    wsl_rollout_cwd,
+                    login_account_dir,
+                    resume_diag,
+                    pi_state_cleanup: managed_pi_state_cleanup,
+                    wsl_pi_state_cleanup: managed_wsl_pi_state_cleanup,
+                },
             },
         )?;
         launch_guard.disarm();
