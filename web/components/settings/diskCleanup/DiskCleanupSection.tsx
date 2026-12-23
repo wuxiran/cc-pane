@@ -7,9 +7,10 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { isLowDiskReminderEnabled, setLowDiskReminderEnabled } from "@/lib/lowDiskReminder";
 import { useDiskCleanupStore, type CleanFailure } from "@/stores/useDiskCleanupStore";
 import { formatSize } from "@/utils/format";
-import { SettingsBlock, SettingsHint, SettingsRow, SettingsSection } from "../layout";
+import { SettingsBlock, SettingsHint, SettingsRow, SettingsSection, SettingsSwitchRow } from "../layout";
 import DiskProjectRow from "./DiskProjectRow";
 import { buildProjectViews, buildVolumeViews, sumBytes, type VolumeView } from "./diskCleanupView";
 
@@ -17,6 +18,7 @@ export default function DiskCleanupSection() {
   const { t } = useTranslation("settings");
   const state = useDiskCleanupStore();
   const [confirming, setConfirming] = useState(false);
+  const [reminder, setReminder] = useState(isLowDiskReminderEnabled);
   const projects = useMemo(
     () => buildProjectViews(state.projects, state.usage, state.unmeasured),
     [state.projects, state.usage, state.unmeasured],
@@ -67,6 +69,16 @@ export default function DiskCleanupSection() {
           ) : null}
         </SettingsRow>
         {volumes.map((volume) => <VolumeRow key={volume.mount} volume={volume} />)}
+        <SettingsSwitchRow
+          id="disk-cleanup-reminder"
+          title={t("diskCleanup.lowDisk.setting")}
+          description={t("diskCleanup.lowDisk.settingDesc")}
+          checked={reminder}
+          onCheckedChange={(enabled) => {
+            setLowDiskReminderEnabled(enabled);
+            setReminder(enabled);
+          }}
+        />
       </SettingsSection>
 
       {scanned ? (

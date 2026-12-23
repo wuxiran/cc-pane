@@ -12,7 +12,7 @@ use crate::models::disk_cleanup::{
 };
 use parking_lot::Mutex;
 use scan::Found;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use sysinfo::Disks;
@@ -101,6 +101,21 @@ impl DiskCleanupService {
 
     pub fn volumes(&self) -> Vec<DiskVolume> {
         volumes()
+    }
+
+    /// 家目录和这些路径所在的磁盘。只看相关的盘：安装镜像这类挂载永远是「满」的。
+    pub fn volumes_of(&self, paths: &[String]) -> Vec<DiskVolume> {
+        let mut volumes = volumes();
+        let used = paths
+            .iter()
+            .filter(|path| !path.starts_with(r"\\"))
+            .map(PathBuf::from)
+            .chain(dirs::home_dir())
+            .filter_map(|path| dunce::canonicalize(path).ok())
+            .filter_map(|path| volume_of(&path, &volumes))
+            .collect::<HashSet<_>>();
+        volumes.retain(|volume| used.contains(&volume.mount));
+        volumes
     }
 
     fn known(&self, path: &str) -> Option<Found> {

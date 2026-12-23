@@ -88,3 +88,24 @@ pub async fn get_disk_volumes(
     let service = service.inner().clone();
     blocking(move || service.volumes()).await
 }
+
+/// 家目录和已登记本机项目所在的磁盘，供「磁盘快满」提醒使用。
+#[tauri::command]
+pub async fn get_project_disk_volumes(
+    service: State<'_, Arc<DiskCleanupService>>,
+    workspaces: State<'_, Arc<WorkspaceService>>,
+) -> AppResult<Vec<DiskVolume>> {
+    let service = service.inner().clone();
+    let workspaces = workspaces.inner().clone();
+    blocking(move || {
+        let paths = workspaces
+            .list_workspaces()?
+            .into_iter()
+            .flat_map(|workspace| workspace.projects)
+            .filter(|project| project.ssh.is_none())
+            .map(|project| project.path)
+            .collect::<Vec<_>>();
+        Ok(service.volumes_of(&paths))
+    })
+    .await?
+}
