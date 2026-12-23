@@ -18,12 +18,15 @@
 //!   push 与扇出也在这把锁内完成。所以第一个实时 chunk 的起点恰好是增量的 `end_seq`。
 //! - 读线程退出（进程退出 / kill）时关闭全部订阅：`events` 随即断开。
 //!
-//! 锁顺序：会话内 replay 锁 → 订阅表锁。
+//! - 消费方丢掉 [`SubscriptionEvents`] 即注销（按订阅 id 从表里摘掉），空闲会话上反复
+//!   订阅 / 退订不会攒下失效订阅者；新订阅登记时也顺手清理接收端已不在的条目。
+//!
+//! 锁顺序：会话内 replay 锁 → 订阅表锁。注销只拿订阅表锁，绝不碰 replay 锁。
 
 use crate::models::TerminalRecoverySnapshot;
 use crate::replay::ReplayBuffer;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// 每个订阅者的队列容量。与 WS 层（`ws_emitter.rs` SESSION_CHANNEL_CAPACITY）和合批通道对齐。
@@ -62,6 +65,30 @@ pub struct Subscription {
 pub struct SubscriptionEvents {
     rx: mpsc::Receiver<SubscriptionEvent>,
     desynced: Arc<AtomicBool>,
+    /// 登记在哪张表、哪个 id 下；drop 时据此注销。未登记（会话已关闭）时为 `None`。
+    registration: Option<Registration>,
+}
+
+struct Registration {
+    id: u64,
+    /// 弱引用：订阅端不延长会话订阅表的寿命。
+    table: Weak<Mutex<OutputSubscribers>>,
+}
+
+impl Drop for SubscriptionEvents {
+    fn drop(&mut self) {
+        let Some(Registration { id, table }) = self.registration.take() else {
+            return;
+        };
+        let Some(table) = table.upgrade() else {
+            return;
+        };
+        // 只锁订阅表（不碰 replay），锁序 replay → subscribers 不变。
+        table
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id);
+    }
 }
 
 impl SubscriptionEvents {
@@ -71,6 +98,7 @@ impl SubscriptionEvents {
         Self {
             rx,
             desynced: Arc::new(AtomicBool::new(false)),
+            registration: None,
         }
     }
 
@@ -163,6 +191,7 @@ impl SubscriptionEvents {
 }
 
 struct Subscriber {
+    id: u64,
     tx: mpsc::SyncSender<SubscriptionEvent>,
     /// 与 [`SubscriptionEvents`] 共享：读线程置位，消费方交出 Desync 时复位。
     desynced: Arc<AtomicBool>,
@@ -177,6 +206,11 @@ impl Subscriber {
     fn is_latched(&self) -> bool {
         self.desynced.load(Ordering::SeqCst)
     }
+
+    /// 接收端（[`SubscriptionEvents`]）还在：它持有另一份闩。
+    fn has_receiver(&self) -> bool {
+        Arc::strong_count(&self.desynced) > 1
+    }
 }
 
 /// 一个会话的订阅表（宿主半边持有，读线程扇出）。
@@ -185,20 +219,58 @@ pub struct OutputSubscribers {
     subscribers: Vec<Subscriber>,
     /// 读线程已退出：之后的订阅只拿起点，`events` 立即断开。
     closed: bool,
+    next_id: u64,
+}
+
+/// 在会话订阅表里登记一个订阅者，返回 drop 即注销的接收端（调用方持有 replay 锁）。
+pub(super) fn register(
+    subscribers: &Arc<Mutex<OutputSubscribers>>,
+    capacity: usize,
+) -> SubscriptionEvents {
+    let mut events = subscribers
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .add(capacity);
+    // 订阅表锁已释放后才挂上注销句柄：`events` 绝不会在持锁时 drop。
+    if let Some(registration) = events.registration.as_mut() {
+        registration.table = Arc::downgrade(subscribers);
+    }
+    events
 }
 
 impl OutputSubscribers {
     /// 登记一个订阅者（调用方持有 replay 锁，见模块注释）。已关闭时返回已断开的接收端。
+    ///
+    /// 返回的接收端还没挂注销句柄（drop 不注销）；宿主走 [`register`]。
     pub(super) fn add(&mut self, capacity: usize) -> SubscriptionEvents {
         let (tx, rx) = mpsc::sync_channel(capacity.max(1));
         let desynced = Arc::new(AtomicBool::new(false));
+        let mut registration = None;
         if !self.closed {
+            // 空闲会话没有 publish 来清理：登记时顺手摘掉接收端已不在的条目。
+            self.subscribers.retain(Subscriber::has_receiver);
+            let id = self.next_id;
+            self.next_id += 1;
             self.subscribers.push(Subscriber {
+                id,
                 tx,
                 desynced: Arc::clone(&desynced),
             });
+            registration = Some(Registration {
+                id,
+                table: Weak::new(),
+            });
         }
-        SubscriptionEvents { rx, desynced }
+        SubscriptionEvents {
+            rx,
+            desynced,
+            registration,
+        }
+    }
+
+    /// 注销一个订阅者（接收端 drop）。只动订阅表。
+    fn remove(&mut self, id: u64) {
+        self.subscribers.retain(|sub| sub.id != id);
     }
 
     /// 把一个 chunk 扇出给所有订阅者（读线程，持有 replay 锁）。只 try_send。

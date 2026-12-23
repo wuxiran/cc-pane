@@ -1,4 +1,6 @@
-use super::{subscription_start, OutputSubscribers, SubscriptionEvent, SubscriptionStart};
+use super::{
+    register, subscription_start, OutputSubscribers, SubscriptionEvent, SubscriptionStart,
+};
 use crate::models::TerminalGeometry;
 use crate::replay::ReplayBuffer;
 use crate::{FlowMode, HostIo, OutputSink, SessionHost, SpawnSpec};
@@ -6,7 +8,7 @@ use anyhow::Result;
 use cc_pty::PtyProcess;
 use std::io::Read;
 use std::process::ExitStatus;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn replay_with(chunks: &[&str], max_bytes: usize) -> ReplayBuffer {
@@ -193,6 +195,60 @@ fn dropped_receivers_are_pruned_and_close_disconnects() {
         late.recv().is_err(),
         "subscribing after close is disconnected"
     );
+}
+
+/// L2：接收端 drop 即注销，不必等下一次 publish / 读线程退出。
+#[test]
+fn dropping_the_receiver_unregisters_without_a_publish() {
+    let subscribers = Arc::new(Mutex::new(OutputSubscribers::default()));
+    let first = register(&subscribers, 4);
+    let second = register(&subscribers, 4);
+    assert_eq!(subscribers.lock().unwrap().len(), 2);
+    drop(first);
+    assert_eq!(subscribers.lock().unwrap().len(), 1);
+    // 留下的那个照常收。
+    subscribers.lock().unwrap().publish("a", 1);
+    assert_eq!(second.try_recv().unwrap(), chunk("a", 1));
+    drop(second);
+    assert_eq!(subscribers.lock().unwrap().len(), 0);
+
+    // 表已关闭时没登记，drop 也不会出错。
+    subscribers.lock().unwrap().close();
+    drop(register(&subscribers, 4));
+    assert_eq!(subscribers.lock().unwrap().len(), 0);
+}
+
+/// L2：登记新订阅时清理接收端已不在的条目（即使它没走注销句柄）。
+#[test]
+fn adding_a_subscriber_prunes_receivers_that_are_gone() {
+    let mut subscribers = OutputSubscribers::default();
+    for _ in 0..10 {
+        drop(subscribers.add(4));
+    }
+    let kept = subscribers.add(4);
+    assert_eq!(subscribers.len(), 1);
+    subscribers.publish("a", 1);
+    assert_eq!(kept.try_recv().unwrap(), chunk("a", 1));
+}
+
+/// L2：空闲会话（没有输出、没有 publish）上反复订阅 / 退订，订阅表不增长。
+#[test]
+fn repeated_subscribe_and_drop_on_an_idle_session_stays_bounded() {
+    let host = SessionHost::new();
+    let io = HostIo::new("idle", 80, 24, 1 << 20, FlowMode::Disabled);
+    let subscribers = io.subscribers.clone();
+    let (writer_tx, _writer_rx) = mpsc::sync_channel(1);
+    host.lock_sessions_recover().insert(
+        "idle".into(),
+        io.into_host_session(Arc::new(ExitedProcess), writer_tx),
+    );
+    let kept = host.subscribe("idle", 0).unwrap().expect("live session");
+    for _ in 0..1_000 {
+        drop(host.subscribe("idle", 0).unwrap().expect("live session"));
+    }
+    assert_eq!(subscribers.lock().unwrap().len(), 1);
+    drop(kept);
+    assert_eq!(subscribers.lock().unwrap().len(), 0);
 }
 
 // ---------- 端到端：真的读线程 push + 扇出 ----------

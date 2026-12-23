@@ -8,7 +8,7 @@ use super::output_observer::OutputObserver;
 use super::output_reader::{OutputReader, OUTPUT_BATCH_CHANNEL_CAPACITY};
 use super::output_sink::OutputSink;
 use super::output_subscribe::{
-    subscription_start, Subscription, SubscriptionEvents, SUBSCRIPTION_QUEUE_CAPACITY,
+    self, subscription_start, Subscription, SubscriptionEvents, SUBSCRIPTION_QUEUE_CAPACITY,
 };
 use super::plain_output::OutputBuffer;
 use super::replay::{
@@ -560,10 +560,7 @@ impl SessionHost {
                 .lock()
                 .map_err(|_| anyhow!("replay_buffer lock poisoned"))?;
             let start = subscription_start(&replay, from_seq);
-            let events = subscribers
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .add(capacity);
+            let events = output_subscribe::register(&subscribers, capacity);
             return Ok(Some(Subscription { start, events }));
         }
         let Some(replay_arc) = self.find_replay_buffer(session_id)? else {
