@@ -631,7 +631,6 @@ use crate::models::shared_mcp::{BridgeMode, SharedMcpServerConfig};
 use crate::services::{ProjectCliHooksService, ProviderService, SettingsService};
 use crate::utils::orchestrator_manifest::ORCHESTRATOR_MANIFEST_FILE;
 use crate::utils::AppPaths;
-use std::io;
 
 #[test]
 fn create_session_outcome_exposes_provider_default_model() {
@@ -1608,57 +1607,7 @@ fn should_issue_session_id_follows_adapter_capability() {
     }
 }
 
-/// `echo` = 「真 cooked（ECHO && ICANON）」。`None` 表示无从判断——非 Unix /
-/// SSH 通道就是这种，
-/// 抑制逻辑此时必须放行，不能拿"不知道"当"回显开着"。
-#[derive(Default)]
-struct FakePtyProcess {
-    echo: Option<bool>,
-    kill_fails: bool,
-}
-
-impl PtyProcess for FakePtyProcess {
-    fn resize(&self, _cols: u16, _rows: u16) -> Result<()> {
-        Ok(())
-    }
-
-    fn pid(&self) -> u32 {
-        1
-    }
-
-    fn wait(&self) -> Result<std::process::ExitStatus> {
-        Err(anyhow!("fake process does not wait"))
-    }
-
-    fn kill(&self) -> Result<()> {
-        if self.kill_fails {
-            return Err(anyhow!("kill refused"));
-        }
-        Ok(())
-    }
-
-    fn cooked_echo_enabled(&self) -> Option<bool> {
-        self.echo
-    }
-}
-
-struct RecordingWriter {
-    writes: Arc<Mutex<Vec<String>>>,
-}
-
-impl Write for RecordingWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.writes
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(String::from_utf8_lossy(buf).to_string());
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
+use super::test_session_tests::{FakePtyProcess, TestSession};
 
 pub(super) fn terminal_service_for_test() -> (Arc<TerminalService>, tempfile::TempDir) {
     terminal_service_for_test_with_registry(Arc::new(CliToolRegistry::new()))
@@ -2115,16 +2064,16 @@ fn kill_and_confirm_needs_a_successful_kill_and_an_observed_exit() {
         KillConfirmation::Exited(137)
     );
 
-    install_recording_session(&service, "refused", Arc::new(Mutex::new(Vec::new())));
-    {
-        let mut sessions = service.sessions.lock().unwrap();
-        let session = sessions.get_mut("refused").unwrap();
-        session.process = Arc::new(FakePtyProcess {
+    TestSession::recording(Arc::new(Mutex::new(Vec::new())))
+        .process(Arc::new(FakePtyProcess {
             kill_fails: true,
             ..Default::default()
-        });
-        *session.exit_code.lock().unwrap() = Some(0);
-    }
+        }))
+        .install(&service, "refused");
+    *service.sessions.lock().unwrap()["refused"]
+        .exit_code
+        .lock()
+        .unwrap() = Some(0);
     let refused = service
         .kill_and_confirm("refused", KillReason::LaunchTimeout, within)
         .unwrap();
@@ -2424,40 +2373,12 @@ fn install_recording_session_full(
     pty_echo: Option<bool>,
     session_cli_tool: CliTool,
 ) {
-    let writer_tx =
-        spawn_terminal_writer(session_id.to_string(), Box::new(RecordingWriter { writes }))
-            .unwrap();
-    service
-        .sessions
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(
-            session_id.to_string(),
-            TerminalSession {
-                launch_id: launch_id.map(str::to_string),
-                project_path: "/repo".to_string(),
-                runtime_kind: "local".to_string(),
-                wsl_distro: None,
-                cli_tool: session_cli_tool,
-                process: Arc::new(FakePtyProcess {
-                    echo: pty_echo,
-                    ..Default::default()
-                }),
-                writer_tx,
-                status: Arc::new(Mutex::new(SessionStatus::Idle)),
-                hook_updated_at: Arc::new(Mutex::new(None)),
-                exit_code: Arc::new(Mutex::new(None)),
-                last_output_at: Arc::new(Mutex::new(Instant::now())),
-                cancelled: Arc::new(AtomicBool::new(false)),
-                output_buffer: Arc::new(Mutex::new(OutputBuffer::new(10, 1024))),
-                replay_buffer: Arc::new(Mutex::new(ReplayBuffer::new(1024))),
-                paste_ready: Arc::new(AtomicBool::new(false)),
-                output_flow: Arc::new(OutputFlowGate::new()),
-                reader_watch: Arc::new(ReaderIoWatch::new()),
-                managed_pi_state_cleanup,
-                managed_wsl_pi_state_cleanup: None,
-            },
-        );
+    TestSession::recording(writes)
+        .launch_id(launch_id)
+        .managed_pi_state_cleanup(managed_pi_state_cleanup)
+        .pty_echo(pty_echo)
+        .cli_tool(session_cli_tool)
+        .install(service, session_id);
 }
 
 #[test]

@@ -44,8 +44,11 @@ import { attachGhosttyTextInput, type GhosttyTextInput } from "./ghosttyTextInpu
 const NOOP_DISPOSABLE: TerminalDisposable = { dispose() {} };
 const IS_MAC = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
 
-/** ghostty-web 选区管理器的私有字段：右键时它会借用 textarea 弹系统菜单，应用有自己的右键菜单。 */
+/** ghostty-web 选区管理器的私有字段。 */
 interface SelectionManagerInternals {
+  /** 每次松开鼠标都写系统剪贴板，单击也会写入点中的那一格，冲掉用户刚复制的图片。 */
+  copyToClipboard?(text: string): Promise<void>;
+  /** 右键时借用 textarea 弹系统菜单；应用有自己的右键菜单。 */
   boundContextMenuHandler?: ((event: MouseEvent) => void) | null;
 }
 
@@ -209,8 +212,19 @@ export class GhosttyEngine implements TerminalEngine {
         event.stopPropagation();
         if (text) this.paste(text);
       };
+      // 系统菜单 / ⌘C 触发的原生复制：选区画在 canvas 上，浏览器自己取不到。
+      const onCopy = (event: ClipboardEvent) => {
+        const text = this.getSelection();
+        if (!text || !event.clipboardData) return;
+        event.clipboardData.setData("text/plain", text);
+        event.preventDefault();
+      };
       element.addEventListener("paste", onPaste, true);
-      this.cleanups.push(() => element.removeEventListener("paste", onPaste, true));
+      element.addEventListener("copy", onCopy);
+      this.cleanups.push(() => {
+        element.removeEventListener("paste", onPaste, true);
+        element.removeEventListener("copy", onCopy);
+      });
     }
   }
   get element(): HTMLElement | undefined { return this.raw.element; }
@@ -220,9 +234,12 @@ export class GhosttyEngine implements TerminalEngine {
   private attachTextInput(root: HTMLElement): void {
     const { textarea, renderer } = this.raw;
     if (!textarea || !renderer) return;
-    const onContextMenu = (this.raw as unknown as { selectionManager?: SelectionManagerInternals })
-      .selectionManager?.boundContextMenuHandler;
-    if (onContextMenu) renderer.getCanvas().removeEventListener("contextmenu", onContextMenu);
+    const { selectionManager } = this.raw as unknown as { selectionManager?: SelectionManagerInternals };
+    if (selectionManager) {
+      selectionManager.copyToClipboard = async () => {};
+      const onContextMenu = selectionManager.boundContextMenuHandler;
+      if (onContextMenu) renderer.getCanvas().removeEventListener("contextmenu", onContextMenu);
+    }
     this.textInput = attachGhosttyTextInput({
       root,
       textarea,
@@ -318,7 +335,8 @@ export class GhosttyEngine implements TerminalEngine {
   readonly onWriteParsed = (listener: (event: void) => void): TerminalDisposable => this.writeParsedEmitter.on(listener);
 
   // ---- 选区 ----
-  getSelection(): string { return this.raw.getSelection(); }
+  /** 单击留下的零长度选区不算选中（ghostty-web 会返回点中的那一格，Ctrl+C 就成了复制而不是中断）。 */
+  getSelection(): string { return this.raw.hasSelection() ? this.raw.getSelection() : ""; }
   clearSelection(): void { this.raw.clearSelection(); }
   selectAll(): void { this.raw.selectAll(); }
 
