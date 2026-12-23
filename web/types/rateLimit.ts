@@ -9,6 +9,9 @@ export interface RateLimitWindow {
   resetsAt: number | null;
 }
 
+/** `source` of snapshots read from Claude Code's statusLine (Rust `claude_rate_limits`). */
+export const CLAUDE_STATUSLINE_SOURCE = "claude-statusline";
+
 /** Subscription usage limits observed in a CLI session log (account-wide, as fresh as the last request). */
 export interface RateLimitSnapshot {
   /** e.g. `codex-session-log`. */

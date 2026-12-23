@@ -60,6 +60,8 @@ export interface CanvasBook {
   autoBind: boolean;
   /** 自动整理：任务增删、卡片尺寸变了就重新整理（手动拖卡会关掉它） */
   autoTidy: boolean;
+  /** 自动适应：卡片或窗口变化时自动铺满画布（手动缩放 / 拖动画布会关掉） */
+  autoFit: boolean;
   zoneBy: "workspace" | "layout";
   panel: PanelRect | null;
 }
@@ -81,6 +83,7 @@ export function emptyBook(): CanvasBook {
     closed: [],
     autoBind: true,
     autoTidy: true,
+    autoFit: false,
     zoneBy: "workspace",
     panel: null,
   };
@@ -167,6 +170,7 @@ export function parseBook(raw: string | null, legacy: string | null = null): Can
       closed,
       autoBind: value.autoBind !== false,
       autoTidy: value.autoTidy !== false,
+      autoFit: value.autoFit === true,
       zoneBy: value.zoneBy === "layout" ? "layout" : "workspace",
       panel: parseCanvas(JSON.stringify({ panel: value.panel })).panel,
     };

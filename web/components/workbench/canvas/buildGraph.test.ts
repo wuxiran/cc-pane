@@ -67,7 +67,7 @@ describe("buildGraph", () => {
     const graph = buildGraph([parent, child, next], {
       ...base,
       positions: { p: positions.p, c: positions.c },
-      matches: new Set(["c"]),
+      matches: { cards: new Set(["c"]), directCards: new Set(["c"]), zones: new Set<string>(), frames: new Set<string>() },
       selected: new Set(["p"]),
     });
     expect(graph.nodes.some((node) => node.id === "n")).toBe(false);
@@ -75,7 +75,33 @@ describe("buildGraph", () => {
     const p = graph.nodes.find((node) => node.id === "p")!;
     expect(p.selected).toBe(true);
     expect((p.data as { dimmed: boolean }).dimmed).toBe(true);
-    expect((graph.nodes.find((node) => node.id === "c")!.data as { dimmed: boolean }).dimmed).toBe(false);
+    const c = graph.nodes.find((node) => node.id === "c")!.data as { dimmed: boolean; searchHit: boolean };
+    expect(c.dimmed).toBe(false);
+    expect(c.searchHit).toBe(true);
+    expect((p.data as { searchHit: boolean }).searchHit).toBe(false);
+  });
+
+  it("搜索命中的区域 / 区域框带 searchHit", () => {
+    const a = makeThread({ id: "a", project: { path: "/repo/a", workspace: "ws-a" } });
+    const graph = buildGraph([a], {
+      ...base,
+      positions: { a: { x: 0, y: 0 } },
+      matches: { cards: new Set(["a"]), directCards: new Set<string>(), zones: new Set(["ws:ws-a"]), frames: new Set(["f1"]) },
+      frames: {
+        zones: [{ id: "f1", name: "前端", x: 0, y: 0, width: 400, height: 300 }],
+        bindings: {},
+        editingZoneId: null,
+        dropZoneId: null,
+        handlers: { onRename: vi.fn(), onEditDone: vi.fn(), onResizeStart: vi.fn(), onResizeEnd: vi.fn() },
+      },
+    });
+    const zone = graph.nodes.find((node) => node.type === "zone")!;
+    const frame = graph.nodes.find((node) => node.type === "frame")!;
+    expect(zone.id.startsWith(ZONE_PREFIX)).toBe(true);
+    expect((frame.data as { searchHit: boolean }).searchHit).toBe(true);
+    const card = graph.nodes.find((node) => node.id === "a")!.data as { dimmed: boolean; searchHit: boolean };
+    expect(card.dimmed).toBe(false);
+    expect(card.searchHit).toBe(false);
   });
 });
 

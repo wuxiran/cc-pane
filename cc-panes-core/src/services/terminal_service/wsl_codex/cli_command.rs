@@ -197,6 +197,15 @@ impl TerminalService {
         };
         let mut pi_forwarded_env_keys = Vec::new();
 
+        // 中转地址靠宿主侧写的托管 models.json 生效，WSL 里读的是 guest 的 agent 目录，
+        // 用不上：直接拒绝，别悄悄打到官方地址。
+        if pi_family {
+            if let Some(base_url) = provider.and_then(cc_cli_adapters::pi_managed_custom_base_url) {
+                return Err(anyhow!(
+                    "Pi in WSL cannot use the custom base URL {base_url} yet; launch it locally, or configure Pi natively inside WSL"
+                ));
+            }
+        }
         if pi_family && provider.is_some() {
             TerminalService::clear_managed_pi_environment(env_vars, cli_tool);
             remove_wsl_env_forwarding(

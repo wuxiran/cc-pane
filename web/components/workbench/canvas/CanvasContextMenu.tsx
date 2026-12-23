@@ -3,7 +3,6 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
-  ContextMenuShortcut,
   ContextMenuSub,
   ContextMenuSubContent,
   ContextMenuSubTrigger,
@@ -16,7 +15,7 @@ import type { TaskThread } from "@/types/workbench";
 import { popOutTaskSession } from "../workbenchActions";
 import { openScheduleDialog } from "../schedule/scheduleDialogStore";
 import type { CanvasActions } from "./useCanvasActions";
-import { MOD_KEY } from "./shortcuts";
+import { AccelHint, DELETE_ACCEL, accel, onMenuAccelKeyDown } from "./menuAccelerators";
 
 export type MenuTarget =
   | { kind: "pane"; at: XY }
@@ -78,7 +77,10 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
 
   const addToCanvasMenu = (ids: string[]) => (
     <ContextMenuSub>
-      <ContextMenuSubTrigger>{t("menu.addToCanvas")}</ContextMenuSubTrigger>
+      <ContextMenuSubTrigger {...accel("v")}>
+        {t("menu.addToCanvas")}
+        <AccelHint k="v" />
+      </ContextMenuSubTrigger>
       <ContextMenuSubContent className="max-w-72">
         {otherSheets.map((item) => (
           <ContextMenuItem key={item.id} onSelect={() => actions.addToCanvas(ids, item.id)}>
@@ -93,12 +95,12 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
 
   if (target.kind === "pane") {
     return (
-      <ContextMenuContent data-testid="workbench-pane-menu">
-        <ContextMenuItem onSelect={() => handlers.onNewTask({ at: target.at })}>{t("menu.newTaskHere")}</ContextMenuItem>
-        <ContextMenuItem onSelect={() => handlers.onNewZone(target.at)}>{t("menu.newZone")}</ContextMenuItem>
+      <ContextMenuContent data-testid="workbench-pane-menu" onKeyDown={onMenuAccelKeyDown}>
+        <ContextMenuItem {...accel("n")} onSelect={() => handlers.onNewTask({ at: target.at })}>{t("menu.newTaskHere")}<AccelHint k="n" /></ContextMenuItem>
+        <ContextMenuItem {...accel("z")} onSelect={() => handlers.onNewZone(target.at)}>{t("menu.newZone")}<AccelHint k="z" /></ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem onSelect={handlers.onTidy}>{t("menu.tidy")}</ContextMenuItem>
-        <ContextMenuItem onSelect={handlers.onFit}>{t("menu.fit")}</ContextMenuItem>
+        <ContextMenuItem {...accel("t")} onSelect={handlers.onTidy}>{t("menu.tidy")}<AccelHint k="t" /></ContextMenuItem>
+        <ContextMenuItem {...accel("f")} onSelect={handlers.onFit}>{t("menu.fit")}<AccelHint k="f" /></ContextMenuItem>
       </ContextMenuContent>
     );
   }
@@ -106,16 +108,17 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
   if (target.kind === "zone") {
     const { zoneId } = target;
     return (
-      <ContextMenuContent data-testid="workbench-zone-menu">
-        <ContextMenuItem onSelect={() => handlers.onNewTask({ at: target.at })}>{t("menu.newTaskInZone")}</ContextMenuItem>
-        <ContextMenuItem onSelect={() => handlers.onEditZone(zoneId)}>{t("menu.renameZone")}</ContextMenuItem>
-        <ContextMenuItem onSelect={() => actions.arrangeZone(zoneId)}>{t("menu.arrangeZone")}</ContextMenuItem>
+      <ContextMenuContent data-testid="workbench-zone-menu" onKeyDown={onMenuAccelKeyDown}>
+        <ContextMenuItem {...accel("n")} onSelect={() => handlers.onNewTask({ at: target.at })}>{t("menu.newTaskInZone")}<AccelHint k="n" /></ContextMenuItem>
+        <ContextMenuItem {...accel("r")} onSelect={() => handlers.onEditZone(zoneId)}>{t("menu.renameZone")}<AccelHint k="r" /></ContextMenuItem>
+        <ContextMenuItem {...accel("a")} onSelect={() => actions.arrangeZone(zoneId)}>{t("menu.arrangeZone")}<AccelHint k="a" /></ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem onSelect={() => actions.bindInside(zoneId)}>{t("menu.bindInside")}</ContextMenuItem>
-        <ContextMenuItem onSelect={() => actions.unbindAll(zoneId)}>{t("menu.unbindAll")}</ContextMenuItem>
+        <ContextMenuItem {...accel("b")} onSelect={() => actions.bindInside(zoneId)}>{t("menu.bindInside")}<AccelHint k="b" /></ContextMenuItem>
+        <ContextMenuItem {...accel("u")} onSelect={() => actions.unbindAll(zoneId)}>{t("menu.unbindAll")}<AccelHint k="u" /></ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem className="text-[var(--app-status-danger)]" onSelect={() => actions.removeZone(zoneId)}>
+        <ContextMenuItem {...accel(DELETE_ACCEL)} className="text-[var(--app-status-danger)]" onSelect={() => actions.removeZone(zoneId)}>
           {t("menu.removeZone")}
+          <AccelHint k={DELETE_ACCEL} />
         </ContextMenuItem>
       </ContextMenuContent>
     );
@@ -124,10 +127,10 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
   if (target.kind === "workspace") {
     const { thread } = target;
     return (
-      <ContextMenuContent data-testid="workbench-workspace-zone-menu">
-        <ContextMenuItem onSelect={() => handlers.onNewTask({ sameWorkspaceAs: thread })}>{t("menu.newTaskInWorkspace")}</ContextMenuItem>
+      <ContextMenuContent data-testid="workbench-workspace-zone-menu" onKeyDown={onMenuAccelKeyDown}>
+        <ContextMenuItem {...accel("n")} onSelect={() => handlers.onNewTask({ sameWorkspaceAs: thread })}>{t("menu.newTaskInWorkspace")}<AccelHint k="n" /></ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem onSelect={handlers.onTidy}>{t("menu.tidy")}</ContextMenuItem>
+        <ContextMenuItem {...accel("t")} onSelect={handlers.onTidy}>{t("menu.tidy")}<AccelHint k="t" /></ContextMenuItem>
       </ContextMenuContent>
     );
   }
@@ -137,18 +140,22 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
     const ids = all.map((thread) => thread.id);
     const canParent = all.length >= 2 && all.every((thread) => thread.relations.children.length === 0);
     return (
-      <ContextMenuContent data-testid="workbench-selection-menu">
+      <ContextMenuContent data-testid="workbench-selection-menu" onKeyDown={onMenuAccelKeyDown}>
         <ContextMenuItem
+          {...accel("g")}
           onSelect={() => {
             const zoneId = actions.group(ids);
             if (zoneId) handlers.onGrouped(zoneId);
           }}
         >
           {t("selection.group")}
-          <ContextMenuShortcut>{`${MOD_KEY}G`}</ContextMenuShortcut>
+          <AccelHint k="g" />
         </ContextMenuItem>
         <ContextMenuSub>
-          <ContextMenuSubTrigger>{t("menu.arrange")}</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger {...accel("a")}>
+            {t("menu.arrange")}
+            <AccelHint k="a" />
+          </ContextMenuSubTrigger>
           <ContextMenuSubContent>
             <ContextMenuItem onSelect={() => actions.arrange(ids, "row")}>{t("selection.arrangeRow")}</ContextMenuItem>
             <ContextMenuItem onSelect={() => actions.arrange(ids, "column")}>{t("selection.arrangeColumn")}</ContextMenuItem>
@@ -156,11 +163,12 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
           </ContextMenuSubContent>
         </ContextMenuSub>
         {addToCanvasMenu(ids)}
-        {custom && <ContextMenuItem onSelect={() => actions.removeFromCanvas(ids)}>{t("menu.removeFromCanvas")}</ContextMenuItem>}
+        {custom && <ContextMenuItem {...accel("k")} onSelect={() => actions.removeFromCanvas(ids)}>{t("menu.removeFromCanvas")}<AccelHint k="k" /></ContextMenuItem>}
         <ContextMenuSeparator />
-        <ContextMenuItem onSelect={() => handlers.onMarkDone(all)}>{t("menu.markSelectedDone")}</ContextMenuItem>
-        <ContextMenuItem disabled={!canParent} onSelect={() => handlers.onMakeParent(all)}>
+        <ContextMenuItem {...accel("c")} onSelect={() => handlers.onMarkDone(all)}>{t("menu.markSelectedDone")}<AccelHint k="c" /></ContextMenuItem>
+        <ContextMenuItem {...accel("p")} disabled={!canParent} onSelect={() => handlers.onMakeParent(all)}>
           {t("menu.makeParent")}
+          <AccelHint k="p" />
         </ContextMenuItem>
       </ContextMenuContent>
     );
@@ -186,13 +194,17 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
     ));
 
   return (
-    <ContextMenuContent data-testid="workbench-card-menu">
-      <ContextMenuItem onSelect={() => handlers.onTakeMeThere(thread)}>
+    <ContextMenuContent data-testid="workbench-card-menu" onKeyDown={onMenuAccelKeyDown}>
+      <ContextMenuItem {...accel("g")} onSelect={() => handlers.onTakeMeThere(thread)}>
         {hasLive ? t("menu.takeMeThere") : t("menu.continue")}
+        <AccelHint k="g" />
       </ContextMenuItem>
       {live.length > 1 ? (
         <ContextMenuSub>
-          <ContextMenuSubTrigger>{t("menu.popOut")}</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger {...accel("t")}>
+            {t("menu.popOut")}
+            <AccelHint k="t" />
+          </ContextMenuSubTrigger>
           <ContextMenuSubContent className="max-w-72">
             {live.map((session) => (
               <ContextMenuItem key={session.sessionId} onSelect={() => void popOutTaskSession(session.sessionId)}>
@@ -202,16 +214,20 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
           </ContextMenuSubContent>
         </ContextMenuSub>
       ) : (
-        <ContextMenuItem disabled={thread.sessions.length === 0} onSelect={() => handlers.onPopOut(thread)}>
+        <ContextMenuItem {...accel("t")} disabled={thread.sessions.length === 0} onSelect={() => handlers.onPopOut(thread)}>
           {t("menu.popOut")}
+          <AccelHint k="t" />
         </ContextMenuItem>
       )}
-      <ContextMenuItem onSelect={() => handlers.onOpenDetail(thread)}>{t("menu.openDetail")}</ContextMenuItem>
-      <ContextMenuItem data-testid="workbench-menu-schedule" onSelect={() => openScheduleDialog(thread.id)}>{t("schedule.menuSet")}</ContextMenuItem>
+      <ContextMenuItem {...accel("i")} onSelect={() => handlers.onOpenDetail(thread)}>{t("menu.openDetail")}<AccelHint k="i" /></ContextMenuItem>
+      <ContextMenuItem {...accel("s")} data-testid="workbench-menu-schedule" onSelect={() => openScheduleDialog(thread.id)}>{t("schedule.menuSet")}<AccelHint k="s" /></ContextMenuItem>
       <ContextMenuSeparator />
       {isActive && (
         <ContextMenuSub>
-          <ContextMenuSubTrigger data-testid="workbench-menu-snooze">{t("menu.snooze")}</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger {...accel("l")} data-testid="workbench-menu-snooze">
+            {t("menu.snooze")}
+            <AccelHint k="l" />
+          </ContextMenuSubTrigger>
           <ContextMenuSubContent>
             <ContextMenuItem onSelect={() => handlers.onSnooze(thread, "hour")}>{t("menu.snoozeHour")}</ContextMenuItem>
             <ContextMenuItem onSelect={() => handlers.onSnooze(thread, "morning")}>{t("menu.snoozeMorning")}</ContextMenuItem>
@@ -225,22 +241,27 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
         </ContextMenuSub>
       )}
       {isActive ? (
-        <ContextMenuItem onSelect={() => handlers.onMarkDone([thread])}>{t("menu.markDone")}</ContextMenuItem>
+        <ContextMenuItem {...accel("c")} onSelect={() => handlers.onMarkDone([thread])}>{t("menu.markDone")}<AccelHint k="c" /></ContextMenuItem>
       ) : (
-        <ContextMenuItem onSelect={() => handlers.onReopen(thread)}>{t("menu.reopen")}</ContextMenuItem>
+        <ContextMenuItem {...accel("c")} onSelect={() => handlers.onReopen(thread)}>{t("menu.reopen")}<AccelHint k="c" /></ContextMenuItem>
       )}
       <ContextMenuSeparator />
-      <ContextMenuItem disabled={Boolean(thread.relations.parent)} onSelect={() => handlers.onNewTask({ parent: thread })}>
+      <ContextMenuItem {...accel("n")} disabled={Boolean(thread.relations.parent)} onSelect={() => handlers.onNewTask({ parent: thread })}>
         {t("menu.newChild")}
+        <AccelHint k="n" />
       </ContextMenuItem>
-      <ContextMenuItem data-testid="workbench-menu-new-sibling" onSelect={() => handlers.onNewTask({ sameWorkspaceAs: thread })}>
+      <ContextMenuItem {...accel("w")} data-testid="workbench-menu-new-sibling" onSelect={() => handlers.onNewTask({ sameWorkspaceAs: thread })}>
         {t("menu.newTaskInWorkspace")}
+        <AccelHint k="w" />
       </ContextMenuItem>
       {thread.relations.parent ? (
-        <ContextMenuItem onSelect={() => handlers.onSetParent(thread, null)}>{t("menu.detach")}</ContextMenuItem>
+        <ContextMenuItem {...accel("p")} onSelect={() => handlers.onSetParent(thread, null)}>{t("menu.detach")}<AccelHint k="p" /></ContextMenuItem>
       ) : (
         <ContextMenuSub>
-          <ContextMenuSubTrigger disabled={candidates.length === 0}>{t("menu.setParent")}</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger {...accel("p")} disabled={candidates.length === 0}>
+            {t("menu.setParent")}
+            <AccelHint k="p" />
+          </ContextMenuSubTrigger>
           <ContextMenuSubContent className="max-w-72">
             {candidates.length === 0 ? (
               <ContextMenuItem disabled>{t("menu.noParentCandidates")}</ContextMenuItem>
@@ -255,15 +276,22 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
         </ContextMenuSub>
       )}
       <ContextMenuItem
+        {...accel("x")}
         disabled={movable.length === 0}
         data-testid="workbench-menu-split"
         onSelect={() => movable[0] && handlers.onSplitSession(thread, movable[0].sessionId)}
       >
         {t("menu.splitSession")}
+        <AccelHint k="x" />
       </ContextMenuItem>
       <ContextMenuSub>
-        <ContextMenuSubTrigger disabled={movable.length === 0 || moveTargets.length === 0} data-testid="workbench-menu-move-session">
+        <ContextMenuSubTrigger
+          {...accel("m")}
+          disabled={movable.length === 0 || moveTargets.length === 0}
+          data-testid="workbench-menu-move-session"
+        >
           {t("menu.moveSession")}
+          <AccelHint k="m" />
         </ContextMenuSubTrigger>
         <ContextMenuSubContent className="max-w-72">
           {movable.length === 1
@@ -281,7 +309,10 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
       <ContextMenuSeparator />
       {sheet.zones.length > 0 && (
         <ContextMenuSub>
-          <ContextMenuSubTrigger>{t("menu.moveToZone")}</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger {...accel("z")}>
+            {t("menu.moveToZone")}
+            <AccelHint k="z" />
+          </ContextMenuSubTrigger>
           <ContextMenuSubContent className="max-w-72">
             {sheet.zones.map((zone) => (
               <ContextMenuItem key={zone.id} disabled={zone.id === boundZone} onSelect={() => actions.bind([thread.id], zone.id)}>
@@ -291,17 +322,18 @@ export function CanvasContextMenu({ target, threads, sheet, sheets, actions, ...
           </ContextMenuSubContent>
         </ContextMenuSub>
       )}
-      {boundZone && <ContextMenuItem onSelect={() => actions.unbind([thread.id])}>{t("menu.unbind")}</ContextMenuItem>}
+      {boundZone && <ContextMenuItem {...accel("u")} onSelect={() => actions.unbind([thread.id])}>{t("menu.unbind")}<AccelHint k="u" /></ContextMenuItem>}
       {addToCanvasMenu([thread.id])}
-      {custom && <ContextMenuItem onSelect={() => actions.removeFromCanvas([thread.id])}>{t("menu.removeFromCanvas")}</ContextMenuItem>}
+      {custom && <ContextMenuItem {...accel("k")} onSelect={() => actions.removeFromCanvas([thread.id])}>{t("menu.removeFromCanvas")}<AccelHint k="k" /></ContextMenuItem>}
       <ContextMenuSeparator />
-      <ContextMenuItem onSelect={() => handlers.onRefreshDigest(thread)}>{t("menu.refreshDigest")}</ContextMenuItem>
+      <ContextMenuItem {...accel("r")} onSelect={() => handlers.onRefreshDigest(thread)}>{t("menu.refreshDigest")}<AccelHint k="r" /></ContextMenuItem>
       {thread.lifecycle !== "archived" && (
-        <ContextMenuItem onSelect={() => handlers.onArchive(thread)}>{t("menu.archive")}</ContextMenuItem>
+        <ContextMenuItem {...accel("a")} onSelect={() => handlers.onArchive(thread)}>{t("menu.archive")}<AccelHint k="a" /></ContextMenuItem>
       )}
       <ContextMenuSeparator />
-      <ContextMenuItem className="text-[var(--app-status-danger)]" onSelect={() => handlers.onDelete(thread)}>
+      <ContextMenuItem {...accel(DELETE_ACCEL)} className="text-[var(--app-status-danger)]" onSelect={() => handlers.onDelete(thread)}>
         {t("menu.delete")}
+        <AccelHint k={DELETE_ACCEL} />
       </ContextMenuItem>
     </ContextMenuContent>
   );

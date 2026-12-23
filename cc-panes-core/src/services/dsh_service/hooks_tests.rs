@@ -59,15 +59,17 @@ fn matcherless_events_omit_the_key() {
 }
 
 #[test]
-fn commands_are_guarded_so_a_missing_binary_is_not_an_error() {
-    // 守卫是共享实现（cc-cli-adapters），这里断言我们确实用了它：
-    // 没有守卫时二进制缺失会让每个 hook 都报错刷屏。
+fn commands_use_the_shared_form() {
+    // 写法是共享实现（cc-cli-adapters），这里断言我们确实用了它。
     let hooks = parsed();
     let command = hooks["hooks"]["Stop"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();
     if cfg!(windows) {
-        assert!(command.starts_with("if exist "), "{command}");
+        assert!(
+            !command.contains(['\\']) && !command.starts_with("if "),
+            "{command}"
+        );
     } else {
         assert!(command.starts_with("if [ -x "), "{command}");
     }

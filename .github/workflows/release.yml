@@ -233,6 +233,37 @@ jobs:
           node .github/scripts/collect-updater-metadata.mjs
           gh release upload "v${VERSION}" updater-upload/* --clobber --repo "$GITHUB_REPOSITORY"
 
+      # Windows 发布包不带 PDB，crash.log 只能记「模块+偏移」；这里把同一次构建的 exe 与 PDB
+      # 存成附件，拿它还原崩溃栈（docs/125-windows-crash-symbols.md）。PDB 必须与 exe 同一次链接，
+      # 事后重编的对不上，所以只能在发版这一刻保存。
+      - name: Upload Windows debug symbols
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          PLATFORM_KEY: ${{ matrix.platform_key }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          OUT="${CARGO_TARGET_DIR}/${RUST_TARGET:+$RUST_TARGET/}release"
+          STAGE="symbols-${PLATFORM_KEY}"
+          mkdir -p "$STAGE"
+          for bin in cc-panes cc-panes-daemon cc-panes-web cc-panes-cli-hook cc-panes-ctl cc-wechat-mcp; do
+            pdb="${bin//-/_}.pdb"
+            if [ -f "$OUT/$bin.exe" ] && [ -f "$OUT/$pdb" ]; then
+              cp "$OUT/$bin.exe" "$OUT/$pdb" "$STAGE/"
+            elif [ "$bin" = cc-panes ]; then
+              echo "::error::missing $OUT/$bin.exe or $OUT/$pdb"; exit 1
+            else
+              echo "::warning::no symbols for $bin"
+            fi
+          done
+          ZIP="cc-panes_${VERSION}_${PLATFORM_KEY}-symbols.zip"
+          (cd "$STAGE" && 7z a -tzip -mx=9 "../$ZIP" . > /dev/null)
+          ls -l "$ZIP"
+          gh release upload "v${VERSION}" "$ZIP" --clobber --repo "$GITHUB_REPOSITORY"
+
       - name: Upload updater metadata
         uses: actions/upload-artifact@v4
         with:

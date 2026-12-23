@@ -627,6 +627,24 @@ impl TerminalService {
                     ),
                 }
             }
+            // 有的 CLI 订阅额度只出现在 statusLine 的 stdin 里（issue #62），给它的本机会话挂上
+            // hook 的 statusline 子命令；找不到 hook 就不挂，用户原来的状态栏不受影响。
+            local_adapter_options.remove(cc_cli_adapters::CLAUDE_STATUSLINE_HOOK_OPTION);
+            if adapter.reports_quota_through_statusline() {
+                match crate::services::ProjectCliHooksService::get_hook_binary_path() {
+                    Ok(path) => {
+                        local_adapter_options.insert(
+                            cc_cli_adapters::CLAUDE_STATUSLINE_HOOK_OPTION.to_string(),
+                            serde_json::Value::String(path.to_string_lossy().into_owned()),
+                        );
+                    }
+                    Err(error) => warn!(
+                        session_id = %session_id,
+                        %error,
+                        "create_session: cc-panes-cli-hook binary not found; Claude quota statusLine skipped"
+                    ),
+                }
+            }
             // 项目级 MCP 文件只准写进已登记的根：工作空间根 + 其中的项目 + 本次的项目路径
             // （默认工作空间的 path 是数据目录，不算）。
             local_adapter_options.insert(

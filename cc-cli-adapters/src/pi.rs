@@ -94,6 +94,9 @@ pub(crate) struct PiFamilyConfig {
     /// 技能挂载参数形态（docs/110 批 1）：pi `--skill <path>`（逐个技能目录），
     /// omp `--plugin-dir <dir>`（Claude 插件根）。
     pub(crate) skill_mount: crate::SkillMount,
+    /// Managed launches can route a built-in provider through a relay via the
+    /// isolated agent dir's `models.json` (pi docs/models.md). Unverified for omp.
+    pub(crate) supports_custom_base_url: bool,
 }
 
 /// The Pi family (Pi and Oh My Pi) resolves credentials from documented
@@ -185,6 +188,7 @@ pub(crate) const PI_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
     supports_project_trust: true,
     yolo_flag: None,
     skill_mount: crate::SkillMount::SkillFlag,
+    supports_custom_base_url: true,
 };
 
 pub(crate) const OMP_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
@@ -199,6 +203,7 @@ pub(crate) const OMP_FAMILY_CONFIG: PiFamilyConfig = PiFamilyConfig {
     supports_project_trust: false,
     yolo_flag: Some("--yolo"),
     skill_mount: crate::SkillMount::PluginDir,
+    supports_custom_base_url: false,
 };
 
 /// Produce a path-safe, deterministic component for a CC-Panes launch id.
@@ -406,22 +411,34 @@ fn nonempty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn ensure_supported_base_url(
-    provider: &CliProvider,
-    expected: &str,
-    display_name: &str,
-) -> Result<()> {
-    let Some(base_url) = nonempty(provider.base_url.as_deref()) else {
-        return Ok(());
-    };
-    if base_url.trim_end_matches('/') == expected.trim_end_matches('/') {
-        return Ok(());
+/// A Provider base URL that differs from the built-in endpoint. Pi routes a
+/// built-in provider through it via the managed `models.json` (see
+/// [`write_managed_models_json`]); `None` means the official endpoint.
+fn custom_base_url(provider: &CliProvider, official: &str) -> Option<String> {
+    let base_url = nonempty(provider.base_url.as_deref())?;
+    let base_url = base_url.trim_end_matches('/');
+    (base_url != official.trim_end_matches('/')).then(|| base_url.to_string())
+}
+
+/// Official endpoints of the built-in providers a CC-Panes Provider maps to.
+fn official_base_url(provider_type: &str) -> Option<&'static str> {
+    match provider_type {
+        "anthropic" => Some("https://api.anthropic.com"),
+        "open_ai" => Some("https://api.openai.com/v1"),
+        "gemini" => Some("https://generativelanguage.googleapis.com/v1beta"),
+        "grok" => Some("https://api.x.ai/v1"),
+        _ => None,
     }
-    Err(anyhow!(
-        "{display_name} cannot apply the managed base URL for provider '{}'; select {} native auth/configuration for custom endpoints",
-        provider.name,
-        display_name
-    ))
+}
+
+/// The relay endpoint a managed Pi launch must route through, if the Provider
+/// sets one. Runtimes that cannot carry the managed `models.json` (WSL) use it
+/// to refuse instead of silently calling the official endpoint.
+pub fn pi_managed_custom_base_url(provider: &CliProvider) -> Option<String> {
+    custom_base_url(
+        provider,
+        official_base_url(provider.provider_type.as_str())?,
+    )
 }
 
 fn require_api_key<'a>(provider: &'a CliProvider, display_name: &str) -> Result<&'a str> {
@@ -445,11 +462,10 @@ fn push_env_if_nonempty(env: &mut HashMap<String, String>, key: &str, value: Opt
 fn managed_provider_plan(
     provider: &CliProvider,
     display_name: &str,
-) -> Result<(&'static str, HashMap<String, String>)> {
+) -> Result<(&'static str, HashMap<String, String>, Option<String>)> {
     let mut env = HashMap::new();
     let pi_provider = match provider.provider_type.as_str() {
         "anthropic" => {
-            ensure_supported_base_url(provider, "https://api.anthropic.com", display_name)?;
             env.insert(
                 "ANTHROPIC_API_KEY".to_string(),
                 require_api_key(provider, display_name)?.to_string(),
@@ -457,7 +473,6 @@ fn managed_provider_plan(
             "anthropic"
         }
         "open_ai" => {
-            ensure_supported_base_url(provider, "https://api.openai.com/v1", display_name)?;
             env.insert(
                 "OPENAI_API_KEY".to_string(),
                 require_api_key(provider, display_name)?.to_string(),
@@ -465,11 +480,6 @@ fn managed_provider_plan(
             "openai"
         }
         "gemini" => {
-            ensure_supported_base_url(
-                provider,
-                "https://generativelanguage.googleapis.com/v1beta",
-                display_name,
-            )?;
             env.insert(
                 "GEMINI_API_KEY".to_string(),
                 require_api_key(provider, display_name)?.to_string(),
@@ -477,7 +487,6 @@ fn managed_provider_plan(
             "google"
         }
         "grok" => {
-            ensure_supported_base_url(provider, "https://api.x.ai/v1", display_name)?;
             env.insert(
                 "XAI_API_KEY".to_string(),
                 require_api_key(provider, display_name)?.to_string(),
@@ -513,7 +522,21 @@ fn managed_provider_plan(
             ));
         }
     };
-    Ok((pi_provider, env))
+    Ok((pi_provider, env, pi_managed_custom_base_url(provider)))
+}
+
+/// Route the selected built-in provider through a relay: Pi reads
+/// `<agent dir>/models.json`, where a built-in provider ID with only `baseUrl`
+/// keeps its models and authentication (pi docs/models.md). The API key stays
+/// in the process environment; this file never holds a secret.
+fn write_managed_models_json(state_dir: &Path, pi_provider: &str, base_url: &str) -> Result<()> {
+    std::fs::create_dir_all(state_dir)?;
+    let config = serde_json::json!({ "providers": { pi_provider: { "baseUrl": base_url } } });
+    std::fs::write(
+        state_dir.join("models.json"),
+        serde_json::to_string_pretty(&config)?,
+    )?;
+    Ok(())
 }
 
 fn validate_extra_args(
@@ -635,7 +658,16 @@ impl PiFamilyAdapter {
         }
 
         if let Some(provider) = input.provider {
-            let (pi_provider, provider_env) = managed_provider_plan(provider, config.display_name)?;
+            let (pi_provider, provider_env, base_url) =
+                managed_provider_plan(provider, config.display_name)?;
+            if base_url.is_some() && !config.supports_custom_base_url {
+                return Err(anyhow!(
+                    "{} cannot apply the managed base URL for provider '{}'; select {} native auth/configuration for custom endpoints",
+                    config.display_name,
+                    provider.name,
+                    config.display_name
+                ));
+            }
             push_flag(&mut args, "--provider", pi_provider);
             env.extend(provider_env);
             push_model(&mut args, input);
@@ -719,6 +751,13 @@ impl PiFamilyAdapter {
                 &ctx.session_id,
                 config.managed_state_dir_name,
             );
+            // 中转地址经托管目录的 models.json 生效（launch_args 已拒绝不支持的 CLI）
+            if let Some(provider) = ctx.provider.as_ref() {
+                if let Some(base_url) = pi_managed_custom_base_url(provider) {
+                    let (pi_provider, _, _) = managed_provider_plan(provider, config.display_name)?;
+                    write_managed_models_json(&state_dir, pi_provider, &base_url)?;
+                }
+            }
             env_inject.insert(
                 PI_CODING_AGENT_DIR_ENV.to_string(),
                 state_dir.to_string_lossy().into_owned(),

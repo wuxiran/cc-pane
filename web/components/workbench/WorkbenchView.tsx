@@ -17,7 +17,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { noteWorkbenchSelection } from "@/lib/navHistory/navController";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
-import { countByState, matchesSearch, sortForDisplay } from "@/lib/workbench/threads";
+import { countByState, sortForDisplay } from "@/lib/workbench/threads";
+import { canvasSearchTotal, searchCanvas } from "@/lib/workbench/canvasSearch";
 import type { XY } from "@/lib/workbench/canvasLayout";
 import type { OpenTerminalOptions } from "@/types";
 import type { TaskThread, WorkbenchState } from "@/types/workbench";
@@ -101,10 +102,18 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
   const view = model.sheet.view;
   const setView = model.setView;
   const counts = useMemo(() => countByState(onSheet), [onSheet]);
-  const matches = useMemo(() => {
-    if (!query.trim()) return null;
-    return new Set(onSheet.filter((thread) => matchesSearch(thread, query)).map((thread) => thread.id));
-  }, [onSheet, query]);
+  // 搜卡片 / 工作空间 / 布局 / 区域框，命中的在画布上加彩色框（canvasSearch.ts）
+  const matches = useMemo(() => searchCanvas(onSheet, model.sheet, query), [onSheet, model.sheet, query]);
+  const matchCount = matches ? canvasSearchTotal(matches) : null;
+  // 回车依次飞到下一张命中的卡（区域命中时飞到区域里的卡）
+  const hitOrder = useMemo(
+    () => (matches ? sortForDisplay(onSheet).filter((thread) => matches.cards.has(thread.id)).map((thread) => thread.id) : []),
+    [matches, onSheet],
+  );
+  const hitCursor = useRef(-1);
+  useEffect(() => {
+    hitCursor.current = -1;
+  }, [query]);
   const selected = selectedTaskId ? visible.find((thread) => thread.id === selectedTaskId) ?? null : null;
 
   const sheetRef = useRef(model.sheet);
@@ -273,14 +282,30 @@ export default function WorkbenchView({ onOpenTerminal, onShowOverview, compact 
               value={query}
               placeholder={t("search")}
               aria-label={t("search")}
-              className={cn("h-7 rounded-md border border-[var(--app-border)] bg-[var(--app-panel-bg)] pl-7 pr-2 text-[length:var(--text-small)] text-[var(--app-text-primary)] outline-none focus:border-[var(--app-accent)]", compact ? "w-32 min-w-0" : "w-48")}
+              className={cn("h-7 rounded-md border border-[var(--app-border)] bg-[var(--app-panel-bg)] pl-7 text-[length:var(--text-small)] text-[var(--app-text-primary)] outline-none focus:border-[var(--app-accent)]", matchCount !== null ? "pr-12" : "pr-2", compact ? "w-32 min-w-0" : "w-56")}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || !matches) return;
-                const first = sortForDisplay(onSheet).find((thread) => matches.has(thread.id));
-                if (first) fly(first.id);
+                if (event.key === "Escape") {
+                  setQuery("");
+                  return;
+                }
+                if (event.key !== "Enter" || hitOrder.length === 0) return;
+                const step = event.shiftKey ? -1 : 1;
+                hitCursor.current = (hitCursor.current + step + hitOrder.length) % hitOrder.length;
+                fly(hitOrder[hitCursor.current]);
               }}
             />
+            {matchCount !== null && (
+              <span
+                data-testid="workbench-search-count"
+                className={cn(
+                  "pointer-events-none absolute right-2 text-[length:var(--text-caption)] tabular-nums",
+                  matchCount === 0 ? "text-[var(--app-status-danger)]" : "text-[var(--app-text-tertiary)]",
+                )}
+              >
+                {t("searchCount", { count: matchCount })}
+              </span>
+            )}
           </label>
           <Button size="sm" className="h-7 gap-1" onClick={() => openNewTask({})}>
             <Plus className="size-3.5" aria-hidden="true" />

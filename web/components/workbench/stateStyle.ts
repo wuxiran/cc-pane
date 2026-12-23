@@ -32,6 +32,9 @@ export function stateBackground(state: WorkbenchState, kind?: NeedsYouKind | nul
   }
 }
 
+/** 画布搜索命中的彩色框：不和任何状态色（琥珀 / 红 / 绿 / accent）撞色 */
+export const SEARCH_HIT_COLOR = "var(--app-tag-pink)";
+
 export const PARENT_EDGE_COLOR = "var(--app-text-tertiary)";
 export const FOLLOWS_EDGE_COLOR = "var(--app-tag-purple)";
 export const WORKER_EDGE_COLOR = "var(--app-tag-cyan)";

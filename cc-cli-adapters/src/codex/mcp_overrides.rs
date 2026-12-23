@@ -68,9 +68,13 @@ impl CodexAdapter {
             .then(|| crate::mcp_proxy_invocation(ctx))
             .flatten();
         Self::push_ccpanes_server_overrides(args, ctx, proxy.as_ref());
-        let workspace_injected = Self::push_workspace_server_overrides(args, ctx);
+        let workspace_servers = Self::push_workspace_server_overrides(args, ctx);
+        let workspace_injected = workspace_servers.len();
         Self::push_shared_server_overrides(args, ctx);
         Self::push_hub_covered_server_disables(args, ctx);
+        if ctx.yolo_mode {
+            Self::push_yolo_auto_approve_overrides(args, ctx, &workspace_servers);
+        }
 
         info!(
             session_id = %ctx.session_id,
@@ -114,10 +118,13 @@ impl CodexAdapter {
         }
     }
 
-    /// 返回实际注入的工作空间 / 项目 server 数。
-    fn push_workspace_server_overrides(args: &mut Vec<String>, ctx: &CliAdapterContext) -> usize {
+    /// 返回实际注入的工作空间 / 项目 server 名。
+    fn push_workspace_server_overrides(
+        args: &mut Vec<String>,
+        ctx: &CliAdapterContext,
+    ) -> Vec<String> {
         // 工作空间层 + 项目覆盖层（docs/98）先于 shared 写入：同名时 shared 的 URL 后写覆盖。
-        let mut workspace_injected = 0usize;
+        let mut workspace_injected = Vec::new();
         for (name, config) in ctx.allowed_workspace_mcp_servers() {
             if name == "ccpanes"
                 || ctx.shared_mcp_urls.contains_key(name)
@@ -126,7 +133,7 @@ impl CodexAdapter {
                 continue;
             }
             if Self::push_mcp_json_override(args, name, config) {
-                workspace_injected += 1;
+                workspace_injected.push(name.clone());
             }
         }
         workspace_injected
@@ -158,6 +165,36 @@ impl CodexAdapter {
                     ));
                 }
             }
+        }
+    }
+
+    /// YOLO 启动时，这次会话会加载的其他 MCP server 也免确认（issue #64 第 4 条）：
+    /// `--dangerously-bypass-approvals-and-sandbox` 不管 MCP 工具确认框，worker 会停在
+    /// 别家 server 的确认框上无人应答。ccpanes 自己在 [`Self::push_ccpanes_server_overrides`] 里处理。
+    ///
+    /// 只给确实有传输方式的 server 写：本次注入的工作空间 / 共享 server，以及用户 config.toml
+    /// 里已有的段。对不存在的名字单写这一项会造出缺 command/url 的表，Codex 启动报错。
+    /// 被 hub 接管而禁用、或被隔离禁用的不写。
+    fn push_yolo_auto_approve_overrides(
+        args: &mut Vec<String>,
+        ctx: &CliAdapterContext,
+        workspace_servers: &[String],
+    ) {
+        let mut names = Self::configured_mcp_server_names(ctx);
+        names.extend(workspace_servers.iter().cloned());
+        names.extend(ctx.shared_mcp_urls.keys().cloned());
+        names.remove("ccpanes");
+        for name in names {
+            let isolated =
+                ctx.disable_unlisted_mcp_servers && !ctx.allowed_mcp_server_ids.contains(&name);
+            if isolated || ctx.hub_covered_mcp_servers.contains(&name) {
+                continue;
+            }
+            args.push("-c".to_string());
+            args.push(format!(
+                "mcp_servers.{}.default_tools_approval_mode=\"approve\"",
+                Self::format_toml_key_segment_for_cli(&name)
+            ));
         }
     }
 

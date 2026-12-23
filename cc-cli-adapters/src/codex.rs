@@ -17,7 +17,7 @@ use crate::launch_args::{
     LaunchRuntime,
 };
 use crate::{
-    is_guarded_hook_command, CcPaneEvent, CliAdapterContext, CliCommandResult, CliDescriptor,
+    is_current_hook_command, CcPaneEvent, CliAdapterContext, CliCommandResult, CliDescriptor,
     CliToolAdapter, CliToolCapabilities, CliToolInfo, NativeHookBinding, ProjectHookDefinition,
     ProjectHookStatus, ToolKind, ToolMatcher,
 };
@@ -287,7 +287,7 @@ impl CliToolAdapter for CodexAdapter {
             .filter_map(|hook| hook.get("command").and_then(serde_json::Value::as_str))
             .any(|command| {
                 (command.contains(HOOK_BINARY_NAME) || command.contains(LEGACY_HOOK_BINARY_NAME))
-                    && !is_guarded_hook_command(command)
+                    && !is_current_hook_command(command)
             }))
     }
 
