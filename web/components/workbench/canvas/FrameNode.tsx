@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Link2 } from "lucide-react";
 import InlineRename from "@/components/ui/InlineRename";
 import { MIN_ZONE_H, MIN_ZONE_W } from "@/lib/workbench/canvasBook";
+import { SEARCH_HIT_COLOR } from "../stateStyle";
 
 export interface FrameData extends Record<string, unknown> {
   zoneId: string;
@@ -15,6 +16,8 @@ export interface FrameData extends Record<string, unknown> {
   editing: boolean;
   /** 正在拖的卡放下会绑到这里 */
   dropTarget: boolean;
+  /** 搜索命中这个框名：彩色实线框 */
+  searchHit?: boolean;
   onRename: (zoneId: string, name: string) => void;
   onEditDone: () => void;
   onResizeStart: () => void;
@@ -39,8 +42,14 @@ function FrameNodeImpl({ data, width, height }: NodeProps<FrameNodeType>) {
       data-testid="workbench-frame"
       data-zone-id={data.zoneId}
       data-drop-target={data.dropTarget ? "true" : undefined}
-      className="pointer-events-none relative rounded-xl border-2 border-dashed border-[var(--app-accent)]"
-      style={{ width, height, background: "color-mix(in srgb, var(--app-accent) 5%, transparent)" }}
+      data-search-hit={data.searchHit || undefined}
+      className={`pointer-events-none relative rounded-xl border-2 ${data.searchHit ? "border-solid" : "border-dashed border-[var(--app-accent)]"}`}
+      style={{
+        width,
+        height,
+        background: `color-mix(in srgb, ${data.searchHit ? SEARCH_HIT_COLOR : "var(--app-accent)"} ${data.searchHit ? 8 : 5}%, transparent)`,
+        borderColor: data.searchHit ? SEARCH_HIT_COLOR : undefined,
+      }}
     >
       <NodeResizer
         minWidth={MIN_ZONE_W}

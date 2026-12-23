@@ -81,30 +81,50 @@ describe("nav controller", () => {
     expect(useNavHistoryStore.getState().back).toHaveLength(1);
   });
 
-  it("后退本身引起的 store 变化不入栈、不清前进栈", async () => {
+  it("分屏里点别的窗格不入栈：后退直接回上一个大页面", async () => {
     startNavHistoryTracking();
     takeMeThere("tab-a");
     await tick();
     panes.setState({ activeTabId: "tab-b" });
+    await tick();
+    panes.setState({ activeTabId: "tab-a" });
+    await tick();
+    expect(useNavHistoryStore.getState().back).toEqual([{ view: "home", tabId: null, taskId: null }]);
+    expect(useNavHistoryStore.getState().current).toEqual({ view: "panes", tabId: "tab-a", taskId: null });
+
+    expect(navigateHistoryBack()).toBe(true);
+    await tick();
+    expect(activity.getState().appViewMode).toBe("home");
+    expect(focusTab).not.toHaveBeenCalled();
+    // 前进回分屏时恢复离开时的活动标签
+    expect(navigateHistoryForward()).toBe(true);
+    await tick();
+    expect(activity.getState().appViewMode).toBe("panes");
+    expect(focusTab).toHaveBeenCalledWith("tab-a");
+  });
+
+  it("后退本身引起的 store 变化不入栈、不清前进栈", async () => {
+    startNavHistoryTracking();
+    takeMeThere("tab-b");
     await tick();
     navigateHistoryBack();
     await tick();
     const state = useNavHistoryStore.getState();
-    expect(state.current).toEqual({ view: "panes", tabId: "tab-a", taskId: null });
-    expect(state.back).toEqual([{ view: "home", tabId: null, taskId: null }]);
+    expect(state.current).toEqual({ view: "home", tabId: null, taskId: null });
+    expect(state.back).toEqual([]);
     expect(state.forward).toEqual([{ view: "panes", tabId: "tab-b", taskId: null }]);
   });
 
-  it("关掉的标签被跳过", async () => {
+  it("标签关了：仍回到分屏，只是不切标签", async () => {
     startNavHistoryTracking();
-    takeMeThere("tab-a");
+    takeMeThere("tab-b");
     await tick();
-    panes.setState({ activeTabId: "tab-b" });
-    await tick();
-    panes.setState({ tabs: new Set(["tab-b"]) });
     navigateHistoryBack();
     await tick();
-    expect(activity.getState().appViewMode).toBe("home");
+    panes.setState({ tabs: new Set(["tab-a"]) });
+    expect(navigateHistoryForward()).toBe(true);
+    await tick();
+    expect(activity.getState().appViewMode).toBe("panes");
     expect(focusTab).not.toHaveBeenCalled();
   });
 

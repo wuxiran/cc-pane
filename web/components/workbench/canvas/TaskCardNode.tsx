@@ -8,7 +8,7 @@ import { useMachineResolver } from "../useMachineResolver";
 import { snoozedUntil } from "@/lib/workbench/snooze";
 import type { TaskThread } from "@/types/workbench";
 import { TaskCliIcons, threadClis } from "../TaskCliIcons";
-import { needsYouText, stateBackground, stateColor, stateLabel, waitedLabel } from "../stateStyle";
+import { SEARCH_HIT_COLOR, needsYouText, stateBackground, stateColor, stateLabel, waitedLabel } from "../stateStyle";
 import { ScheduleBadge } from "../schedule/ScheduleBadge";
 
 /** 提醒时间：今天只写时分，别的日子带上月/日。 */
@@ -24,6 +24,8 @@ export interface TaskCardData extends Record<string, unknown> {
   now: number;
   /** 搜索未命中时变淡 */
   dimmed: boolean;
+  /** 搜索直接命中这张卡：外圈彩色框 */
+  searchHit?: boolean;
   /** 刚出现 / 被飞到：闪一下 */
   flash: boolean;
   titles: ReadonlyMap<string, string>;
@@ -97,6 +99,7 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
         data-task-id={thread.id}
         data-state={thread.state}
         data-closed={closed || undefined}
+        data-search-hit={data.searchHit || undefined}
         className={cn(
           "relative flex h-full flex-col overflow-hidden rounded-lg border text-left shadow-sm",
           // 不过渡 opacity：画布缩放层里有透明度 / 位移动画时，WebKit 会把整层按 1 倍画好再放大，字会糊
@@ -112,6 +115,8 @@ function TaskCardNodeImpl({ data, selected, width, height }: NodeProps<TaskCardN
           borderColor: !closed && (thread.state === "needs_you" || thread.state === "running") ? color : "var(--app-border)",
           borderLeftWidth: urgency === "strong" ? 5 : 1,
           boxShadow: thread.state === "needs_you" ? needsGlow(color, urgency) : undefined,
+          // 外描边而不是改 border：border 色表达状态（待验收琥珀 / 在跑 accent），选中用 ring，三者互不覆盖
+          ...(data.searchHit ? { outline: `3px solid ${SEARCH_HIT_COLOR}`, outlineOffset: 3 } : null),
         }}
       >
         {(data.boundTo != null || snoozed || thread.schedules.length > 0) && (

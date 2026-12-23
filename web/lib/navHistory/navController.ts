@@ -54,9 +54,11 @@ export function noteWorkbenchSelection(taskId: string | null): void {
   scheduleFlush();
 }
 
-/** 历史项现在还能不能去：标签关了 → 跳过；卡片删了 → 去工作台但不选中。 */
+/** 历史项现在还能不能去：标签关了 → 回分屏但不切标签；卡片删了 → 去工作台但不选中。 */
 export function resolveNavLocation(location: NavLocation): NavLocation | null {
-  if (location.tabId && !usePanesStore.getState().findTabAcrossLayouts(location.tabId)) return null;
+  if (location.tabId && !usePanesStore.getState().findTabAcrossLayouts(location.tabId)) {
+    location = { ...location, tabId: null };
+  }
   if (location.taskId) {
     const { loaded, threads } = useWorkbenchStore.getState();
     if (loaded && !threads.some((thread) => thread.id === location.taskId)) {

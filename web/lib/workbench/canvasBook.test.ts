@@ -187,6 +187,15 @@ describe("canvasBook · 排列", () => {
   });
 });
 
+describe("canvasBook · 自动适应", () => {
+  it("默认关；存档里明确打开才算开", () => {
+    expect(emptyBook().autoFit).toBe(false);
+    expect(parseBook(JSON.stringify({ version: 2, sheets: [] })).autoFit).toBe(false);
+    expect(parseBook(JSON.stringify({ version: 2, sheets: [], autoFit: true })).autoFit).toBe(true);
+    expect(parseBook(JSON.stringify({ version: 2, sheets: [], autoFit: "yes" })).autoFit).toBe(false);
+  });
+});
+
 describe("canvasBook · 自动整理", () => {
   const threads = [
     makeThread({ id: "a", project: { workspace: "ws-a", path: "/r/a" } }),

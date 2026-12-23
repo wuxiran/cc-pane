@@ -7,6 +7,8 @@ import i18n from "@/i18n";
 import { findThreadTab, indexTerminalTabs, type LayoutSource, type TerminalTabIndex } from "@/lib/workbench/taskTabs";
 import { setZoneResolver, type ZoneRef } from "@/lib/workbench/zoning";
 import { usePanesStore } from "@/stores/usePanesStore";
+import { useWorkspacesStore } from "@/stores/useWorkspacesStore";
+import type { Workspace } from "@/types/workspace";
 import type { TaskThread } from "@/types/workbench";
 import { findLayoutForWorkspace } from "@/utils/layoutWorkspace";
 import { getCanvasBook, subscribeCanvasBook } from "./canvasStore";
@@ -16,11 +18,28 @@ export interface LayoutRef {
   name: string;
 }
 
+function samePath(a: string, b: string): boolean {
+  return a.replace(/[\\/]+$/, "") === b.replace(/[\\/]+$/, "");
+}
+
+/**
+ * 卡片所属工作空间。任务没记工作空间时（比如从项目而不是工作空间启动的），
+ * 按项目路径反查：恰好一个工作空间登记了这个项目才认，认不出返回 null。
+ */
+export function workspaceOfThread(thread: TaskThread, workspaces: Workspace[] = useWorkspacesStore.getState().workspaces): string | null {
+  const recorded = thread.project.workspace?.trim();
+  if (recorded) return recorded;
+  const path = thread.project.path;
+  if (!path) return null;
+  const owners = workspaces.filter((ws) => ws.projects.some((project) => !project.archivedAt && samePath(project.path, path)));
+  return owners.length === 1 ? owners[0].name : null;
+}
+
 /** 这张卡的会话标签在哪个布局；没有标签就是绑定它工作空间的布局；都没有返回 null。 */
 export function layoutOfThread(thread: TaskThread, state: LayoutSource, index: TerminalTabIndex = indexTerminalTabs(state)): LayoutRef | null {
   const tab = findThreadTab(thread, index);
   if (tab) return { id: tab.layoutId, name: tab.layoutName };
-  const workspace = thread.project.workspace?.trim();
+  const workspace = workspaceOfThread(thread);
   if (!workspace) return null;
   const bound = findLayoutForWorkspace(state.layouts, workspace);
   return bound ? { id: bound.id, name: bound.name } : null;
@@ -47,19 +66,28 @@ export function layoutZoneOf(thread: TaskThread, state: LayoutSource = usePanesS
     : { key: NO_LAYOUT_ZONE_KEY, label: i18n.t("workbench:zoneNoLayout"), kind: "none" };
 }
 
-setZoneResolver((thread) => (getCanvasBook().zoneBy === "layout" ? layoutZoneOf(thread) : null));
+/** 按工作空间分区：任务没记工作空间但能按路径认出来时，和同工作空间的卡归到一起（否则按项目目录名单独成区）。 */
+export function workspaceZoneFallback(thread: TaskThread): ZoneRef | null {
+  if (thread.project.workspace?.trim()) return null;
+  const workspace = workspaceOfThread(thread);
+  return workspace ? { key: `ws:${workspace}`, label: workspace, kind: "workspace" } : null;
+}
+
+setZoneResolver((thread) => (getCanvasBook().zoneBy === "layout" ? layoutZoneOf(thread) : workspaceZoneFallback(thread)));
 
 function subscribeZoning(listener: () => void): () => void {
   const offBook = subscribeCanvasBook(listener);
   const offPanes = usePanesStore.subscribe(listener);
+  const offWorkspaces = useWorkspacesStore.subscribe(listener);
   return () => {
     offBook();
     offPanes();
+    offWorkspaces();
   };
 }
 
 /**
- * 分区依据的变化信号：按工作空间时是常量；按布局时窗格一变（标签挪布局、开关标签）就变，
+ * 分区依据的变化信号：按工作空间时工作空间列表一变（加载完、增删项目）就变；按布局时窗格一变（标签挪布局、开关标签）就变，
  * 让画布重算区域、让自动整理重排。返回值只拿来当依赖。
  */
 export function useZoningVersion(): string {
@@ -67,7 +95,7 @@ export function useZoningVersion(): string {
 }
 
 function zoningSnapshot(): string {
-  if (getCanvasBook().zoneBy !== "layout") return "workspace";
+  if (getCanvasBook().zoneBy !== "layout") return `workspace#${workspacesVersion()}`;
   const state = usePanesStore.getState();
   currentIndex(state);
   return `layout#${layoutVersion(state)}`;
@@ -84,4 +112,17 @@ function layoutVersion(state: LayoutSource): number {
     versionOf = { index, seq: versionSeq };
   }
   return versionOf.seq;
+}
+
+let workspacesSeq = 0;
+let workspacesSeen: Workspace[] | null = null;
+
+/** 工作空间列表换了就换一个号：没记工作空间的卡要靠它按路径归区。 */
+function workspacesVersion(): number {
+  const list = useWorkspacesStore.getState().workspaces;
+  if (list !== workspacesSeen) {
+    workspacesSeq += 1;
+    workspacesSeen = list;
+  }
+  return workspacesSeq;
 }
