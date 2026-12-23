@@ -1,5 +1,6 @@
 //! 终端模式与 OSC 状态信号的读线程 observer（原 output_reader 内联逻辑）。
 
+use super::chunk_state_machine::ChunkStateMachine;
 use super::host::{ObserverCtx, OutputObserver};
 use super::*;
 
@@ -54,7 +55,8 @@ pub(super) struct OscFallbackInputs {
 /// shell 集成的 133 命令边界、OSC 9 通知、OSC 9;4 进度。
 pub(super) struct OscStateObserver {
     detector: osc_state_detect::OscStateDetector,
-    state_machine: Arc<Mutex<Option<Arc<crate::services::SessionStateMachine>>>>,
+    /// 与 StatusObserver 共享的本 chunk 状态机快照：这里先取，StatusObserver 复用。
+    state_machine: Arc<ChunkStateMachine>,
     /// 兜底状态机首次需要时才建（等价于原来的 LazyLock）。
     fallback: Option<Arc<crate::services::SessionStateMachine>>,
     fallback_inputs: OscFallbackInputs,
@@ -65,7 +67,7 @@ pub(super) struct OscStateObserver {
 impl OscStateObserver {
     pub(super) fn new(
         osc7501_scope: osc_state_detect::Osc7501Scope,
-        state_machine: Arc<Mutex<Option<Arc<crate::services::SessionStateMachine>>>>,
+        state_machine: Arc<ChunkStateMachine>,
         fallback_inputs: OscFallbackInputs,
         osc_progress_store: Arc<parking_lot::RwLock<HashMap<String, OscProgressEntry>>>,
         status_source_store: StatusSourceStore,
@@ -93,7 +95,8 @@ impl OutputObserver for OscStateObserver {
         // OSC-only CLI（无 hook）也要能显示进度徽章。
         // A PTY can outlive many daemon host terms. Never retain a previous
         // term's listener set in the reader or waiter.
-        let state_machine = self.state_machine.lock().ok().and_then(|slot| slot.clone());
+        // 本 chunk 的快照在这里取一次，后面的 StatusObserver 复用同一份（L1）。
+        let state_machine = self.state_machine.begin_chunk();
         let Self {
             detector,
             fallback,
@@ -120,6 +123,12 @@ impl OutputObserver for OscStateObserver {
             // CLI 自报的状态信号与 HTTP hook 同样权威
             note_status_source(status_source_store, sid, StatusSource::Hook);
         });
+    }
+
+    fn after_send(&mut self, _ctx: &ObserverCtx<'_>) {
+        // 所有 on_chunk 都已跑完：即使 StatusObserver 被禁用没取走快照，
+        // 也不把状态机带到下一个 chunk。
+        self.state_machine.end_chunk();
     }
 }
 

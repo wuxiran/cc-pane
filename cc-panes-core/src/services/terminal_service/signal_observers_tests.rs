@@ -27,7 +27,7 @@ fn osc_state_observer_records_progress_without_state_machine() {
     let sources: StatusSourceStore = Arc::default();
     let mut observer = OscStateObserver::new(
         osc_state_detect::Osc7501Scope::default(),
-        Arc::new(Mutex::new(None)),
+        super::super::chunk_state_machine::ChunkStateMachine::new(Arc::default()),
         OscFallbackInputs {
             status: Arc::new(Mutex::new(SessionStatus::Active)),
             hook_updated_at: Arc::new(Mutex::new(None)),
