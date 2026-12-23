@@ -49,8 +49,8 @@ export interface TerminalEngineCapabilities {
   selection: boolean;
   /** Unicode 11 宽度表（CJK / emoji 宽字符）。 */
   unicode11: boolean;
-  /** 隐藏 textarea 承接键盘与 IME 合成（IME 守卫 / DOM 输入兜底挂在它上面）。 */
-  imeTextarea: boolean;
+  /** 需要应用的输入兜底（macOS DOM 输入兜底 / Linux IME 守卫）；自己接住全部文字输入的引擎为 false，否则会重复上屏。 */
+  inputFallback: boolean;
 }
 
 export interface TerminalBufferCell {
@@ -240,7 +240,7 @@ export interface TerminalEngine {
   open(host: HTMLElement): void;
   /** 引擎根元素（open 前 undefined）。 */
   readonly element: HTMLElement | undefined;
-  /** 键盘 / IME 输入面（隐藏 textarea）；imeTextarea=false 的引擎为 undefined。 */
+  /** 键盘 / IME 输入面（隐藏 textarea）；open() 之前为 undefined。 */
   readonly textarea: HTMLTextAreaElement | undefined;
   focus(): void;
 
