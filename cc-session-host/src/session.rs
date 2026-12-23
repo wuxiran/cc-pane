@@ -63,7 +63,8 @@ pub struct HostIo {
     pub last_output_at: Arc<Mutex<Instant>>,
     pub cancelled: Arc<AtomicBool>,
     pub output_buffer: Arc<Mutex<OutputBuffer>>,
-    pub replay_buffer: Arc<Mutex<ReplayBuffer>>,
+    /// 只在宿主内用（读线程 push 经 `push_replay`）；下游走 `SessionHost` 的快照方法。
+    pub(crate) replay_buffer: Arc<Mutex<ReplayBuffer>>,
     pub output_flow: Arc<OutputFlowGate>,
     pub reader_watch: Arc<ReaderIoWatch>,
     pub subscribers: Arc<Mutex<OutputSubscribers>>,

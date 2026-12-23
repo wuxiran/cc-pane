@@ -8,24 +8,28 @@ use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 /// attach-existing 时用于重建终端画面的原始 VT 回放缓冲区
+///
+/// 字段与修改方法只在本 crate 内可见：写入必须经读线程的 `push_replay`（push 与订阅扇出
+/// 在同一把锁内），否则会绕过 [`crate::SessionHost::subscribe`] 的实时流、破坏
+/// `pushed_seq` / 窗口不变式。下游只拿得到只读方法；测试专用的写入挂在 `test-util` 后面。
 pub struct ReplayBuffer {
-    pub chunks: VecDeque<String>,
-    pub total_bytes: usize,
-    pub max_bytes: usize,
-    pub buffer_mode: TerminalBufferMode,
+    pub(crate) chunks: VecDeque<String>,
+    pub(crate) total_bytes: usize,
+    pub(crate) max_bytes: usize,
+    pub(crate) buffer_mode: TerminalBufferMode,
     /// checkpoint 世代：创建时生成，daemon 重启 / 会话重建后必不相同，
     /// 用于拒收旧世代照片（评审修订 2 的第四拒收态）。
-    pub epoch: u64,
+    pub(crate) epoch: u64,
     /// 会话起点以来累计推入的 raw 字节数（seq 记账，只增不减）。
-    pub pushed_seq: u64,
+    pub(crate) pushed_seq: u64,
     /// 窗口起点 seq：front-drop 丢弃 chunk 时前移被丢字节数。
     /// 不变式：`pushed_seq - window_start_seq == total_bytes`。
-    pub window_start_seq: u64,
+    pub(crate) window_start_seq: u64,
     /// 前端上传的画面照片（M3b-1 只存不裁剪；锚定裁剪属 M3b-4）。
-    pub checkpoint: Option<TerminalCheckpoint>,
+    pub(crate) checkpoint: Option<TerminalCheckpoint>,
     /// PTY 尺寸变更记录（seq = 变更时的 pushed_seq），按 seq 升序。
     /// 保留「≤ window_start_seq 的最后一条」作窗口起点尺寸，更早的随淘汰裁掉。
-    pub geometry_marks: VecDeque<GeometryMark>,
+    pub(crate) geometry_marks: VecDeque<GeometryMark>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +53,17 @@ pub fn generate_checkpoint_epoch() -> u64 {
 }
 
 impl ReplayBuffer {
-    pub fn new(max_bytes: usize) -> Self {
+    /// checkpoint 世代（只读）。
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// 会话起点以来累计推入的 raw 字节数（只读）。
+    pub fn pushed_seq(&self) -> u64 {
+        self.pushed_seq
+    }
+
+    pub(crate) fn new(max_bytes: usize) -> Self {
         Self {
             chunks: VecDeque::new(),
             total_bytes: 0,
@@ -64,7 +78,7 @@ impl ReplayBuffer {
     }
 
     /// 记录 PTY 尺寸：之后推入的字节按此尺寸渲染。同 seq 的连续 resize 只留最后一次。
-    pub fn record_geometry(&mut self, cols: u16, rows: u16) {
+    pub(crate) fn record_geometry(&mut self, cols: u16, rows: u16) {
         if let Some(last) = self.geometry_marks.back_mut() {
             if last.cols == cols && last.rows == rows {
                 return;
@@ -84,7 +98,7 @@ impl ReplayBuffer {
     }
 
     /// 改写末条后若与前一条同尺寸则合并，保持「相邻记录尺寸不同」。
-    pub fn dedupe_last_geometry(&mut self) {
+    pub(crate) fn dedupe_last_geometry(&mut self) {
         let len = self.geometry_marks.len();
         if len >= 2 {
             let (prev, last) = (self.geometry_marks[len - 2], self.geometry_marks[len - 1]);
@@ -95,7 +109,7 @@ impl ReplayBuffer {
     }
 
     /// 窗口起点前移后丢掉已无用的尺寸记录，只留起点处生效的那条。
-    pub fn prune_geometry_marks(&mut self) {
+    pub(crate) fn prune_geometry_marks(&mut self) {
         while self.geometry_marks.len() >= 2 && self.geometry_marks[1].seq <= self.window_start_seq
         {
             self.geometry_marks.pop_front();
@@ -147,7 +161,7 @@ impl ReplayBuffer {
         (start, resizes)
     }
 
-    pub fn push(&mut self, data: &str) {
+    pub(crate) fn push(&mut self, data: &str) {
         if data.is_empty() {
             return;
         }
@@ -162,13 +176,13 @@ impl ReplayBuffer {
         self.evict_front();
     }
 
-    pub fn shrink(&mut self, max_bytes: usize) {
+    pub(crate) fn shrink(&mut self, max_bytes: usize) {
         self.max_bytes = max_bytes;
         self.evict_front();
     }
 
     /// front-drop 淘汰到 max_bytes 以内，同步前移窗口起点并复查照片有效性。
-    pub fn evict_front(&mut self) {
+    pub(crate) fn evict_front(&mut self) {
         while self.total_bytes > self.max_bytes {
             let Some(front) = self.chunks.pop_front() else {
                 break;
@@ -189,7 +203,7 @@ impl ReplayBuffer {
 
     /// 存储前端上传的画面照片。校验顺序：too-large → epoch → stale → gap → future。
     /// 本批不裁剪 chunks（锚定裁剪属 M3b-4）。
-    pub fn store_checkpoint(&mut self, cp: TerminalCheckpoint) -> StoreCheckpointOutcome {
+    pub(crate) fn store_checkpoint(&mut self, cp: TerminalCheckpoint) -> StoreCheckpointOutcome {
         if cp.snapshot_ansi.len() > CHECKPOINT_SNAPSHOT_MAX_BYTES {
             return StoreCheckpointOutcome::RejectedTooLarge;
         }
@@ -223,7 +237,7 @@ impl ReplayBuffer {
     /// 裁掉「整段位于 anchor 之前」的 chunks（起点 seq 与终点 seq 都 ≤ anchor）。
     /// 与 evict_front 的容量淘汰共用 window_start_seq 记账；不会裁过 anchor，
     /// 照片经本函数永不失效。
-    pub fn trim_before_anchor(&mut self, anchor_seq: u64) {
+    pub(crate) fn trim_before_anchor(&mut self, anchor_seq: u64) {
         while let Some(front) = self.chunks.front() {
             let front_end = self.window_start_seq + front.len() as u64;
             if front_end > anchor_seq {
@@ -328,7 +342,7 @@ impl ReplayBuffer {
         }
     }
 
-    pub fn update_buffer_mode(&mut self, data: &str) {
+    pub(crate) fn update_buffer_mode(&mut self, data: &str) {
         let bytes = data.as_bytes();
         let mut i = 0;
         while i + 4 < bytes.len() {
@@ -355,6 +369,22 @@ impl ReplayBuffer {
             }
             i += 1;
         }
+    }
+}
+
+/// 下游（core）测试摆放回放内容用：直接写 replay、**不**扇出给订阅者。生产构建里不存在。
+#[cfg(feature = "test-util")]
+impl ReplayBuffer {
+    pub fn new_for_test(max_bytes: usize) -> Self {
+        Self::new(max_bytes)
+    }
+
+    pub fn push_for_test(&mut self, data: &str) {
+        self.push(data);
+    }
+
+    pub fn store_checkpoint_for_test(&mut self, cp: TerminalCheckpoint) -> StoreCheckpointOutcome {
+        self.store_checkpoint(cp)
     }
 }
 
