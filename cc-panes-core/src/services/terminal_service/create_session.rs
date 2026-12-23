@@ -441,11 +441,8 @@ impl TerminalService {
         scope.stage(Some(&session_id), "launch.command.final", "ok");
         self.ensure_launch_active(launch_id, "launch.pty.begin")?;
         scope.stage(Some(&session_id), "launch.pty.begin", "started");
-        // SSH 会话不参与生产者暂停：同主机多终端共享一个 ssh2 Session，停读一个
-        // channel 会阻塞共享传输拖垮其他终端；且 keepalive 只在 read() 的 WouldBlock
-        // 分支里发（15s），park 超时即掉线。改由有界通道整段丢弃 + desync 兜底。
-        let is_ssh_session = ssh.is_some() && ssh_remote_command.is_some();
-        let spawn_result = self.spawn_session_process(
+        // 流控模式随进程来源一起决定（SSH 不 park，见 `session_spawn_source`）。
+        let (spawn_result, flow) = self.spawn_session_process(
             &scope,
             &session_id,
             ssh_remote_command.as_ref(),
@@ -490,7 +487,7 @@ impl TerminalService {
             .map_err(|error| launch_threads::spawn_error("writer", error))?;
 
         // 状态追踪
-        let io = self.new_session_io(&session_id, cols, rows, is_ssh_session);
+        let io = self.new_session_io(&session_id, cols, rows, flow);
         let _ = job_memory_emit_ctx.set(JobMemoryEmitContext {
             status: Arc::clone(&io.meta.status),
             pid: process.pid(),

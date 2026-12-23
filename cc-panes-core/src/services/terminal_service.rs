@@ -8,7 +8,7 @@ use crate::models::{
     TerminalCheckpoint, TerminalOutputFlowStat, TerminalRecoverySnapshot, TerminalReplaySnapshot,
     WslLaunchInfo,
 };
-use crate::pty::{spawn_pty, PtyConfig, PtyProcess};
+use crate::pty::{PtyConfig, PtyProcess};
 use crate::services::pi_rpc_service::PiManagedStateCleanup;
 use crate::services::{
     adapt_plan_for_runtime, managed_provider_conflict_env_keys, resolve_provider_plan,
@@ -36,6 +36,9 @@ use std::thread;
 use crate::models::TerminalBufferMode;
 #[cfg(test)]
 use crate::pty::ReaderIoWatch;
+// Windows 专属的 launch_threads 测试经 `use super::*` 用到（生产代码经宿主起进程）。
+#[cfg(all(test, windows))]
+use crate::pty::spawn_pty;
 #[cfg(test)]
 use host::output_flow::ParkOutcome;
 #[cfg(test)]

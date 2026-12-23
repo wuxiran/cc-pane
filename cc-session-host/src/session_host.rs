@@ -12,6 +12,7 @@ use super::replay::{
     ReplayBuffer, DEAD_OUTPUT_MAX_BYTES, DEAD_OUTPUT_MAX_LINES, DEAD_REPLAY_MAX_BYTES,
 };
 use super::session::{DeadBufferEntry, DeadSessionInfo, HostIo, HostSession};
+use super::spawn_source::SpawnSource;
 use super::writer::{
     summarize_input_bytes, write_via_writer_tx, WriterCommand, TERMINAL_WRITE_CHUNK_SIZE,
 };
@@ -20,7 +21,7 @@ use crate::models::{
     TerminalReplaySnapshot,
 };
 use anyhow::{anyhow, Result};
-use cc_pty::PtyProcess;
+use cc_pty::{PtyProcess, PtySpawnResult};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::{mpsc, Arc, LockResult, Mutex, MutexGuard, RwLock};
@@ -123,6 +124,19 @@ impl SessionHost {
     /// 活跃会话的进程句柄；会话不存在或表锁中毒时为 `None`。
     pub fn process(&self, session_id: &str) -> Option<Arc<dyn PtyProcess>> {
         Some(self.sessions.lock().ok()?.get(session_id)?.process.clone())
+    }
+
+    // ============ 进程 ============
+
+    /// 按来源拿到会话进程：`Local` 由宿主起本机 PTY，`Prespawned` 原样接管。
+    ///
+    /// 只产出进程与读写端，不登记、不起线程——调用方在登记会话（取消检查在锁内）
+    /// 之后才 [`Self::start_threads`]，两步之间的顺序不能并成一步。
+    pub fn spawn_process(&self, source: SpawnSource) -> Result<PtySpawnResult> {
+        match source {
+            SpawnSource::Local(config) => cc_pty::spawn_pty(config),
+            SpawnSource::Prespawned(spawned) => Ok(spawned),
+        }
     }
 
     // ============ 线程 ============
