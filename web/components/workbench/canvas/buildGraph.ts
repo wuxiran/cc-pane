@@ -109,9 +109,11 @@ export function buildGraph(threads: readonly TaskThread[], options: GraphOptions
     const onNewTaskInZone = options.onNewTaskInZone;
     const data: ZoneData = {
       label: zone.label,
+      kind: zone.kind,
       count: members.length,
       far: options.far,
-      onNewTask: onNewTaskInZone && sample ? () => onNewTaskInZone(sample) : undefined,
+      // 「+」是在这个工作空间新建；按布局分区时一个布局里可能有好几个工作空间，不给
+      onNewTask: onNewTaskInZone && sample && zone.kind === "workspace" ? () => onNewTaskInZone(sample) : undefined,
     };
     nodes.push({
       id: `${ZONE_PREFIX}${zone.key}`,

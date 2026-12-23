@@ -48,6 +48,8 @@
   "noSession": "还没有会话",
   "pendingClaim": "等 {{cli}} 会话认领",
   "zoneTag": "工作空间",
+  "zoneTagLayout": "布局",
+  "zoneNoLayout": "不在布局里",
   "zoneNewTask": "在此工作空间新建任务",
   "followsLabel": "接续",
   "links": {
@@ -98,6 +100,8 @@
     "zoomLevel": "当前缩放",
     "newZone": "区域框",
     "autoBindOn": "默认绑定：开（新建或拖进区域的卡自动绑定）",
+    "zoneByLayout": "分区：按布局（点一下改回按工作空间）",
+    "zoneByWorkspace": "分区：按工作空间（点一下改为按布局）",
     "autoTidyOn": "自动整理：开（任务增减时自动重排；手动拖卡会关掉）",
     "autoTidyOff": "自动整理：关（点一下打开并立即整理）",
     "autoBindOff": "默认绑定：关",

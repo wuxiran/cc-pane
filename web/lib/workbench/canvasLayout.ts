@@ -3,7 +3,8 @@
  * 远景缩放滞回，以及画布视图的本地持久化。纯函数，不碰 React / xyflow。
  */
 import type { TaskThread } from "@/types/workbench";
-import { sortForDisplay, zoneKeyOf, zoneLabelOf } from "./threads";
+import { sortForDisplay } from "./threads";
+import { zoneOf, type ZoneKind } from "./zoning";
 
 export interface XY {
   x: number;
@@ -83,19 +84,21 @@ export function workerOffset(index: number, thread: TaskThread): XY {
 export interface Zone {
   key: string;
   label: string;
+  kind: ZoneKind;
   taskIds: string[];
 }
 
-/** 按工作空间分区（区域顺序按名字，稳定）。 */
+/** 按工作空间（或按布局，见 zoning.ts）分区；区域顺序按名字，稳定，「不在布局里」排最后。 */
 export function groupZones(threads: readonly TaskThread[]): Zone[] {
   const zones = new Map<string, Zone>();
   for (const thread of threads) {
-    const key = zoneKeyOf(thread);
-    const zone = zones.get(key) ?? { key, label: zoneLabelOf(thread), taskIds: [] };
+    const ref = zoneOf(thread);
+    const key = ref.key;
+    const zone = zones.get(key) ?? { key, label: ref.label, kind: ref.kind, taskIds: [] };
     zone.taskIds.push(thread.id);
     zones.set(key, zone);
   }
-  return [...zones.values()].sort((a, b) => a.label.localeCompare(b.label));
+  return [...zones.values()].sort((a, b) => Number(a.kind === "none") - Number(b.kind === "none") || a.label.localeCompare(b.label));
 }
 
 interface Group {

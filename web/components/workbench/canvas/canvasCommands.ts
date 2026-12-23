@@ -5,6 +5,8 @@
  * 挂着的画布订阅同一份数据，立即重绘。改法与界面上的操作同一套纯函数（canvasBook / canvasTidy /
  * canvasLayout），不进撤销历史。回包是执行后的画布摘要，或 `{ ok: false, error }`。
  */
+// 装上「按布局分区」的解析器：MCP 整理画布时与界面同一种分区
+import "./layoutZoning";
 import {
   ALL_CANVAS_ID,
   activeSheet,

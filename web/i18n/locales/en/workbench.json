@@ -48,6 +48,8 @@
   "noSession": "No session yet",
   "pendingClaim": "Waiting for a {{cli}} session",
   "zoneTag": "Workspace",
+  "zoneTagLayout": "Layout",
+  "zoneNoLayout": "Not in a layout",
   "zoneNewTask": "New task in this workspace",
   "followsLabel": "Follows",
   "links": {
@@ -98,6 +100,8 @@
     "zoomLevel": "Current zoom",
     "newZone": "Zone frame",
     "autoBindOn": "Auto-bind: on (cards created in or dragged into a zone are bound)",
+    "zoneByLayout": "Zones: by layout (click for by workspace)",
+    "zoneByWorkspace": "Zones: by workspace (click for by layout)",
     "autoTidyOn": "Auto-tidy: on (re-arranges as tasks come and go; dragging a card turns it off)",
     "autoTidyOff": "Auto-tidy: off (click to turn on and tidy now)",
     "autoBindOff": "Auto-bind: off",

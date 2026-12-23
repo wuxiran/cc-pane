@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useReactFlow, useViewport } from "@xyflow/react";
 import {
   Hand,
+  PanelsTopLeft,
   Keyboard,
   LayoutGrid,
   WandSparkles,
@@ -18,6 +19,7 @@ import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { CANVAS_SHORTCUTS } from "./shortcuts";
+import type { ZoneBy } from "@/lib/workbench/zoning";
 
 export type CanvasTool = "select" | "hand";
 
@@ -31,6 +33,8 @@ interface CanvasToolbarProps {
   onAutoBindChange: (value: boolean) => void;
   autoTidy: boolean;
   onAutoTidyChange: (value: boolean) => void;
+  zoneBy: ZoneBy;
+  onZoneByChange: (value: ZoneBy) => void;
   minimap: boolean;
   onMinimapChange: (value: boolean) => void;
   helpOpen: boolean;
@@ -111,6 +115,15 @@ export function CanvasToolbar(props: CanvasToolbarProps) {
         onClick={() => props.onAutoTidyChange(!props.autoTidy)}
       >
         <WandSparkles className={ICON} />
+      </IconTooltipButton>
+      <IconTooltipButton
+        label={props.zoneBy === "layout" ? t("toolbar.zoneByLayout") : t("toolbar.zoneByWorkspace")}
+        aria-pressed={props.zoneBy === "layout"}
+        data-testid="workbench-zoneby-toggle"
+        className={toolClass(props.zoneBy === "layout")}
+        onClick={() => props.onZoneByChange(props.zoneBy === "layout" ? "workspace" : "layout")}
+      >
+        <PanelsTopLeft className={ICON} />
       </IconTooltipButton>
       <span className="mx-1 h-5 w-px bg-[var(--app-border)]" aria-hidden="true" />
       <IconTooltipButton label={t("toolbar.zoomOut")} onClick={() => void flow.zoomOut({ duration: 150 })}>

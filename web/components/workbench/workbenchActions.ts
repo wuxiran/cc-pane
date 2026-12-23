@@ -5,6 +5,8 @@
 import i18n from "@/i18n";
 import { toast } from "@/components/ui/toast";
 import { focusNotificationSession, popOutOrFocusNotificationSession } from "@/components/notifications/notificationActions";
+import { focusTab } from "@/hooks/useFocusTab";
+import { asTabId } from "@/types/ids";
 import { terminalService } from "@/services/terminalService";
 import { workbenchService } from "@/services/workbenchService";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
@@ -15,6 +17,7 @@ import { useWorkbenchStore, type WorkbenchFocusView } from "@/stores/useWorkbenc
 import { isUnseen } from "@/lib/workbench/seen";
 import { collectPanels, collectTerminalLeaves, eachLayoutTreeWithStarred } from "@/lib/paneTree";
 import { resumableSession, targetSession } from "@/lib/workbench/threads";
+import { findThreadTab, indexTerminalTabs } from "@/lib/workbench/taskTabs";
 import type { OpenTerminalOptions } from "@/types";
 import { isWorkbenchShownInDock } from "./workbenchDock";
 import type { TaskThread } from "@/types/workbench";
@@ -81,6 +84,8 @@ export async function continueTask(
   openTerminal({
     path: thread.project.path,
     workspaceName: thread.project.workspace ?? undefined,
+    // 从工作台续上的会话落到这个工作空间自己的布局（没有就建），不跟着当前布局走
+    layoutPlacement: "workspace",
     cliTool,
     resumeId: resumable?.resumeId ?? undefined,
     ...(initialPrompt ? { initialPrompt } : {}),
@@ -152,7 +157,18 @@ export async function takeMeThere(thread: TaskThread, openTerminal?: OpenTermina
       return "unavailable";
     }
   }
+  // 会话没在跑，但它的标签还留在某个布局里（例如没打开的布局里的标签）：去那个布局，标签在那里恢复
+  const tabId = findTaskTab(thread);
+  if (tabId && focusTab(asTabId(tabId), { switchAppView: true, focusContent: true })) {
+    void acknowledgeReview(thread);
+    return "focused";
+  }
   return continueTask(thread, openTerminal);
+}
+
+/** 任务的会话标签（任何布局里，含没打开的布局）；找不到返回 null。 */
+export function findTaskTab(thread: TaskThread): string | null {
+  return findThreadTab(thread, indexTerminalTabs(usePanesStore.getState()))?.tabId ?? null;
 }
 
 /** 跳到某个会话所在的窗格（worker 小条用）；窗格找不到时退回弹出独立终端。 */
