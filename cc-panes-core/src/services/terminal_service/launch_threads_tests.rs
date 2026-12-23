@@ -1,3 +1,4 @@
+use super::super::test_session_tests::TestSession;
 use super::*;
 struct Process(std::sync::atomic::AtomicUsize);
 impl PtyProcess for Process {
@@ -38,18 +39,18 @@ fn issue64_failed_thread_rolls_back_only_new_launch_and_reaps_child() {
 fn issue64_partial_start_failure_releases_channels_and_keeps_other_sessions() {
     for stage in ["batch", "reader", "wait"] {
         let (service, _dir) = super::super::tests::terminal_service_for_test();
-        for id in ["existing", "new"] {
-            super::super::tests::install_recording_session(
-                &service,
-                id,
-                Arc::new(Mutex::new(Vec::new())),
-            );
-        }
         let process = Arc::new(Process(std::sync::atomic::AtomicUsize::new(0)));
+        super::super::tests::install_recording_session(
+            &service,
+            "existing",
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        TestSession::recording(Arc::new(Mutex::new(Vec::new())))
+            .process(process.clone())
+            .install(&service, "new");
         let (cancelled, flow) = {
-            let mut sessions = service.sessions.lock().unwrap();
-            let session = sessions.get_mut("new").unwrap();
-            session.process = process.clone();
+            let sessions = service.sessions.lock().unwrap();
+            let session = &sessions["new"];
             (session.cancelled.clone(), session.output_flow.clone())
         };
         let (tx, rx) = mpsc::channel::<()>();
