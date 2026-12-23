@@ -182,7 +182,8 @@ export function attachTerminalTextareaIntegration({
       isMac: IS_MAC,
       logger: debugLog,
     });
-    if (IS_MAC) {
+    const { inputFallback } = term.capabilities;
+    if (IS_MAC && inputFallback) {
       domInputFallbackRef.current = attachTerminalDomInputFallback({
         textarea,
         logger: debugLog,
@@ -207,7 +208,7 @@ export function attachTerminalTextareaIntegration({
     imeGuardRef.current = attachTerminalImeGuard({
       textarea,
       terminal: term,
-      enabled: isLinuxWebKitImeEnvironment(),
+      enabled: inputFallback && isLinuxWebKitImeEnvironment(),
       logger: debugLog,
     });
   }

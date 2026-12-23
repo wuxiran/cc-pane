@@ -48,7 +48,7 @@ export const XTERM_ENGINE_CAPABILITIES: Readonly<TerminalEngineCapabilities> = O
   search: false,
   selection: true,
   unicode11: true,
-  imeTextarea: true,
+  inputFallback: true,
 });
 
 function isWindowsPlatform(): boolean {

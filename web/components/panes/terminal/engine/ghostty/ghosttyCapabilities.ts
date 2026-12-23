@@ -25,13 +25,12 @@ export interface GhosttyCapabilityMatrix extends TerminalEngineCapabilities {
   /** Unicode 11 宽度表开关：不需要——libghostty-vt 内置字素簇宽度（ZWJ / 国旗 / 肤色比 xterm 更准），enableUnicode11 为 no-op。 */
   unicode11: boolean;
   /**
-   * 隐藏 textarea 输入面：ghostty-web 自带一个 textarea，但键盘 / IME 由它挂在容器上的
-   * 监听处理；应用挂在 textarea 上的 xterm 专用兜底（macOS DOM 输入兜底、Linux IME 守卫）
-   * 会与之重复上屏，所以对应用声明为 false（engine.textarea 返回 undefined）。
+   * 应用的 macOS DOM 输入兜底 / Linux IME 守卫：不需要。直接插入的文字由 ghosttyTextInput
+   * 接住，再挂兜底会重复上屏。
    */
-  imeTextarea: boolean;
+  inputFallback: boolean;
 
-  /** IME 行内预编辑：只在 compositionend 上屏，无预编辑显示，候选窗位置不跟随光标。 */
+  /** IME 行内预编辑：拼音显示在光标处，候选窗跟随光标（ghosttyTextInput）。 */
   imeInlineComposition: boolean;
   /** 滚轮鼠标上报：ghostty-web 不转发，由 ghosttyMouseWheel 补齐（DECSET 1000/1002/1003 + 1006）。 */
   mouseWheelReporting: boolean;
@@ -41,9 +40,9 @@ export interface GhosttyCapabilityMatrix extends TerminalEngineCapabilities {
   liveThemeChange: boolean;
   /** 运行时改字号 / 字体：支持（options 代理触发重测量）。 */
   liveFontChange: boolean;
-  /** 回滚滚动时继续输出会被拉回底部（ghostty-web write 内无条件 scrollToBottom）。 */
+  /** 翻看历史时继续输出不会被拉回底部（ghosttyScrollAnchor）。 */
   scrollbackStaysPinnedDuringOutput: boolean;
-  /** 写入在调用栈内同步解析：大块突发输出会阻塞主线程（4MB ≈ 200ms），xterm 是分片异步解析。 */
+  /** 分时间片解析，大块突发输出不阻塞主线程（ghosttyWriteQueue）。 */
   asyncParsing: boolean;
 }
 
@@ -57,14 +56,14 @@ export const GHOSTTY_CAPABILITIES: Readonly<GhosttyCapabilityMatrix> = Object.fr
   search: false,
   selection: true,
   unicode11: false,
-  imeTextarea: false,
-  imeInlineComposition: false,
+  inputFallback: false,
+  imeInlineComposition: true,
   mouseWheelReporting: true,
   mouseButtonReporting: false,
   liveThemeChange: false,
   liveFontChange: true,
-  scrollbackStaysPinnedDuringOutput: false,
-  asyncParsing: false,
+  scrollbackStaysPinnedDuringOutput: true,
+  asyncParsing: true,
 });
 
 /** 交给应用的正式能力声明（只含接口字段）。 */
@@ -78,5 +77,5 @@ export const GHOSTTY_ENGINE_CAPABILITIES: Readonly<TerminalEngineCapabilities> =
   search: GHOSTTY_CAPABILITIES.search,
   selection: GHOSTTY_CAPABILITIES.selection,
   unicode11: GHOSTTY_CAPABILITIES.unicode11,
-  imeTextarea: GHOSTTY_CAPABILITIES.imeTextarea,
+  inputFallback: GHOSTTY_CAPABILITIES.inputFallback,
 });

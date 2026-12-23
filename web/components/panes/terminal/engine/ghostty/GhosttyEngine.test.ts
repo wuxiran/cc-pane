@@ -84,11 +84,11 @@ describe("GhosttyEngine (real ghostty-web + WASM)", () => {
       serialize: true,
       parserHooks: true,
       linkProvider: false,
-      imeTextarea: false,
+      inputFallback: false,
     });
     const engine = open();
     expect(engine.kind).toBe("ghostty");
-    expect(engine.textarea).toBeUndefined();
+    expect(engine.textarea).toBeInstanceOf(HTMLTextAreaElement);
     expect(engine.element).toBeInstanceOf(HTMLElement);
   });
 
@@ -178,7 +178,7 @@ describe("GhosttyEngine (real ghostty-web + WASM)", () => {
     engine.onData((data) => sent.push(data));
     await writeAndWait(engine, "\x1b[?2004h");
     engine.paste("a\nb");
-    expect(sent).toEqual(["\x1b[200~a\nb\x1b[201~"]);
+    expect(sent).toEqual(["\x1b[200~a\rb\x1b[201~"]);
   });
 
   it("inverts the custom key handler to xterm semantics without blocking app shortcuts", () => {
@@ -268,5 +268,85 @@ describe("GhosttyEngine (real ghostty-web + WASM)", () => {
     engine.write("AFTER");
     engine.resize(50, 6);
     expect(lines(engine).join("\n")).toContain("AFTER");
+  });
+
+  describe("text input surface", () => {
+    function openWithData(cols = 20, rows = 4) {
+      const engine = open(cols, rows);
+      const sent: string[] = [];
+      engine.onData((data) => sent.push(data));
+      return { engine, sent, textarea: engine.textarea as HTMLTextAreaElement, root: engine.element as HTMLElement };
+    }
+    const composition = (type: string, data = "") => new CompositionEvent(type, { data, bubbles: true });
+    const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+
+    it("keeps focus on the textarea, never on the container", () => {
+      const { engine, textarea, root } = openWithData();
+      expect(document.activeElement).not.toBe(textarea); // open() 不抢焦点
+      expect(root.hasAttribute("contenteditable")).toBe(false);
+      engine.focus();
+      expect(document.activeElement).toBe(textarea);
+      textarea.blur();
+      root.focus();
+      expect(document.activeElement).toBe(textarea);
+    });
+
+    it("shows the composition at the cursor and commits it exactly once", async () => {
+      const { engine, sent, textarea, root } = openWithData();
+      Object.defineProperty(root, "clientWidth", { value: 1000 });
+      Object.defineProperty(root, "clientHeight", { value: 1000 });
+      await writeAndWait(engine, "\r\n> abc");
+      engine.focus();
+      textarea.dispatchEvent(composition("compositionstart"));
+      textarea.dispatchEvent(composition("compositionupdate", "sxs"));
+      const preedit = root.querySelector<HTMLElement>(".cc-ghostty-preedit");
+      const cell = engine.getCellSize();
+      expect(preedit?.textContent).toBe("sxs");
+      expect(preedit?.style.display).toBe("block");
+      expect(parseFloat(textarea.style.left)).toBeCloseTo(5 * (cell?.width ?? 0));
+      expect(parseFloat(textarea.style.top)).toBeCloseTo(cell?.height ?? 0);
+      expect(preedit?.style.left).toBe(textarea.style.left);
+
+      textarea.dispatchEvent(new InputEvent("input", { inputType: "insertFromComposition", data: "陕西省", bubbles: true }));
+      textarea.dispatchEvent(composition("compositionend", "陕西省"));
+      expect(sent).toEqual(["陕西省"]);
+      expect(preedit?.style.display).toBe("none");
+    });
+
+    it("sends text inserted without a composition (CJK punctuation, dictation)", () => {
+      const { sent, textarea } = openWithData();
+      const before = new InputEvent("beforeinput", { inputType: "insertText", data: "，", bubbles: true, cancelable: true });
+      textarea.dispatchEvent(before);
+      expect(before.defaultPrevented).toBe(false);
+      textarea.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "，", bubbles: true }));
+      expect(sent).toEqual(["，"]);
+      expect(textarea.value).toBe("");
+    });
+
+    it("sends xterm-compatible keys, after the app had its say", () => {
+      const { engine, sent, textarea } = openWithData();
+      textarea.dispatchEvent(key({ key: "Tab", code: "Tab", shiftKey: true }));
+      expect(sent).toEqual(["\x1b[Z"]);
+      engine.attachCustomKeyEventHandler(() => false);
+      const event = key({ key: "Tab", code: "Tab", shiftKey: true });
+      textarea.dispatchEvent(event);
+      expect(sent).toHaveLength(1);
+      expect(event.defaultPrevented).toBe(false);
+    });
+
+    it("pastes with carriage returns", () => {
+      const { engine, sent } = openWithData();
+      engine.paste("a\r\nb\nc");
+      expect(sent).toEqual(["a\rb\rc"]);
+    });
+
+    it("removes everything it added to the host on dispose", () => {
+      const { engine, root } = openWithData();
+      const host = root.parentElement as HTMLElement;
+      engine.dispose();
+      expect(host.childElementCount).toBe(0);
+      expect(host.hasAttribute("contenteditable")).toBe(false);
+      expect(host.hasAttribute("tabindex")).toBe(false);
+    });
   });
 });
