@@ -2305,11 +2305,11 @@ pub(super) fn install_recording_session(
 }
 
 fn set_recording_session_paste_ready(service: &TerminalService, session_id: &str) {
-    let sessions = service
-        .sessions
+    let session_meta = service
+        .session_meta
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    sessions
+    session_meta
         .get(session_id)
         .expect("recording session")
         .paste_ready
@@ -2402,8 +2402,10 @@ fn terminal_link_context_only_uses_live_session_metadata() {
         .is_none());
 
     {
-        let sessions = service.sessions.lock().expect("sessions lock");
-        let session = sessions.get("session-context").expect("installed session");
+        let session_meta = service.session_meta.lock().expect("session meta lock");
+        let session = session_meta
+            .get("session-context")
+            .expect("installed session");
         *session.status.lock().expect("status lock") = SessionStatus::Exited;
     }
     assert!(service
@@ -2696,8 +2698,8 @@ fn daemon_hook_status_survives_output_until_the_authority_window_expires() {
     install_recording_session(&service, "remote-hook", Arc::new(Mutex::new(Vec::new())));
     assert!(service.state_machine.lock().unwrap().is_none());
     service.apply_hook_status("remote-hook", SessionStatus::Thinking);
-    let sessions = service.sessions.lock().unwrap();
-    let session = sessions.get("remote-hook").unwrap();
+    let session_meta = service.session_meta.lock().unwrap();
+    let session = session_meta.get("remote-hook").unwrap();
     let received_at = session.hook_updated_at.lock().unwrap().unwrap();
     assert_eq!(
         update_pty_status(

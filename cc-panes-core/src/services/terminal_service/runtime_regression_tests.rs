@@ -22,7 +22,7 @@ fn issue64_output_proof_requires_wait_and_readable_final_archive() {
     output_archive::persist(&service.app_paths, "proof", &["final".into()], Some(7)).unwrap();
     let output = service.get_session_output("proof", 0).unwrap();
     assert_eq!((output.exited, output.retained), (Some(true), Some(true)));
-    service.sessions.lock().unwrap().remove("proof");
+    test_session_tests::remove_session(&service, "proof");
     let output = service.get_session_output("proof", 1).unwrap();
     assert_eq!(output.lines, ["final"]);
     assert_eq!((output.exited, output.retained), (Some(true), Some(true)));
@@ -54,7 +54,7 @@ fn issue64_unreadable_archive_does_not_hide_memory_output() {
     let output = service.get_session_output("broken", 1).unwrap();
     assert_eq!(output.lines, ["memory tail"]);
     assert_eq!(output.retained, Some(false));
-    service.sessions.lock().unwrap().remove("broken");
+    test_session_tests::remove_session(&service, "broken");
     assert!(service.get_session_output("broken", 1).is_err());
 }
 
@@ -74,8 +74,8 @@ fn issue64_daemon_osc_permission_survives_redraw_until_input_or_hook() {
     let (service, _dir) = terminal_service_for_test();
     install_recording_session(&service, "osc", Arc::new(Mutex::new(Vec::new())));
     let (status, hook) = {
-        let sessions = service.sessions.lock().unwrap();
-        let session = sessions.get("osc").unwrap();
+        let session_meta = service.session_meta.lock().unwrap();
+        let session = session_meta.get("osc").unwrap();
         (session.status.clone(), session.hook_updated_at.clone())
     };
     let machine = osc_fallback_state_machine(
@@ -162,8 +162,8 @@ fn session_status_handles(
     service: &TerminalService,
     id: &str,
 ) -> (Arc<Mutex<SessionStatus>>, Arc<Mutex<Option<Instant>>>) {
-    let sessions = service.sessions.lock().unwrap();
-    let session = sessions.get(id).unwrap();
+    let session_meta = service.session_meta.lock().unwrap();
+    let session = session_meta.get(id).unwrap();
     (session.status.clone(), session.hook_updated_at.clone())
 }
 

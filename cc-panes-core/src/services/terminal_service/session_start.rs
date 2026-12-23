@@ -2,30 +2,75 @@
 
 use super::*;
 
-/// 会话与它的几个线程共享的状态。
+/// 会话宿主半边与读取 / 合批 / 等待线程共享的状态（进入 [`HostSession`]）。
 #[derive(Clone)]
-pub(super) struct SessionIo {
-    pub(super) status: Arc<Mutex<SessionStatus>>,
-    pub(super) hook_updated_at: Arc<Mutex<Option<Instant>>>,
+pub(super) struct HostIo {
     pub(super) exit_code: ExitCodeSlot,
     pub(super) last_output_at: Arc<Mutex<Instant>>,
     pub(super) cancelled: Arc<AtomicBool>,
     pub(super) output_buffer: Arc<Mutex<OutputBuffer>>,
     pub(super) replay_buffer: Arc<Mutex<ReplayBuffer>>,
-    pub(super) paste_ready: Arc<AtomicBool>,
     pub(super) output_flow: Arc<OutputFlowGate>,
     pub(super) reader_watch: Arc<ReaderIoWatch>,
 }
 
-/// 已登记、等待启动读取与退出线程的会话。
-pub(super) struct SpawnedSession {
-    pub(super) session_id: String,
-    pub(super) issued_session_id: Option<String>,
+/// 会话业务半边与 observer / 退出钩子共享的状态（进入 [`SessionMeta`]）。
+#[derive(Clone)]
+pub(super) struct MetaIo {
+    pub(super) status: Arc<Mutex<SessionStatus>>,
+    pub(super) hook_updated_at: Arc<Mutex<Option<Instant>>>,
+    /// 与退出线程共享同一个 Arc（退出时清零），不是副本。
+    pub(super) paste_ready: Arc<AtomicBool>,
+}
+
+/// 会话与它的几个线程共享的状态。
+#[derive(Clone)]
+pub(super) struct SessionIo {
+    pub(super) host: HostIo,
+    pub(super) meta: MetaIo,
+}
+
+impl HostIo {
+    pub(super) fn into_host_session(
+        self,
+        process: Arc<dyn PtyProcess>,
+        writer_tx: mpsc::SyncSender<WriterCommand>,
+    ) -> HostSession {
+        let HostIo {
+            exit_code,
+            last_output_at,
+            cancelled,
+            output_buffer,
+            replay_buffer,
+            output_flow,
+            reader_watch,
+        } = self;
+        HostSession {
+            process,
+            writer_tx,
+            exit_code,
+            last_output_at,
+            cancelled,
+            output_buffer,
+            replay_buffer,
+            output_flow,
+            reader_watch,
+        }
+    }
+}
+
+/// 已登记会话的宿主半边：进程、尚未交给读线程的 reader、写入通道。
+pub(super) struct SpawnedHost {
     pub(super) process: Arc<dyn PtyProcess>,
     pub(super) reader: Box<dyn Read + Send>,
     pub(super) writer_tx: mpsc::SyncSender<WriterCommand>,
-    pub(super) io: SessionIo,
-    pub(super) emitter: Arc<dyn EventEmitter>,
+    pub(super) io: HostIo,
+}
+
+/// 已登记会话的业务半边：会话 id 捕获、退出取证与托管状态清理所需的上下文。
+pub(super) struct SpawnedMeta {
+    pub(super) issued_session_id: Option<String>,
+    pub(super) io: MetaIo,
     pub(super) notifier: Arc<dyn SessionNotifier>,
     pub(super) wsl_distro: Option<String>,
     pub(super) ssh_auth_runtime: Option<Arc<Mutex<SshAuthRuntime>>>,
@@ -35,6 +80,15 @@ pub(super) struct SpawnedSession {
     pub(super) resume_diag: Option<(String, String, String)>,
     pub(super) pi_state_cleanup: Option<PiManagedStateCleanup>,
     pub(super) wsl_pi_state_cleanup: Option<WslManagedPiStateCleanup>,
+}
+
+/// 已登记、等待启动读取与退出线程的会话。
+pub(super) struct SpawnedSession {
+    pub(super) session_id: String,
+    /// 输出 sink 与业务事件共用。
+    pub(super) emitter: Arc<dyn EventEmitter>,
+    pub(super) host: SpawnedHost,
+    pub(super) meta: SpawnedMeta,
 }
 
 /// 构造读线程 observer 所需的会话共享状态。
@@ -227,45 +281,52 @@ impl TerminalService {
         output_flow.attach_session_id(session_id);
         let reader_watch = Arc::new(ReaderIoWatch::new());
         SessionIo {
-            status,
-            hook_updated_at,
-            exit_code,
-            last_output_at,
-            cancelled,
-            output_buffer,
-            replay_buffer,
-            paste_ready,
-            output_flow,
-            reader_watch,
+            host: HostIo {
+                exit_code,
+                last_output_at,
+                cancelled,
+                output_buffer,
+                replay_buffer,
+                output_flow,
+                reader_watch,
+            },
+            meta: MetaIo {
+                status,
+                hook_updated_at,
+                paste_ready,
+            },
         }
     }
 
-    /// 把会话放进会话表；启动已被取消时杀掉进程并报错。
+    /// 把会话两半成对放进会话表；启动已被取消时杀掉进程并报错。
     pub(super) fn insert_launched_session(
         &self,
         launch_id: Option<&str>,
         session_id: &str,
-        session: TerminalSession,
+        host: HostSession,
+        meta: SessionMeta,
     ) -> Result<()> {
         // Cancellation and registration use one lock order so a timeout racing this block
         // either consumes the marker here or observes and kills the inserted session.
+        // 顺序：cancelled_launches → sessions → session_meta。两张表在 cancelled_launches
+        // 之内一起登记，`cancel_launch`（同样先拿 cancelled_launches，再查 session_meta 的
+        // launch_id）要么看到标记被这里消费，要么看到已登记的会话并 kill 它。
         let mut cancelled_launches = self
             .cancelled_launches
             .lock()
             .map_err(|_| anyhow!("cancelled launches lock poisoned"))?;
         if launch_id.is_some_and(|id| cancelled_launches.remove(id).is_some()) {
             drop(cancelled_launches);
-            let _ = session.process.kill();
+            let _ = host.process.kill();
             return Err(anyhow::Error::new(launch_cancelled_error(
                 launch_id,
                 "launch.session.register",
             )));
         }
-        let mut sessions = self
-            .sessions
-            .lock()
+        let mut tables = self
+            .lock_session_tables()
             .map_err(|_| anyhow!("sessions lock poisoned"))?;
-        sessions.insert(session_id.to_string(), session);
+        tables.insert(session_id, host, meta);
         Ok(())
     }
 
@@ -351,12 +412,28 @@ impl TerminalService {
         } = *scope;
         let SpawnedSession {
             session_id,
-            issued_session_id,
+            emitter,
+            host,
+            meta,
+        } = session;
+        let SpawnedHost {
             process,
             reader,
             writer_tx,
-            io,
-            emitter,
+            io: host_io,
+        } = host;
+        let HostIo {
+            exit_code,
+            last_output_at,
+            cancelled,
+            output_buffer,
+            replay_buffer,
+            output_flow,
+            reader_watch,
+        } = host_io;
+        let SpawnedMeta {
+            issued_session_id,
+            io: meta_io,
             notifier,
             wsl_distro,
             ssh_auth_runtime,
@@ -366,19 +443,12 @@ impl TerminalService {
             resume_diag,
             pi_state_cleanup,
             wsl_pi_state_cleanup,
-        } = session;
-        let SessionIo {
+        } = meta;
+        let MetaIo {
             status,
             hook_updated_at,
-            exit_code,
-            last_output_at,
-            cancelled,
-            output_buffer,
-            replay_buffer,
             paste_ready,
-            output_flow,
-            reader_watch,
-        } = io;
+        } = meta_io;
         let session_pid = process.pid();
         // sanitize 可开关兜底（默认关闭 — dwFlags=0 应该解决了根本问题）
         #[cfg(windows)]
@@ -518,6 +588,7 @@ impl TerminalService {
         exit_hooks.push(Box::new(exit_hook::ExitNotifyHook { notifier }));
         exit_hooks.push(Box::new(exit_hook::SessionRetireHook {
             sessions: Arc::clone(&self.sessions),
+            session_meta: Arc::clone(&self.session_meta),
             dead_buffers: Arc::clone(&self.dead_buffers),
             input_mutexes: Arc::clone(&self.input_mutexes),
         }));

@@ -32,19 +32,17 @@ impl Drop for LaunchThreadGuard<'_> {
         if !self.armed {
             return;
         }
-        if let Some(session) = self
+        if let Some(SessionPair { host, meta }) = self
             .service
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .lock_session_tables_recover()
             .remove(&self.session_id)
         {
-            session.cancelled.store(true, Ordering::Release);
-            session.output_flow.release();
-            if let Some(cleanup) = session.managed_pi_state_cleanup {
+            host.cancelled.store(true, Ordering::Release);
+            host.output_flow.release();
+            if let Some(cleanup) = meta.managed_pi_state_cleanup {
                 cleanup.cleanup();
             }
-            if let Some(cleanup) = session.managed_wsl_pi_state_cleanup {
+            if let Some(cleanup) = meta.managed_wsl_pi_state_cleanup {
                 cleanup.cleanup();
             }
         }

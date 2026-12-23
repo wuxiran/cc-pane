@@ -291,7 +291,9 @@ impl ExitHook for ExitNotifyHook {
 
 /// 延迟清理会话：从会话表移除（输出转存 dead_buffers）、清输入锁、释放脱敏网关。
 pub(super) struct SessionRetireHook {
-    pub(super) sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
+    pub(super) sessions: Arc<Mutex<HashMap<String, HostSession>>>,
+    /// 与 `sessions` 成对移除（host → meta 顺序，见 `TerminalService` 锁顺序）。
+    pub(super) session_meta: Arc<Mutex<HashMap<String, SessionMeta>>>,
     pub(super) dead_buffers: Arc<Mutex<HashMap<String, DeadBufferEntry>>>,
     pub(super) input_mutexes: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
@@ -307,9 +309,10 @@ impl ExitHook for SessionRetireHook {
             input_mutexes.remove(sid);
         }
         crate::services::redact_gateway::RedactGateway::global().release_session(sid);
-        if let Ok(mut sessions) = self.sessions.lock() {
+        if let Ok(mut tables) = lock_session_tables(&self.sessions, &self.session_meta) {
             // 移除前保存 output_buffer 到 dead_buffers，供事后读取
-            if let Some(session) = sessions.remove(sid) {
+            // 两半一起移除；meta 在锁内 drop（只是几个 Arc 与清理描述符，不做 I/O）。
+            if let Some(SessionPair { host: session, .. }) = tables.remove(sid) {
                 let exit_code = Arc::clone(&session.exit_code);
                 // 会话退出后仍保留足够输出供用户回看，5 分钟后清理。
                 if let Ok(mut buf) = session.output_buffer.lock() {

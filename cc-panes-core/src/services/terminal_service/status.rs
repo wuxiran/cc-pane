@@ -537,14 +537,13 @@ impl TerminalService {
             suppressed.retain(|_, at| at.elapsed().as_secs() < 300);
         }
 
-        let sessions = self
-            .sessions
-            .lock()
+        let tables = self
+            .lock_session_tables()
             .map_err(|_| anyhow!("sessions lock poisoned"))?;
-        Ok(sessions
+        Ok(tables
             .iter()
-            .map(|(id, session)| {
-                let status = *session.status.lock().unwrap_or_else(|e| e.into_inner());
+            .map(|(id, session, meta)| {
+                let status = *meta.status.lock().unwrap_or_else(|e| e.into_inner());
                 let elapsed = session
                     .last_output_at
                     .lock()
@@ -578,8 +577,8 @@ impl TerminalService {
                     Some(&self.osc_progress_store),
                     Some(&self.resource_policy_store),
                     Some(&self.job_memory_warning_store),
-                    Some(session.runtime_kind.as_str()),
-                    session.wsl_distro.as_deref(),
+                    Some(meta.runtime_kind.as_str()),
+                    meta.wsl_distro.as_deref(),
                     Some(&self.status_source_store),
                 )
             })
@@ -588,9 +587,9 @@ impl TerminalService {
 
     /// 获取单个会话状态；退出后 5 分钟内可从 dead buffer 查询最终状态。
     pub fn get_session_status(&self, session_id: &str) -> Result<Option<SessionStatusInfo>> {
-        if let Ok(sessions) = self.sessions.lock() {
-            if let Some(session) = sessions.get(session_id) {
-                let status = *session.status.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(tables) = self.lock_session_tables() {
+            if let Some((session, meta)) = tables.get(session_id) {
+                let status = *meta.status.lock().unwrap_or_else(|e| e.into_inner());
                 let elapsed = session
                     .last_output_at
                     .lock()
@@ -618,8 +617,8 @@ impl TerminalService {
                     Some(&self.osc_progress_store),
                     Some(&self.resource_policy_store),
                     Some(&self.job_memory_warning_store),
-                    Some(session.runtime_kind.as_str()),
-                    session.wsl_distro.as_deref(),
+                    Some(meta.runtime_kind.as_str()),
+                    meta.wsl_distro.as_deref(),
                     Some(&self.status_source_store),
                 )));
             }
@@ -663,10 +662,10 @@ impl TerminalService {
     /// 找不到 session（已退出 / 不存在）静默忽略。
     pub fn apply_hook_status(&self, session_id: &str, new_status: SessionStatus) {
         let (pid, runtime_kind, wsl_distro) = {
-            let Ok(sessions) = self.sessions.lock() else {
+            let Ok(tables) = self.lock_session_tables() else {
                 return;
             };
-            let Some(session) = sessions.get(session_id) else {
+            let Some((host, session)) = tables.get(session_id) else {
                 return;
             };
             // 写入 status Mutex（沿用 PTY read 线程的 lock 模式）
@@ -679,7 +678,7 @@ impl TerminalService {
                     .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             }
             (
-                session.process.pid(),
+                host.process.pid(),
                 session.runtime_kind.clone(),
                 session.wsl_distro.clone(),
             )

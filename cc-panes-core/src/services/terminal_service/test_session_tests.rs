@@ -1,8 +1,11 @@
-//! 测试专用的 `TerminalSession` 构造器。
+//! 测试专用的会话构造器（`HostSession` + `SessionMeta`）。
 //!
-//! 测试里不要再直接写 `TerminalSession { … }` 字面量：所有假会话都经由这里装进
-//! `TerminalService.sessions`。这样以后把 `TerminalSession` 拆成 host / meta
-//! 两半时，只需要改 `TestSession::build`，而不是几十个测试。
+//! 测试里不要直接写 `HostSession { … }` / `SessionMeta { … }` 字面量：所有假会话都经由
+//! 这里成对装进 `TerminalService.sessions` 与 `TerminalService.session_meta`，
+//! 与生产路径一样走 `SessionTablesGuard`（host → meta 锁顺序）。
+//!
+//! 测试读字段时只锁需要的那一张表（宿主字段 `sessions`，业务字段 `session_meta`）；
+//! 移除会话用 [`remove_session`]，保证两张表成对变化。
 
 use super::*;
 
@@ -113,8 +116,8 @@ impl TestSession {
         self
     }
 
-    /// 唯一允许写 `TerminalSession { … }` 字面量的测试代码。
-    pub(super) fn build(self, session_id: &str) -> TerminalSession {
+    /// 唯一允许写 `HostSession { … }` / `SessionMeta { … }` 字面量的测试代码。
+    pub(super) fn build(self, session_id: &str) -> (HostSession, SessionMeta) {
         let writer_tx = spawn_terminal_writer(
             session_id.to_string(),
             Box::new(RecordingWriter {
@@ -122,36 +125,42 @@ impl TestSession {
             }),
         )
         .unwrap();
-        TerminalSession {
-            launch_id: self.launch_id,
-            project_path: "/repo".to_string(),
-            runtime_kind: "local".to_string(),
-            wsl_distro: None,
-            cli_tool: self.cli_tool,
+        let host = HostSession {
             process: self.process,
             writer_tx,
-            status: Arc::new(Mutex::new(SessionStatus::Idle)),
-            hook_updated_at: Arc::new(Mutex::new(None)),
             exit_code: Arc::new(Mutex::new(None)),
             last_output_at: Arc::new(Mutex::new(Instant::now())),
             cancelled: Arc::new(AtomicBool::new(false)),
             output_buffer: Arc::new(Mutex::new(OutputBuffer::new(10, 1024))),
             replay_buffer: Arc::new(Mutex::new(ReplayBuffer::new(1024))),
-            paste_ready: Arc::new(AtomicBool::new(false)),
             output_flow: Arc::new(OutputFlowGate::new()),
             reader_watch: Arc::new(ReaderIoWatch::new()),
+        };
+        let meta = SessionMeta {
+            launch_id: self.launch_id,
+            project_path: "/repo".to_string(),
+            runtime_kind: "local".to_string(),
+            wsl_distro: None,
+            cli_tool: self.cli_tool,
+            status: Arc::new(Mutex::new(SessionStatus::Idle)),
+            hook_updated_at: Arc::new(Mutex::new(None)),
+            paste_ready: Arc::new(AtomicBool::new(false)),
             managed_pi_state_cleanup: self.managed_pi_state_cleanup,
             managed_wsl_pi_state_cleanup: None,
-        }
+        };
+        (host, meta)
     }
 
-    /// 构造并登记到 `service.sessions`（同 id 会覆盖旧会话）。
+    /// 构造并成对登记到 `service.sessions` + `service.session_meta`（同 id 会覆盖旧会话）。
     pub(super) fn install(self, service: &TerminalService, session_id: &str) {
-        let session = self.build(session_id);
+        let (host, meta) = self.build(session_id);
         service
-            .sessions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(session_id.to_string(), session);
+            .lock_session_tables_recover()
+            .insert(session_id, host, meta);
     }
+}
+
+/// 成对移除（与生产路径同一入口）。
+pub(super) fn remove_session(service: &TerminalService, session_id: &str) {
+    service.lock_session_tables_recover().remove(session_id);
 }

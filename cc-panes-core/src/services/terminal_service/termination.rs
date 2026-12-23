@@ -55,13 +55,13 @@ impl TerminalService {
     ) -> AppResult<(anyhow::Result<()>, ExitCodeSlot)> {
         info!(session_id = %session_id, reason = %reason.as_str(), "Terminal kill requested");
         // 在 sessions lock 外 drop session，避免进程终止阻塞全局会话锁
+        // 两半成对移除（host → meta），之后 host-only / meta-only 读者都已查不到本会话。
         let session = {
-            let mut sessions = self
-                .sessions
-                .lock()
+            let mut tables = self
+                .lock_session_tables()
                 .map_err(|_| AppError::from("sessions lock poisoned"))?;
-            sessions.remove(session_id)
-        }; // sessions lock 在此释放
+            tables.remove(session_id)
+        }; // sessions / session_meta lock 在此释放
         crate::services::redact_gateway::RedactGateway::global().release_session(session_id);
 
         // 提前广播 kill 事件：`sessions.remove` 之后 `get_session_status` 已查不到本会话，
@@ -88,8 +88,12 @@ impl TerminalService {
         self.job_memory_warning_store.write().remove(session_id);
         wsl_codex::cleanup_session_mcp_configs(self.app_paths.data_dir(), session_id);
 
-        if let Some(session) = session {
-            session.paste_ready.store(false, Ordering::Release);
+        if let Some(SessionPair {
+            host: session,
+            meta,
+        }) = session
+        {
+            meta.paste_ready.store(false, Ordering::Release);
             if let Ok(buffer) = session.output_buffer.lock() {
                 if let Err(error) = output_archive::persist(
                     &self.app_paths,
@@ -129,7 +133,7 @@ impl TerminalService {
             session.output_flow.release();
             // 标记为已退出，防止等待线程在 kill 后重复发送事件
             {
-                let mut s = session.status.lock().unwrap_or_else(|e| e.into_inner());
+                let mut s = meta.status.lock().unwrap_or_else(|e| e.into_inner());
                 *s = SessionStatus::Exited;
             }
             if let Some(state_machine) = self
@@ -145,10 +149,10 @@ impl TerminalService {
             if let Err(error) = &killed {
                 warn!(session_id, %error, "process kill failed");
             }
-            if let Some(cleanup) = session.managed_pi_state_cleanup.as_ref() {
+            if let Some(cleanup) = meta.managed_pi_state_cleanup.as_ref() {
                 cleanup.cleanup();
             }
-            if let Some(cleanup) = session.managed_wsl_pi_state_cleanup.as_ref() {
+            if let Some(cleanup) = meta.managed_wsl_pi_state_cleanup.as_ref() {
                 cleanup.cleanup();
             }
             // session-killed 已在 sessions.remove 后立即广播（见上），此处不再重复 emit
@@ -165,22 +169,29 @@ impl TerminalService {
 
     /// 清理所有终端会话（应用退出时调用）
     pub fn cleanup_all(&self) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            let count = sessions.len();
-            for (session_id, session) in sessions.drain() {
+        if let Ok(mut tables) = self.lock_session_tables() {
+            let count = tables.len();
+            for (
+                session_id,
+                SessionPair {
+                    host: session,
+                    meta,
+                },
+            ) in tables.drain()
+            {
                 // 先设置取消标志，通知 reader 线程停止（与 kill() 保持一致）
                 session.cancelled.store(true, Ordering::Relaxed);
                 // 拆除释放（B-1）：同 kill 路径——留在 park 的 reader 会拖住退出。
                 session.output_flow.release();
                 {
-                    let mut s = session.status.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut s = meta.status.lock().unwrap_or_else(|e| e.into_inner());
                     *s = SessionStatus::Exited;
                 }
                 let _ = session.process.kill();
-                if let Some(cleanup) = session.managed_pi_state_cleanup.as_ref() {
+                if let Some(cleanup) = meta.managed_pi_state_cleanup.as_ref() {
                     cleanup.cleanup();
                 }
-                if let Some(cleanup) = session.managed_wsl_pi_state_cleanup.as_ref() {
+                if let Some(cleanup) = meta.managed_wsl_pi_state_cleanup.as_ref() {
                     cleanup.cleanup();
                 }
                 wsl_codex::cleanup_session_mcp_configs(self.app_paths.data_dir(), &session_id);

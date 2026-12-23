@@ -56,6 +56,7 @@ mod replay;
 mod resource_policy;
 mod session_env;
 mod session_start;
+mod session_tables;
 mod shells;
 mod signal_observers;
 mod ssh_auth_observer;
@@ -77,6 +78,7 @@ use output_decode::*;
 use replay::*;
 use session_env::*;
 use session_start::*;
+use session_tables::*;
 use shells::*;
 use ssh_launch::*;
 use status::*;
@@ -144,23 +146,14 @@ pub fn codex_rollout_exists_in(
 
 // ============ 输出缓冲区 ============
 
+/// 会话的宿主半边：进程、写入通道与输出流状态（纯 PTY / 字节流层面，不含业务字段）。
+///
+/// 存在 `TerminalService.sessions`；与之配对的业务字段在 [`SessionMeta`]
+/// （`TerminalService.session_meta`）。两张表只经由 `SessionTablesGuard` 成对增删。
 /// A quiet read alone is normal. Only unanswered input permits one recovery probe.
-/// 终端会话
-struct TerminalSession {
-    launch_id: Option<String>,
-    project_path: String,
-    runtime_kind: String,
-    /// WSL 发行版（runtime_kind == "wsl" 时有值），随状态上报给资源管理器。
-    wsl_distro: Option<String>,
-    /// 这条会话跑的是哪个 CLI。submit 时据此判断目标是不是带 composer 的 TUI——
-    /// 纯 shell 与 TUI agent 对「多行文本里的换行」期待相反。
-    cli_tool: CliTool,
+struct HostSession {
     process: Arc<dyn PtyProcess>,
     writer_tx: mpsc::SyncSender<WriterCommand>,
-    status: Arc<Mutex<SessionStatus>>,
-    /// Daemon sessions receive hook statuses over HTTP without owning the app's
-    /// state machine. Keep the same 30s authority window in the PTY process.
-    hook_updated_at: Arc<Mutex<Option<Instant>>>,
     exit_code: Arc<Mutex<Option<i32>>>,
     last_output_at: Arc<Mutex<Instant>>,
     /// reader 线程取消标志：kill() 设置为 true，reader 线程检查后退出
@@ -169,12 +162,31 @@ struct TerminalSession {
     output_buffer: Arc<Mutex<OutputBuffer>>,
     /// attach-existing 时重建屏幕用的原始 VT 缓冲
     replay_buffer: Arc<Mutex<ReplayBuffer>>,
-    /// TUI 已通过 DECSET 2004 宣告可接收 bracketed paste。
-    paste_ready: Arc<AtomicBool>,
     /// 投递记账（B-5）：已 emit 但前端未确认的字节数，Stage 3 的暂停水位输入。
     output_flow: Arc<OutputFlowGate>,
     /// reader 心跳：把「卡在 read()」和 gate park 分开。
     reader_watch: Arc<ReaderIoWatch>,
+}
+
+/// 会话的业务半边：启动来源、CLI、状态与托管状态清理。
+///
+/// `paste_ready` 由读线程 observer 写、退出 / kill 路径清零、输入路径读——
+/// 三方共享同一个 `Arc`，这里只是它在会话表里的落脚处，并不复制状态。
+struct SessionMeta {
+    launch_id: Option<String>,
+    project_path: String,
+    runtime_kind: String,
+    /// WSL 发行版（runtime_kind == "wsl" 时有值），随状态上报给资源管理器。
+    wsl_distro: Option<String>,
+    /// 这条会话跑的是哪个 CLI。submit 时据此判断目标是不是带 composer 的 TUI——
+    /// 纯 shell 与 TUI agent 对「多行文本里的换行」期待相反。
+    cli_tool: CliTool,
+    status: Arc<Mutex<SessionStatus>>,
+    /// Daemon sessions receive hook statuses over HTTP without owning the app's
+    /// state machine. Keep the same 30s authority window in the PTY process.
+    hook_updated_at: Arc<Mutex<Option<Instant>>>,
+    /// TUI 已通过 DECSET 2004 宣告可接收 bracketed paste。
+    paste_ready: Arc<AtomicBool>,
     /// Managed Pi launches own an isolated adapter state directory. Native Pi
     /// has no descriptor and therefore never reaches this cleanup path.
     managed_pi_state_cleanup: Option<PiManagedStateCleanup>,
@@ -243,8 +255,36 @@ pub fn local_orchestrator_endpoint_reachable(port: u16, data_dir: &std::path::Pa
 type ExitCodeSlot = Arc<Mutex<Option<i32>>>;
 
 /// 终端服务 - 管理多个 PTY 会话
+///
+/// # 会话表与锁顺序
+///
+/// 一个会话拆在两张表里：`sessions`（[`HostSession`]，宿主）与 `session_meta`
+/// （[`SessionMeta`]，业务）。全局锁顺序固定为：
+///
+/// ```text
+/// active_launches / cancelled_launches  →  sessions（host） →  session_meta
+///     → 会话内部的 Arc<Mutex<..>>、dead_buffers、input_mutexes、state_machine、旁路存储
+/// ```
+///
+/// 规则：
+/// - 只能按上面的方向嵌套，**绝不反向**：持有 `session_meta` 时不得再拿 `sessions`；
+///   持有任一会话表时不得再拿 `active_launches` / `cancelled_launches`。
+///   `active_launches` 与 `cancelled_launches` 彼此从不嵌套。
+/// - 增删永远成对：经 `lock_session_tables*` 先拿 host 再拿 meta，在同一临界区里
+///   同时插入 / 移除两边。因此在任一表锁之外观察，两张表的 key 集合恒相同——
+///   只看一张表的读者（只要宿主字段或只要业务字段）与拆分前看到的会话集合一致。
+/// - 同时需要两边字段的读者也走 `lock_session_tables*`（同样 host → meta），
+///   拿到的是与拆分前相同的原子快照；只需要一边的读者只拿那一张表。
+/// - `insert_launched_session` 在持有 `cancelled_launches` 时登记两张表；
+///   `cancel_launch` 在持有 `cancelled_launches` 时只查 `session_meta`（launch_id）。
+///   两者共用 `cancelled_launches` 这把外层锁，取消与登记的原子性不变。
+/// - 读线程 observer 与退出钩子不得拿任何会话表锁；唯一例外是退出时的
+///   `SessionRetireHook`（拆分前就拿 `sessions`），它同样按 host → meta 成对移除。
 pub struct TerminalService {
-    sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
+    /// 宿主半边。锁顺序见类型文档。
+    sessions: Arc<Mutex<HashMap<String, HostSession>>>,
+    /// 业务半边，与 `sessions` 同 key、成对增删。只能在 `sessions` 之后（或单独）上锁。
+    session_meta: Arc<Mutex<HashMap<String, SessionMeta>>>,
     /// Launch ids currently being created. This closes duplicate/retry races before a session id
     /// exists, while the session map remains the source of truth after registration.
     active_launches: Mutex<HashSet<String>>,
@@ -377,6 +417,7 @@ impl TerminalService {
         ));
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            session_meta: Arc::new(Mutex::new(HashMap::new())),
             active_launches: Mutex::new(HashSet::new()),
             cancelled_launches: Mutex::new(HashMap::new()),
             dead_buffers: Arc::new(Mutex::new(HashMap::new())),
@@ -481,11 +522,12 @@ impl TerminalService {
         &self,
         session_id: &str,
     ) -> AppResult<Option<TerminalLinkContext>> {
-        let sessions = self
-            .sessions
+        // 全是业务字段：只拿 session_meta。
+        let session_meta = self
+            .session_meta
             .lock()
             .map_err(|_| AppError::from("sessions lock poisoned"))?;
-        let Some(session) = sessions.get(session_id) else {
+        let Some(session) = session_meta.get(session_id) else {
             return Ok(None);
         };
         let status = session
@@ -503,16 +545,16 @@ impl TerminalService {
 
     /// 返回所有活跃（非 Exited）session 的根 PID
     pub fn get_active_pids(&self) -> Vec<u32> {
-        let sessions = match self.sessions.lock() {
-            Ok(s) => s,
+        let tables = match self.lock_session_tables() {
+            Ok(tables) => tables,
             Err(_) => return Vec::new(),
         };
-        sessions
-            .values()
-            .filter_map(|session| {
-                let status = *session.status.lock().unwrap_or_else(|e| e.into_inner());
+        tables
+            .iter()
+            .filter_map(|(_, host, meta)| {
+                let status = *meta.status.lock().unwrap_or_else(|e| e.into_inner());
                 if status != SessionStatus::Exited {
-                    Some(session.process.pid())
+                    Some(host.process.pid())
                 } else {
                     None
                 }

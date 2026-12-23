@@ -134,22 +134,22 @@ impl TerminalService {
     ///
     /// 会话查不到时返回 `false`：宁可退回原行为，也不要凭空给未知目标加括号粘贴。
     pub(super) fn session_runs_tui_composer(&self, session_id: &str) -> bool {
-        self.sessions
+        self.session_meta
             .lock()
             .ok()
-            .and_then(|sessions| sessions.get(session_id).map(|s| s.cli_tool))
+            .and_then(|session_meta| session_meta.get(session_id).map(|s| s.cli_tool))
             .is_some_and(|cli_tool| cli_tool != CliTool::None)
     }
 
     pub fn is_paste_ready(&self, session_id: &str) -> AppResult<bool> {
-        let sessions = self
-            .sessions
+        let session_meta = self
+            .session_meta
             .lock()
             .map_err(|_| AppError::from("sessions lock poisoned"))?;
-        let session = sessions
+        let meta = session_meta
             .get(session_id)
             .ok_or_else(|| AppError::from(format!("Session not found: {session_id}")))?;
-        Ok(session.paste_ready.load(Ordering::Acquire))
+        Ok(meta.paste_ready.load(Ordering::Acquire))
     }
 
     /// 向终端写入数据（分块写入防止 ConPTY/ink 丢字符）
@@ -192,9 +192,10 @@ impl TerminalService {
         if data.is_empty() || matches!(data, "\x1b[I" | "\x1b[O") {
             return;
         }
-        if let Ok(sessions) = self.sessions.lock() {
-            if let Some(session) = sessions.get(session_id) {
-                session.output_flow.note_input();
+        // 宿主（output_flow）与业务（status / hook_updated_at）都要：host → meta 一起拿。
+        if let Ok(tables) = self.lock_session_tables() {
+            if let Some((host, session)) = tables.get(session_id) {
+                host.output_flow.note_input();
                 if let Ok(mut status) = session.status.lock() {
                     if *status == SessionStatus::WaitingInput {
                         *status = SessionStatus::Active;

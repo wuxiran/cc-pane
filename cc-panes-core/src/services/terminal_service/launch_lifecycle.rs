@@ -141,11 +141,12 @@ impl TerminalService {
                 HashMap::from([(String::from("launchId"), launch_id.to_string())]),
             )));
         }
-        let sessions = self
-            .sessions
+        // launch_id 是业务字段：active_launches → session_meta（不需要 host 表）。
+        let session_meta = self
+            .session_meta
             .lock()
             .map_err(|_| anyhow!("sessions lock poisoned"))?;
-        if sessions
+        if session_meta
             .values()
             .any(|session| session.launch_id.as_deref() == Some(launch_id))
         {
@@ -179,11 +180,13 @@ impl TerminalService {
             cancelled_launches.retain(|_, created_at| *created_at >= cutoff);
             cancelled_launches.insert(launch_id.to_string(), Instant::now());
 
-            let sessions = self
-                .sessions
+            // cancelled_launches → session_meta：登记方在持有 cancelled_launches 时成对写入
+            // 两张表，所以只查 meta 与拆分前查整张会话表看到的是同一集合。
+            let session_meta = self
+                .session_meta
                 .lock()
                 .map_err(|_| AppError::from("sessions lock poisoned"))?;
-            let session_ids = sessions
+            let session_ids = session_meta
                 .iter()
                 .filter(|(_, session)| session.launch_id.as_deref() == Some(launch_id))
                 .map(|(session_id, _)| session_id.clone())
@@ -207,8 +210,8 @@ impl TerminalService {
         if launch_id.trim().is_empty() {
             return None;
         }
-        let sessions = self.sessions.lock().ok()?;
-        sessions.iter().find_map(|(session_id, session)| {
+        let session_meta = self.session_meta.lock().ok()?;
+        session_meta.iter().find_map(|(session_id, session)| {
             (session.launch_id.as_deref() == Some(launch_id)).then(|| session_id.clone())
         })
     }
