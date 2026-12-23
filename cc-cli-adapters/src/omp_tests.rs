@@ -319,3 +319,14 @@ fn user_owned_entry_with_same_name_is_never_overwritten() {
         serde_json::from_str(&std::fs::read_to_string(tool_dir.join("mcp.json")).unwrap()).unwrap();
     assert_eq!(value["mcpServers"]["ctx7"]["command"], "user-own");
 }
+
+#[test]
+fn managed_custom_base_url_is_still_rejected_for_omp() {
+    let mut custom = provider("open_ai");
+    custom.base_url = Some("https://gateway.example/v1".to_string());
+    let error = match OmpAdapter::new().build_command(&context(Some(custom))) {
+        Ok(_) => panic!("omp has no verified relay config; a custom endpoint must be rejected"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("custom endpoints"));
+}
