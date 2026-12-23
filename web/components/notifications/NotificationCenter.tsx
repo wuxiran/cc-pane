@@ -10,6 +10,7 @@ import { useNotificationStore } from "@/stores/useNotificationStore";
 import type { OpenTerminal } from "@/components/workbench/workbenchActions";
 import { clampOffset, useNotificationPanelStore } from "@/stores/useNotificationPanelStore";
 import NotificationHistoryPanel from "./NotificationHistoryPanel";
+import LowDiskNotification from "./LowDiskNotification";
 import NotificationToastStack from "./NotificationToastStack";
 
 /** 默认贴右下角的边距（原 bottom-11 right-3）。 */
@@ -157,6 +158,7 @@ export default function NotificationCenter({ onOpenTerminal }: { onOpenTerminal?
         <>
           {/* update 卡永远置顶、不受栈容量折叠；显示时机由其自身状态机 + 闸门决定 */}
           <UpdateNotification />
+          <LowDiskNotification />
           <NotificationToastStack />
         </>
       )}

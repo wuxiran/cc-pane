@@ -1,5 +1,6 @@
 //! 识别规则：目录名 + 旁边的项目文件一起匹配才算，宁可漏掉也不误删。
-//! 规则表参考 kondo（MIT）；去掉了可能装着成品或存档的目录（Unity Build、Unreal Saved 等）。
+//! 规则表对齐 kondo（MIT），逐条对照见 tests.rs。只有可能装着成品或存档的目录不收：
+//! Unity 的 Build(s)、Unreal 的 Binaries / Build / Saved、Jupyter 的 .ipynb_checkpoints。
 use crate::models::disk_cleanup::DiskArtifactCategory::{self, Build, Cache, Dependencies};
 use std::fs;
 use std::io::Read;
@@ -14,7 +15,7 @@ pub(super) struct Match {
     pub category: DiskArtifactCategory,
 }
 
-/// (目录名, 同级需要存在的文件之一；`*.ext` 按扩展名, 工具名, 类别)
+/// (目录名，可带上级如 `ios/build`, 同级需要存在的文件之一；`*.ext` 按扩展名, 工具名, 类别)
 type Rule = (
     &'static str,
     &'static [&'static str],
@@ -30,9 +31,33 @@ const GRADLE: &[&str] = &[
     "settings.gradle.kts",
 ];
 const DOTNET: &[&str] = &["*.csproj", "*.fsproj", "*.vbproj"];
+const FLUTTER: &[&str] = &["pubspec.yaml"];
+const MIX: &[&str] = &["mix.exs"];
 const UNITY: &[&str] = &["Assembly-CSharp.csproj"];
 
 const RULES: &[Rule] = &[
+    (".xwin-cache", &["Cargo.toml"], "cargo-xwin", Cache),
+    ("project/target", &["build.sbt"], "sbt", Build),
+    (".metro", NODE, "React Native", Cache),
+    ("ios/build", NODE, "React Native", Build),
+    ("ios/DerivedData", NODE, "React Native", Build),
+    ("__pypackages__", &[], "Python", Dependencies),
+    ("zig-out", &["build.zig"], "Zig", Build),
+    (".elixir-tools", MIX, "Elixir", Cache),
+    (".elixir_ls", MIX, "Elixir", Cache),
+    (".lexical", MIX, "Elixir", Cache),
+    (".swiftpm", &["Package.swift"], "Swift", Cache),
+    ("linux/flutter/ephemeral", FLUTTER, "Flutter", Cache),
+    ("windows/flutter/ephemeral", FLUTTER, "Flutter", Cache),
+    (
+        ".terraform",
+        &[".terraform.lock.hcl"],
+        "Terraform",
+        Dependencies,
+    ),
+    ("Obj", UNITY, "Unity", Cache),
+    ("Logs", UNITY, "Unity", Cache),
+    ("MemoryCaptures", UNITY, "Unity", Cache),
     ("target", &["Cargo.toml"], CARGO, Build),
     ("target", &["pom.xml"], "Maven", Build),
     ("target", &["build.sbt"], "sbt", Build),
@@ -99,7 +124,15 @@ pub(super) fn classify_with(dir: &Path, files: &[String]) -> Option<Match> {
     }
     let name = dir.file_name()?.to_str()?;
     let hit = RULES.iter().find(|(rule_name, markers, ..)| {
-        *rule_name == name && (markers.is_empty() || markers.iter().any(|m| has_marker(files, m)))
+        if *rule_name == name {
+            return markers.is_empty() || markers.iter().any(|m| has_marker(files, m));
+        }
+        rule_name.contains('/')
+            && dir.ends_with(rule_name)
+            && dir
+                .ancestors()
+                .nth(rule_name.split('/').count())
+                .is_some_and(|base| markers.iter().any(|m| base.join(m).is_file()))
     });
     if let Some((_, _, tool, category)) = hit {
         return Some(Match {

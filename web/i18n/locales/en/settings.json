@@ -2195,7 +2195,7 @@
     "title": "Disk cleanup",
     "description": "See how much space build output, dependencies and caches take in each project, and clear what you no longer need.",
     "scanTitle": "Scan projects",
-    "scanDesc": "Scans the local projects you added, their worktrees, and build folders kept next to them. Scanning changes nothing.",
+    "scanDesc": "Scans the local projects you added, their worktrees, and build folders kept next to them. It looks at file names, sizes, dates and build settings, and at which programs are using those folders, but not at your source code. Everything stays on this computer, and scanning changes nothing.",
     "scan": "Scan",
     "rescan": "Scan again",
     "addFolder": "Add folder",
@@ -2231,6 +2231,15 @@
     "confirmTitle_other": "Delete {{count}} folders ({{size}})?",
     "confirmDesc": "These are deleted permanently, not moved to the Trash. Your source code is not affected. The next build starts from scratch, and dependencies must be installed again.",
     "cancel": "Cancel",
-    "confirm": "Delete permanently"
+    "confirm": "Delete permanently",
+    "lowDisk": {
+      "title": "{{name}} is almost full",
+      "body": "Only {{free}} left. Build output and dependencies often take a lot of space. Open disk cleanup? Nothing is scanned until you press Scan.",
+      "open": "Open disk cleanup",
+      "later": "Not now",
+      "never": "Don't remind me",
+      "setting": "Remind me when a disk is almost full",
+      "settingDesc": "Shows a card in the bottom-right corner when the system disk or a disk with your projects has less than 20 GB free. It only checks free space and never scans projects by itself."
+    }
   }
 }

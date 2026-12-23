@@ -90,6 +90,101 @@ fn finds_every_kind_in_a_mixed_and_nested_project() {
     assert_eq!(report.projects.len(), 1);
 }
 
+/// kondo-lib 0.9 的规则表：(项目文件, 它会清的目录)。
+const KONDO: &[(&str, &[&str])] = &[
+    ("Cargo.toml", &["target", ".xwin-cache"]),
+    ("package.json", &["node_modules", ".angular", ".turbo"]),
+    (
+        "package.json",
+        &["ios/build", "ios/DerivedData", ".expo", ".metro"],
+    ),
+    (
+        "Assembly-CSharp.csproj",
+        &["Library", "Temp", "Obj", "Logs", "MemoryCaptures"],
+    ),
+    ("stack.yaml", &[".stack-work"]),
+    ("cabal.project", &["dist-newstyle"]),
+    ("build.sbt", &["target", "project/target"]),
+    ("pom.xml", &["target"]),
+    ("build.gradle", &["build", ".gradle"]),
+    ("build.gradle.kts", &["build", ".gradle"]),
+    (
+        "CMakeLists.txt",
+        &["cmake-build-debug", "cmake-build-release"],
+    ),
+    ("Game.uproject", &["DerivedDataCache", "Intermediate"]),
+    (
+        "main.py",
+        &[
+            ".mypy_cache",
+            ".pytest_cache",
+            ".ruff_cache",
+            "__pycache__",
+            "__pypackages__",
+        ],
+    ),
+    ("noxfile.py", &[".nox"]),
+    ("tox.ini", &[".tox"]),
+    ("pixi.toml", &[".pixi"]),
+    ("composer.json", &["vendor"]),
+    (
+        "pubspec.yaml",
+        &[
+            "build",
+            ".dart_tool",
+            "linux/flutter/ephemeral",
+            "windows/flutter/ephemeral",
+        ],
+    ),
+    (
+        "mix.exs",
+        &["_build", ".elixir-tools", ".elixir_ls", ".lexical"],
+    ),
+    ("Package.swift", &[".build", ".swiftpm"]),
+    ("build.zig", &["zig-cache", ".zig-cache", "zig-out"]),
+    ("project.godot", &[".godot"]),
+    ("App.csproj", &["bin", "obj"]),
+    ("App.fsproj", &["bin", "obj"]),
+    (".terraform.lock.hcl", &[".terraform"]),
+    ("Podfile", &["Pods"]),
+];
+
+fn scan_one(marker: &str, dir: &str) -> (Vec<String>, String) {
+    let sandbox = Sandbox::new();
+    sandbox.write(&format!("code/app/{marker}"), "");
+    sandbox.write(&format!("code/app/{dir}/file"), "");
+    let report = sandbox.scan(&DiskCleanupService::new(), "code/app");
+    (paths(&report), sandbox.path(&format!("code/app/{dir}")))
+}
+
+#[test]
+fn covers_the_kondo_rules() {
+    for (marker, dirs) in KONDO {
+        for dir in *dirs {
+            let (found, expected) = scan_one(marker, dir);
+            assert_eq!(found, [expected], "{marker} -> {dir}");
+        }
+    }
+}
+
+#[test]
+fn folders_that_may_hold_finished_work_are_left_out() {
+    for (marker, dir) in [
+        ("Assembly-CSharp.csproj", "Build"),
+        ("Assembly-CSharp.csproj", "Builds"),
+        ("Game.uproject", "Saved"),
+        ("Game.uproject", "Binaries"),
+        ("Game.uproject", "Build"),
+        ("notes.ipynb", ".ipynb_checkpoints"),
+        // 没有编译过的痕迹就不当成 CMake 产物
+        ("CMakeLists.txt", "build"),
+        // 只有 ios/build 算，别的子目录里的 build 不算
+        ("package.json", "docs/build"),
+    ] {
+        assert!(scan_one(marker, dir).0.is_empty(), "{marker} -> {dir}");
+    }
+}
+
 #[test]
 fn a_directory_tracked_by_git_is_never_offered() {
     let sandbox = Sandbox::new();
@@ -299,6 +394,19 @@ fn process_paths_are_resolved_before_comparing() {
         Some(PathBuf::from("../target/debug/deps"))
     );
     assert_eq!(usage::argument_path("--release"), None);
+}
+
+#[test]
+fn only_disks_holding_the_home_folder_or_projects_are_reported() {
+    let sandbox = Sandbox::new();
+    let service = DiskCleanupService::new();
+    let all = service.volumes();
+    let used = service.volumes_of(&[sandbox.path(""), sandbox.path("missing")]);
+    assert!(used.len() <= 2 && used.len() <= all.len());
+    let home = dunce::canonicalize(dirs::home_dir().expect("home")).expect("canonical");
+    let expected = volume_of(&home, &all);
+    assert_eq!(used.is_empty(), all.is_empty());
+    assert!(expected.is_none() || used.iter().any(|v| Some(&v.mount) == expected.as_ref()));
 }
 
 /// 手动对着真实目录只读跑一遍：`DISK_SCAN_ROOT=/path cargo test ... -- --ignored --nocapture`

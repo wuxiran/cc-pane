@@ -601,6 +601,7 @@ pub(crate) fn invoke_handler(
         measure_disk_artifact,
         clean_disk_artifact,
         get_disk_volumes,
+        get_project_disk_volumes,
         retry_dispatched_task,
         get_orchestrator_token,
         respond_orchestrator_query,
