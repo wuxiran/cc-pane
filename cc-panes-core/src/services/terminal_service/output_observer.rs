@@ -27,6 +27,11 @@ pub(super) trait OutputObserver: Send {
     /// 每个解码后的 chunk 调用一次（文本已按 UTF-8 字符边界对齐），
     /// 发生在 ReplayBuffer push 与合批发送**之前**。
     fn on_chunk(&mut self, ctx: &ObserverCtx<'_>, text: &str);
+
+    /// 第二个挂点：chunk 已写入 ReplayBuffer / 文本缓冲并交给合批线程之后
+    /// （队列满被丢弃并发了 desync 也算）。合批线程已断开时读线程直接退出，不调用。
+    /// 需要"输出先于副作用"的逻辑放这里（SSH 自动应答、节流状态事件）。
+    fn after_send(&mut self, _ctx: &ObserverCtx<'_>) {}
 }
 
 /// 按注册顺序把 chunk 交给每个 observer。
@@ -37,5 +42,15 @@ pub(super) fn dispatch_chunk(
 ) {
     for observer in observers.iter_mut() {
         observer.on_chunk(ctx, text);
+    }
+}
+
+/// 按注册顺序通知每个 observer：本 chunk 已交给合批线程。
+pub(super) fn dispatch_after_send(
+    observers: &mut [Box<dyn OutputObserver>],
+    ctx: &ObserverCtx<'_>,
+) {
+    for observer in observers.iter_mut() {
+        observer.after_send(ctx);
     }
 }

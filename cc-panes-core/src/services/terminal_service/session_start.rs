@@ -37,6 +37,23 @@ pub(super) struct SpawnedSession {
     pub(super) wsl_pi_state_cleanup: Option<WslManagedPiStateCleanup>,
 }
 
+/// 构造读线程 observer 所需的会话共享状态。
+pub(super) struct ReaderObserverInputs<'a> {
+    pub(super) cli_tool: CliTool,
+    pub(super) pid: u32,
+    pub(super) emitter: &'a Arc<dyn EventEmitter>,
+    pub(super) notifier: &'a Arc<dyn SessionNotifier>,
+    pub(super) status: &'a Arc<Mutex<SessionStatus>>,
+    pub(super) hook_updated_at: &'a Arc<Mutex<Option<Instant>>>,
+    pub(super) last_output_at: &'a Arc<Mutex<Instant>>,
+    pub(super) paste_ready: &'a Arc<AtomicBool>,
+    pub(super) output_flow: &'a Arc<OutputFlowGate>,
+    pub(super) writer_tx: &'a mpsc::SyncSender<WriterCommand>,
+    pub(super) ssh_auth_runtime: Option<&'a Arc<Mutex<SshAuthRuntime>>>,
+    pub(super) runtime_kind: &'a str,
+    pub(super) wsl_distro: Option<&'a str>,
+}
+
 /// CLI 可能把会话记录写在哪些目录下，供会话 id 捕获扫描。
 fn rollout_cwds(scope: &LaunchScope<'_>, wsl_rollout_cwd: Option<&str>) -> Vec<String> {
     let LaunchScope {
@@ -250,6 +267,66 @@ impl TerminalService {
         Ok(())
     }
 
+    /// 读线程 observer，顺序即调用顺序（与拆分前内联代码的执行顺序一致）：
+    /// 1. 终端模式 → paste_ready（必须先于 replay push / 发送）
+    /// 2. OSC 状态 / 进度信号
+    /// 3. SSH 自动应答：`on_chunk` 只做纯函数归一化，`after_send` 才应答
+    /// 4. 状态推断（`on_chunk`）+ 节流状态事件（`after_send`）
+    ///
+    /// `after_send` 里 SSH 应答先于状态事件，所以 SSH 必须排在状态之前。
+    pub(super) fn reader_observers(
+        &self,
+        inputs: ReaderObserverInputs<'_>,
+    ) -> Vec<Box<dyn output_observer::OutputObserver>> {
+        let cli_id = inputs.cli_tool.as_id();
+        let mut observers: Vec<Box<dyn output_observer::OutputObserver>> = vec![
+            Box::new(signal_observers::TerminalModeObserver::new(
+                inputs.paste_ready.clone(),
+            )),
+            Box::new(signal_observers::OscStateObserver::new(
+                osc_state_detect::Osc7501Scope::for_cli_tool(&self.cli_registry, cli_id),
+                self.state_machine.clone(),
+                signal_observers::OscFallbackInputs {
+                    status: inputs.status.clone(),
+                    hook_updated_at: inputs.hook_updated_at.clone(),
+                    notifier: inputs.notifier.clone(),
+                    reports_turns: self
+                        .cli_registry
+                        .get(cli_id)
+                        .is_some_and(|adapter| adapter.terminal_state().is_some()),
+                },
+                Arc::clone(&self.osc_progress_store),
+                Arc::clone(&self.status_source_store),
+            )),
+        ];
+        if let Some(runtime) = inputs.ssh_auth_runtime {
+            observers.push(Box::new(ssh_auth_observer::SshAuthObserver::new(
+                runtime.clone(),
+                inputs.writer_tx.clone(),
+            )));
+        }
+        observers.push(Box::new(status_observer::StatusObserver::new(
+            status_observer::StatusObserverDeps {
+                cli_tool: inputs.cli_tool,
+                pid: inputs.pid,
+                emitter: inputs.emitter.clone(),
+                notifier: inputs.notifier.clone(),
+                status: inputs.status.clone(),
+                hook_updated_at: inputs.hook_updated_at.clone(),
+                last_output_at: inputs.last_output_at.clone(),
+                output_flow: inputs.output_flow.clone(),
+                state_machine: self.state_machine.clone(),
+                osc_progress_store: Arc::clone(&self.osc_progress_store),
+                resource_policy_store: Arc::clone(&self.resource_policy_store),
+                job_memory_store: Arc::clone(&self.job_memory_warning_store),
+                status_source_store: Arc::clone(&self.status_source_store),
+                runtime_kind: inputs.runtime_kind.to_string(),
+                wsl_distro: inputs.wsl_distro.map(str::to_string),
+            },
+        )));
+        observers
+    }
+
     /// 依次启动合批、读取、等待退出三个线程。
     pub(super) fn start_session_threads(
         &self,
@@ -351,57 +428,36 @@ impl TerminalService {
             &emitter,
         );
 
-        // 读线程 observer：顺序即调用顺序，paste_ready 必须先于 OSC 状态信号。
-        let observers: Vec<Box<dyn output_observer::OutputObserver>> = vec![
-            Box::new(signal_observers::TerminalModeObserver::new(
-                paste_ready.clone(),
-            )),
-            Box::new(signal_observers::OscStateObserver::new(
-                osc_state_detect::Osc7501Scope::for_cli_tool(&self.cli_registry, cli_tool.as_id()),
-                self.state_machine.clone(),
-                signal_observers::OscFallbackInputs {
-                    status: status.clone(),
-                    hook_updated_at: hook_updated_at.clone(),
-                    notifier: notifier.clone(),
-                    reports_turns: self
-                        .cli_registry
-                        .get(cli_tool.as_id())
-                        .is_some_and(|adapter| adapter.terminal_state().is_some()),
-                },
-                Arc::clone(&self.osc_progress_store),
-                Arc::clone(&self.status_source_store),
-            )),
-        ];
+        let observers = self.reader_observers(ReaderObserverInputs {
+            cli_tool,
+            pid: session_pid,
+            emitter: &emitter,
+            notifier: &notifier,
+            status: &status,
+            hook_updated_at: &hook_updated_at,
+            last_output_at: &last_output_at,
+            paste_ready: &paste_ready,
+            output_flow: &output_flow,
+            writer_tx: &writer_tx,
+            ssh_auth_runtime: ssh_auth_runtime.as_ref(),
+            runtime_kind,
+            wsl_distro: wsl_distro.as_deref(),
+        });
 
         // 启动读取线程（含状态检测 + UTF-8 安全）
         let reader_thread = output_reader::OutputReader {
             session_id: session_id.clone(),
-            cli_tool,
-            pid: session_pid,
             reader,
             batch_tx,
             writer_tx,
-            emitter: emitter.clone(),
             sink: output_sink,
-            notifier: notifier.clone(),
-            status: status.clone(),
-            hook_updated_at: hook_updated_at.clone(),
-            last_output_at: last_output_at.clone(),
             cancelled: cancelled.clone(),
             output_buffer: output_buffer.clone(),
             replay_buffer: replay_buffer.clone(),
             output_flow: output_flow.clone(),
             watch: reader_watch.clone(),
-            ssh_auth_runtime: ssh_auth_runtime.clone(),
             osc_capture,
             observers,
-            state_machine: self.state_machine.clone(),
-            osc_progress_store: Arc::clone(&self.osc_progress_store),
-            resource_policy_store: Arc::clone(&self.resource_policy_store),
-            job_memory_store: Arc::clone(&self.job_memory_warning_store),
-            status_source_store: Arc::clone(&self.status_source_store),
-            runtime_kind: runtime_kind.to_string(),
-            wsl_distro: wsl_distro.clone(),
             #[cfg(windows)]
             disable_sanitize,
         }

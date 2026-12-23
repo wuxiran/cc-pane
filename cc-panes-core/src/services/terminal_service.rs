@@ -58,9 +58,11 @@ mod session_env;
 mod session_start;
 mod shells;
 mod signal_observers;
+mod ssh_auth_observer;
 mod ssh_launch;
 mod status;
 mod status_inference;
+mod status_observer;
 mod termination;
 
 // 子模块之间经由这里互相引用。
