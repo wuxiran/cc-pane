@@ -34,11 +34,16 @@ impl<'a> SessionTablesGuard<'a> {
     pub(super) fn remove(&mut self, session_id: &str) -> Option<SessionPair> {
         let host = self.host.remove(session_id);
         let meta = self.meta.remove(session_id);
-        debug_assert_eq!(
-            host.is_some(),
-            meta.is_some(),
-            "session tables out of sync for {session_id}"
-        );
+        // 只记日志不 panic：这里两把表锁都持有，debug_assert 一旦触发会同时毒化两张表，
+        // 之后所有走 guard 的调用全部失败——比不一致本身的后果更大。
+        if host.is_some() != meta.is_some() {
+            warn!(
+                session_id = %session_id,
+                has_host = host.is_some(),
+                has_meta = meta.is_some(),
+                "session tables out of sync; dropping the orphaned half"
+            );
+        }
         Some(SessionPair {
             host: host?,
             meta: meta?,
