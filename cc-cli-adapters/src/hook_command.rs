@@ -99,6 +99,36 @@ pub(crate) fn hook_entry_command(hook: &serde_json::Value) -> Option<String> {
     Some(text)
 }
 
+/// 删掉 `is_ours(matcher, 命令)` 认出的 hook，返回是否有改动。用户可能把自己的命令加进了
+/// 我们那一组，所以逐条删，整组空了才去掉外层。
+pub(crate) fn remove_hooks(
+    entries: &mut Vec<serde_json::Value>,
+    is_ours: impl Fn(&str, &str) -> bool,
+) -> bool {
+    let mut changed = false;
+    entries.retain_mut(|entry| {
+        let matcher = entry
+            .get("matcher")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let Some(hooks) = entry
+            .get_mut("hooks")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            return true;
+        };
+        let before = hooks.len();
+        hooks.retain(|hook| {
+            !hook_entry_command(hook).is_some_and(|command| is_ours(&matcher, &command))
+        });
+        let removed = hooks.len() != before;
+        changed |= removed;
+        !(removed && hooks.is_empty())
+    });
+    changed
+}
+
 /// 是不是当前写法。旧的 Windows 写法（`if exist "C:\…"`、`"C:\…" 子命令`）都带反斜杠。
 pub(crate) fn is_current_hook_command(command: &str) -> bool {
     let command = command.trim_start();

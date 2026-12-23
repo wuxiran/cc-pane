@@ -106,4 +106,19 @@ describe("RateLimitIndicator", () => {
     expect(screen.getByTestId("rate-limit-indicator").style.color).toBe("var(--app-status-danger)");
     expect(screen.getByText(/Limit reached/)).toBeTruthy();
   });
+
+  it("stops saying a Claude limit is reached once that window has reset", () => {
+    const window = (slot: string, usedPercent: number, resetsAt: number) => (
+      { slot, usedPercent, windowMinutes: slot === "primary" ? 300 : 10080, resetsAt }
+    );
+    const weekly = window("secondary", 30, Date.now() + 86_400_000);
+    const claude = { ...codex, source: CLAUDE_STATUSLINE_SOURCE, planType: null, limitReachedType: "primary" };
+    seed({ ...claude, windows: [window("primary", 100, Date.now() - 1000), weekly] });
+    const view = render(<RateLimitIndicator terminalContext={context} />);
+    expect(screen.queryByText(/Limit reached/)).toBeNull();
+    view.unmount();
+    seed({ ...claude, windows: [window("primary", 100, Date.now() + 60_000), weekly] });
+    render(<RateLimitIndicator terminalContext={context} />);
+    expect(screen.getByText(/Limit reached/)).toBeTruthy();
+  });
 });

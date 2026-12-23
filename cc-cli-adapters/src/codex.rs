@@ -62,11 +62,11 @@ impl CodexAdapter {
 
     /// 这次会话的 `CODEX_HOME`——全适配器只有这一个出处。
     ///
-    /// 会话用了登录账号时是账号目录（子进程的 `CODEX_HOME` 环境变量也由供应商解析层设成
-    /// 同一个目录）；否则是 CC-Panes 进程环境里的 `CODEX_HOME` 或 `~/.codex`。适配器自己
+    /// 会话环境变量里指定了就用它，用了登录账号时是账号目录（子进程的 `CODEX_HOME` 环境变量
+    /// 也由供应商解析层设成同一个目录）；否则是 CC-Panes 进程环境里的 `CODEX_HOME` 或 `~/.codex`。适配器自己
     /// 从不往子进程环境里写 `CODEX_HOME`，所以不会出现两个互相覆盖的值。
     fn codex_home(ctx: &CliAdapterContext) -> Option<PathBuf> {
-        ctx.login_account_dir().or_else(Self::real_codex_home)
+        ctx.session_home_dir().or_else(Self::real_codex_home)
     }
 
     /// 没有登录账号时的 `CODEX_HOME`（进程环境或 `~/.codex`）。只用于与会话无关的一次性迁移。
@@ -311,9 +311,7 @@ impl CliToolAdapter for CodexAdapter {
             .values_mut()
             .filter_map(serde_json::Value::as_array_mut)
         {
-            let old_len = entries.len();
-            entries.retain(|entry| !Self::is_ccpanes_hook_entry(entry));
-            changed |= entries.len() != old_len;
+            changed |= Self::remove_ccpanes_hooks(entries);
         }
         hooks_obj.retain(|_, value| {
             value

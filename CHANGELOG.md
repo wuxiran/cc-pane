@@ -9,6 +9,7 @@
 ### Fixed
 
 - **Windows: Claude Code hooks never ran.** Claude Code runs hooks through Git Bash (or PowerShell) since 2.1.47, but CC-Panes still wrote them in cmd syntax, so every one failed with a syntax error. Exact busy / waiting / done states, completion notifications, project context on start, plan archiving and permission requests sent to a leader now work, for native and WSL sessions. Existing projects are updated the next time they are launched.
+- Commands you added to a hook group created by CC-Panes (Claude Code or Codex) are no longer removed when the hooks are updated, turned off or cleaned up.
 - **Windows crash logs can be resolved**: `crash.log` now records module + offset for each frame, and releases ship a matching symbols package.
 - **YOLO Codex workers** no longer stop at confirmation prompts of other MCP servers.
 - **Disk cleanup shows what clearing really frees**: data shared through APFS clones or hard links, such as pnpm's `node_modules`, is no longer counted as reclaimable.

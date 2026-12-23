@@ -12,6 +12,7 @@
 ### 修复
 
 - **Windows 上 Claude Code 的 hook 从未生效**：Claude Code 从 2.1.47 起用 Git Bash（或 PowerShell）执行 hook，而 CC-Panes 写的还是 cmd 语法，每一条都报语法错误。现在本机和 WSL 会话都能用了：准确的忙碌 / 等待 / 完成状态、完成通知、启动时注入项目上下文、计划归档、把权限请求交给 leader。已有项目下次启动时自动更新。
+- 你自己加进 CC-Panes 生成的那组 hook 里的命令（Claude Code 和 Codex），在更新、关闭或清理 hook 时不再被一起删掉。
 - **Windows 崩溃日志可以还原**：`crash.log` 记录每一帧的模块和偏移，发布页附带对应的符号包。
 - **免确认的 Codex worker** 不再停在其他 MCP 的工具确认框上。
 - **磁盘清理显示真正能腾出的空间**：pnpm 的 `node_modules` 这类通过 APFS 克隆或硬链接共用的数据，不再算进可清理的大小。

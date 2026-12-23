@@ -265,6 +265,7 @@ fn yolo_launch_auto_approves_every_mcp_server_the_session_loads() {
     )
     .unwrap();
     let mut ctx = login_account_context(account.path());
+    ctx.executable_override = Some("codex".into());
     ctx.skip_mcp = false;
     ctx.orchestrator_port = Some(37123);
     ctx.orchestrator_token = Some("t".to_string());
@@ -319,6 +320,7 @@ fn yolo_auto_approve_skips_servers_disabled_by_isolation() {
     )
     .unwrap();
     let mut ctx = login_account_context(account.path());
+    ctx.executable_override = Some("codex".into());
     ctx.skip_mcp = false;
     ctx.yolo_mode = true;
     ctx.disable_unlisted_mcp_servers = true;
@@ -334,4 +336,39 @@ fn yolo_auto_approve_skips_servers_disabled_by_isolation() {
     assert!(args
         .iter()
         .any(|arg| arg == "mcp_servers.blocked.enabled=false"));
+}
+
+/// 只写审批模式、又没有 command/url 的段会让 Codex 直接启动失败，所以名字必须来自它真正加载的配置。
+#[test]
+fn yolo_auto_approve_follows_the_config_codex_will_load() {
+    let write = |name: &str| {
+        let dir = tempdir().unwrap();
+        let config = format!("[mcp_servers.{name}]\ncommand = \"x\"\n");
+        fs::write(dir.path().join("config.toml"), config).unwrap();
+        dir
+    };
+    let (account, custom) = (write("account-tool"), write("custom-tool"));
+    let mut ctx = login_account_context(account.path());
+    ctx.executable_override = Some("codex".into());
+    ctx.skip_mcp = false;
+    ctx.yolo_mode = true;
+    let approved = |ctx: &CliAdapterContext, name: &str| {
+        let mut args = Vec::new();
+        CodexAdapter::new().push_mcp_overrides(&mut args, ctx);
+        args.contains(&approve(name))
+    };
+    assert!(approved(&ctx, "account-tool"));
+
+    ctx.adapter_options.insert(
+        crate::SESSION_HOME_OPTION.to_string(),
+        serde_json::json!(custom.path()),
+    );
+    assert!(approved(&ctx, "custom-tool"));
+    assert!(!approved(&ctx, "account-tool"));
+
+    // 包装命令可能自己改 CODEX_HOME。
+    ctx.executable_override = Some("/opt/bin/my-codex-launcher".into());
+    assert!(!approved(&ctx, "custom-tool"));
+    ctx.executable_override = Some("/opt/bin/codex".into());
+    assert!(approved(&ctx, "custom-tool"));
 }

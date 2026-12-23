@@ -174,21 +174,10 @@ impl CodexAdapter {
             .unwrap_or(false)
     }
 
-    pub(super) fn is_ccpanes_hook_entry(entry: &serde_json::Value) -> bool {
-        entry
-            .get("hooks")
-            .and_then(|hooks| hooks.as_array())
-            .map(|items| {
-                items.iter().any(|hook| {
-                    hook.get("command")
-                        .and_then(|cmd| cmd.as_str())
-                        .map(|cmd| {
-                            cmd.contains(HOOK_BINARY_NAME) || cmd.contains(LEGACY_HOOK_BINARY_NAME)
-                        })
-                        .unwrap_or(false)
-                })
-            })
-            .unwrap_or(false)
+    pub(super) fn remove_ccpanes_hooks(entries: &mut Vec<serde_json::Value>) -> bool {
+        crate::hook_command::remove_hooks(entries, |_, command| {
+            command.contains(HOOK_BINARY_NAME) || command.contains(LEGACY_HOOK_BINARY_NAME)
+        })
     }
 
     fn merge_hook_entry(
@@ -201,7 +190,7 @@ impl CodexAdapter {
             .or_insert_with(|| serde_json::json!([]))
             .as_array_mut()
         {
-            entries.retain(|existing| !Self::is_ccpanes_hook_entry(existing));
+            Self::remove_ccpanes_hooks(entries);
             entries.push(entry);
         }
     }
@@ -214,7 +203,7 @@ impl CodexAdapter {
             .get_mut(event)
             .and_then(|value| value.as_array_mut())
         {
-            entries.retain(|entry| !Self::is_ccpanes_hook_entry(entry));
+            Self::remove_ccpanes_hooks(entries);
         }
     }
 

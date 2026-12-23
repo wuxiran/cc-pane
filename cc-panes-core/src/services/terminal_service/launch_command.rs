@@ -627,6 +627,21 @@ impl TerminalService {
                     ),
                 }
             }
+            // 会话环境变量（供应商 / 账号 / 本次请求）可以改 CLI 主目录，适配器找用户级配置时要跟着走。
+            local_adapter_options.remove(cc_cli_adapters::SESSION_HOME_OPTION);
+            if let Some(home) = crate::models::provider::login_dir_env_var(cli_tool_id)
+                .and_then(|name| {
+                    provider_custom_vars
+                        .get(name)
+                        .or_else(|| env_vars.get(name))
+                })
+                .filter(|home| !home.trim().is_empty())
+            {
+                local_adapter_options.insert(
+                    cc_cli_adapters::SESSION_HOME_OPTION.to_string(),
+                    serde_json::Value::String(home.trim().to_string()),
+                );
+            }
             // 有的 CLI 订阅额度只出现在 statusLine 的 stdin 里（issue #62），给它的本机会话挂上
             // hook 的 statusline 子命令；找不到 hook 就不挂，用户原来的状态栏不受影响。
             local_adapter_options.remove(cc_cli_adapters::CLAUDE_STATUSLINE_HOOK_OPTION);
