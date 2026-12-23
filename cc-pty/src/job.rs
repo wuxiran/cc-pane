@@ -17,8 +17,8 @@
 
 #![cfg(windows)]
 
-use crate::models::{PolicyOutcome, SessionResourcePolicy};
-use crate::pty::job_events::{self, JobMemoryCallback};
+use crate::job_events::{self, JobMemoryCallback};
+use crate::resource_policy::{PolicyOutcome, SessionResourcePolicy};
 use anyhow::{anyhow, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};

@@ -48,7 +48,7 @@ fn memory_notify_limit_fires_event_without_failing_allocation() {
     let mut child = Command::new(executable)
         .args([
             "--exact",
-            "pty::job::tests::memory_notify_child_fixture",
+            "job::tests::memory_notify_child_fixture",
             "--test-threads=1",
             "--nocapture",
         ])

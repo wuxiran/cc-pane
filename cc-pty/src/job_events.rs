@@ -10,7 +10,7 @@
 //! - 文档称通知限"只触发一次、重设后才再发"，**实测不是**：Win11 26200 上越线后每次
 //!   内存提交都会再投递（一个闲置 PowerShell 1.5 s 内 7 条，cargo build 会是风暴）。
 //!   因此监听线程按键做 [`NOTIFY_DEBOUNCE`] 去抖：窗口内只回调一次，其余消息只消费不回调。
-//!   回落清除时仍经 [`crate::pty::PtyProcess::rearm_job_memory_notify`] 重设一次水位，
+//!   回落清除时仍经 [`crate::PtyProcess::rearm_job_memory_notify`] 重设一次水位，
 //!   兜底文档描述的一次性语义在别的内核版本上成立的情形。
 //! - 回调在**不持有注册表锁**的情况下调用：回调会进 TerminalService 推状态，而 `ProcessJob`
 //!   的 Drop 也要拿注册表锁注销；锁内回调是死锁坑。
@@ -92,7 +92,7 @@ mod imp {
                     }
                 };
                 let listener_port = port.0 as usize;
-                crate::pty::thread::spawn_optional("cc-panes-job-events", move || {
+                crate::thread::spawn_optional("cc-panes-job-events", move || {
                     listen(HANDLE(listener_port as *mut _))
                 });
                 Some(Registry {
