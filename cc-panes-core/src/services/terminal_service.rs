@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
+mod chunk_state_machine;
 mod create_session;
 mod exit_hook;
 mod extra_mcp;

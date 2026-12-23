@@ -8,12 +8,13 @@ use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// 跑一次业务回调；panic 时返回 panic 消息（payload 已安全丢弃）。
+/// 有返回值的业务方法（例如 `name()`）也走这里，同样不能把 panic 漏到宿主线程。
 ///
 /// `AssertUnwindSafe`：panic 之后不再碰这个实现的 `&mut self`（调用方会禁用它），
 /// 它共享出去的状态（`Arc<Mutex<..>>` 等）由各使用方按中毒恢复处理，宿主不读。
-pub(super) fn guarded(run: impl FnOnce()) -> Result<(), String> {
+pub(super) fn guarded<R>(run: impl FnOnce() -> R) -> Result<R, String> {
     match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(()) => Ok(()),
+        Ok(value) => Ok(value),
         Err(payload) => {
             let message = panic_message(payload.as_ref());
             discard(payload);
@@ -29,6 +30,9 @@ pub(super) fn discard<T>(value: T) {
         std::mem::forget(second);
     }
 }
+
+/// `name()` 本身 panic 时日志里用的兜底名字。
+pub(super) const UNKNOWN_NAME: &str = "<unknown>";
 
 fn panic_message(payload: &(dyn Any + Send)) -> String {
     payload

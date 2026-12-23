@@ -5,10 +5,9 @@
 //! （chunk 交给合批线程之后）才发节流状态事件——与内联时代的位置一致，
 //! 前端总是先收到输出、再收到由这段输出推出的状态。
 
+use super::chunk_state_machine::ChunkStateMachine;
 use super::host::{ObserverCtx, OutputObserver};
 use super::*;
-
-type StateMachineSlot = Arc<Mutex<Option<Arc<crate::services::SessionStateMachine>>>>;
 
 /// 与 TerminalService / 其他线程共享的状态与依赖。
 pub(super) struct StatusObserverDeps {
@@ -20,7 +19,8 @@ pub(super) struct StatusObserverDeps {
     pub(super) hook_updated_at: Arc<Mutex<Option<Instant>>>,
     pub(super) last_output_at: Arc<Mutex<Instant>>,
     pub(super) output_flow: Arc<OutputFlowGate>,
-    pub(super) state_machine: StateMachineSlot,
+    /// 与 OscStateObserver 共享的本 chunk 状态机快照（OSC 先取，这里复用并取走）。
+    pub(super) state_machine: Arc<ChunkStateMachine>,
     pub(super) osc_progress_store: Arc<parking_lot::RwLock<HashMap<String, OscProgressEntry>>>,
     pub(super) resource_policy_store:
         Arc<parking_lot::RwLock<HashMap<String, ResourcePolicyStatus>>>,
@@ -159,12 +159,9 @@ impl OutputObserver for StatusObserver {
 
     fn on_chunk(&mut self, ctx: &ObserverCtx<'_>, text: &str) {
         let sid = ctx.session_id;
-        let state_machine = self
-            .deps
-            .state_machine
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone());
+        // 与 OscStateObserver 用同一份快照：两次读取之间 daemon 交接 host term
+        // 也不会让同一段输出看到两台状态机（L1）。
+        let state_machine = self.deps.state_machine.take_for_chunk();
         ctx.stage("status-inference");
         let since_prev_output = self.mark_output();
         let (inferred, raw_strong_waiting) = self.infer(text, since_prev_output);

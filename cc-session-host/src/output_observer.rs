@@ -77,14 +77,24 @@ impl ObserverSet {
                 continue;
             };
             // 先取名字：panic 之后不再调用这个实现的任何方法。
-            let name = observer.name();
-            let Err(message) = panic_guard::guarded(|| call(observer.as_mut())) else {
+            // `name()` 也是业务实现，同样在隔离边界内调用；它 panic 就按回调 panic
+            // 处理（兜底名字、禁用并丢弃），不再调本次回调。
+            let (name, failed_in, outcome) = match panic_guard::guarded(|| observer.name()) {
+                Ok(name) => (
+                    name,
+                    callback,
+                    panic_guard::guarded(|| call(observer.as_mut())),
+                ),
+                Err(message) => (panic_guard::UNKNOWN_NAME, "name", Err(message)),
+            };
+            let Err(message) = outcome else {
                 continue;
             };
             error!(
                 session_id = %ctx.session_id,
                 observer = name,
                 callback,
+                failed_in,
                 panic = %message,
                 "output observer panicked; disabled for the rest of this session"
             );

@@ -71,14 +71,20 @@ impl ExitHookSet {
                 continue;
             };
             // 先取名字：panic 之后不再调用这个实现的任何方法。
-            let name = hook.name();
-            let Err(message) = panic_guard::guarded(|| call(hook.as_mut())) else {
+            // `name()` 也是业务实现，同样在隔离边界内调用；它 panic 就按阶段回调 panic
+            // 处理（兜底名字、跳过并丢弃），本阶段与之后的阶段都不再调它。
+            let (name, failed_in, outcome) = match panic_guard::guarded(|| hook.name()) {
+                Ok(name) => (name, phase, panic_guard::guarded(|| call(hook.as_mut()))),
+                Err(message) => (panic_guard::UNKNOWN_NAME, "name", Err(message)),
+            };
+            let Err(message) = outcome else {
                 continue;
             };
             error!(
                 session_id = %ctx.session_id,
                 hook = name,
                 phase,
+                failed_in,
                 panic = %message,
                 "exit hook panicked; skipping its later phases"
             );

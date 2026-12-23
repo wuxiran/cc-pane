@@ -321,6 +321,9 @@ impl TerminalService {
     ) -> Vec<Box<dyn OutputObserver>> {
         let cli_id = inputs.cli_tool.as_id();
         let mut observers: Vec<Box<dyn OutputObserver>> = Vec::new();
+        // OSC 与状态两个 observer 共享每 chunk 一次的状态机快照。
+        let chunk_state_machine =
+            chunk_state_machine::ChunkStateMachine::new(self.state_machine.clone());
         if let Some(capture) = inputs.osc_capture {
             observers.push(Box::new(capture));
         }
@@ -329,7 +332,7 @@ impl TerminalService {
         )));
         observers.push(Box::new(signal_observers::OscStateObserver::new(
             osc_state_detect::Osc7501Scope::for_cli_tool(&self.cli_registry, cli_id),
-            self.state_machine.clone(),
+            chunk_state_machine.clone(),
             signal_observers::OscFallbackInputs {
                 status: inputs.status.clone(),
                 hook_updated_at: inputs.hook_updated_at.clone(),
@@ -358,7 +361,7 @@ impl TerminalService {
                 hook_updated_at: inputs.hook_updated_at.clone(),
                 last_output_at: inputs.last_output_at.clone(),
                 output_flow: inputs.output_flow.clone(),
-                state_machine: self.state_machine.clone(),
+                state_machine: chunk_state_machine,
                 osc_progress_store: Arc::clone(&self.osc_progress_store),
                 resource_policy_store: Arc::clone(&self.resource_policy_store),
                 job_memory_store: Arc::clone(&self.job_memory_warning_store),
