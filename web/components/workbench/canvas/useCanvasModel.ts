@@ -67,6 +67,8 @@ export interface CanvasModel {
   setAutoBind: (value: boolean) => void;
   autoTidy: boolean;
   setAutoTidy: (value: boolean) => void;
+  autoFit: boolean;
+  setAutoFit: (value: boolean) => void;
   /** 自动分区按工作空间还是按布局 */
   zoneBy: ZoneBy;
   setZoneBy: (value: ZoneBy) => void;
@@ -216,6 +218,10 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
   const setPanel = useCallback((panel: PanelRect) => setBook((current) => ({ ...current, panel })), []);
   const setAutoBind = useCallback((value: boolean) => setBook((current) => ({ ...current, autoBind: value })), []);
   const setAutoTidy = useCallback((value: boolean) => setBook((current) => ({ ...current, autoTidy: value })), []);
+  const setAutoFit = useCallback(
+    (value: boolean) => setBook((current) => (current.autoFit === value ? current : { ...current, autoFit: value })),
+    [],
+  );
   const setZoneBy = useCallback((value: ZoneBy) => setBook((current) => ({ ...current, zoneBy: value })), []);
   const adjustSheet = useCallback(
     (mutate: (current: CanvasSheet) => CanvasSheet) => updateSheet(sheetId, mutate),
@@ -266,6 +272,8 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
       setAutoBind,
       autoTidy: book.autoTidy,
       setAutoTidy,
+      autoFit: book.autoFit,
+      setAutoFit,
       zoneBy: book.zoneBy,
       setZoneBy,
       adjustSheet,
@@ -281,7 +289,7 @@ export function useCanvasModel(allThreads: readonly TaskThread[], loaded: boolea
     }),
     [
       book, sheet, threads, sizeOf, setSheet, commitSheet, editSheet, setPositions, commitPositions, reserveSlot,
-      setViewport, setView, setPanel, setAutoBind, setAutoTidy, setZoneBy, adjustSheet, switchSheet, createSheetFn, renameSheetFn, closeSheetFn,
+      setViewport, setView, setPanel, setAutoBind, setAutoTidy, setAutoFit, setZoneBy, adjustSheet, switchSheet, createSheetFn, renameSheetFn, closeSheetFn,
       restoreSheetFn, addToSheet, removeFromSheet, flashing, flash,
     ],
   );
