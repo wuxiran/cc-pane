@@ -101,6 +101,8 @@ mod redact_gateway_launch;
 mod resume_capture;
 #[cfg(test)]
 mod runtime_regression_tests;
+#[cfg(test)]
+mod test_session_tests;
 use plain_output::OutputBuffer;
 mod shell_integration;
 mod which_cache;
