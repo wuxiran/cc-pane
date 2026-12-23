@@ -12,6 +12,11 @@ const MAX_FILE_BYTES: u64 = 10_000_000;
 const RETAINED_FILES: usize = 5; // daemon.log plus four archives
 const MAX_EVENT_BYTES: usize = 16 * 1024;
 const QUEUE_EVENTS: usize = 1024;
+/// `RUST_LOG` 未设置时的默认过滤器。终端宿主已拆成独立 crate（`cc_pty`、
+/// `cc_session_host`），tracing 默认 target 是模块路径，不列出来它们的 PTY 诊断与
+/// observer / 退出钩子 panic 隔离日志会被整段过滤掉。
+const DEFAULT_LOG_FILTER: &str =
+    "cc_panes_daemon=info,cc_panes_core=info,cc_pty=info,cc_session_host=info";
 
 enum Message {
     Event(Vec<u8>),
@@ -173,7 +178,7 @@ pub fn init(data_dir: Option<&str>, runtime_dir: Option<&Path>) -> io::Result<Lo
         })?;
     let writer = LogWriter { tx, dropped };
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "cc_panes_daemon=info,cc_panes_core=info".into());
+        .unwrap_or_else(|_| DEFAULT_LOG_FILTER.into());
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false)
