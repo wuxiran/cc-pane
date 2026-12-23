@@ -539,6 +539,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     // 后台写库任务每个周期问一次 data.db 是否可写（docs/123 S2b，Codex S2 #10）；
     // migrate 模式恒可写，与之前相同。
     usage_stats_service.set_background_write_gate(db_access.background_gate());
+    usage_stats_service.set_data_dir(app_paths.data_dir().to_path_buf());
     usage_stats_service.start_background_tasks();
     let session_index_service = Arc::new(SessionIndexService::new_with_settings(
         session_index_repo,

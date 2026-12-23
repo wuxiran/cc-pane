@@ -113,6 +113,7 @@ pub(super) fn create_task_services(core: &CoreServices, repos: &Repositories) ->
         provider_service.clone(),
         settings_service.clone(),
     ));
+    usage_stats_service.set_data_dir(app_paths.data_dir().to_path_buf());
     TaskServices {
         launch_history_service,
         provider_service,

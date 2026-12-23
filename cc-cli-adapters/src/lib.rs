@@ -17,6 +17,8 @@ pub mod antigravity_hooks;
 pub mod antigravity_mcp;
 mod atomic_file;
 mod claude;
+pub mod claude_rate_limits;
+pub use claude_rate_limits::CLAUDE_STATUSLINE_HOOK_OPTION;
 mod claude_trust;
 mod codex;
 pub mod config_backup;
