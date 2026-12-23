@@ -36,6 +36,7 @@
   "forkSameDirectory": "在当前项目目录分叉",
   "forkWorktree": "创建独立 Git 工作树后分叉",
   "forkWorktreeDescription": "独立工作树包含当前未提交修改和未被忽略的新文件；原目录保持不变。需要已有提交的本地 Git 仓库。",
-  "forkWorktreeLocalOnly": "独立工作树目前适用于本机项目。",
+  "forkWorktreeWslDescription": "由 WSL 发行版内的 Git 在项目旁的「<项目名>-worktrees」目录创建工作树，包含当前未提交修改和未被忽略的新文件；原目录保持不变。需要已有提交的 Git 仓库。WSL 分叉不支持「比较分叉结果」，请在 WSL 里用 Git 查看、合并和删除工作树。",
+  "forkWorktreeLocalOnly": "独立工作树目前适用于本机和 WSL 项目。",
   "forkCreating": "正在创建…"
 }

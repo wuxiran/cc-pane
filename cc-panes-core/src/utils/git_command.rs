@@ -145,8 +145,27 @@ pub fn output_with_timeout_limit(
     output_until_cancelled(cmd, timeout, max_output_bytes, || false)
 }
 
+/// 同 [`output_with_timeout`]，把 `input` 从 stdin 喂给子进程（脚本走 stdin，绕开 argv 引号）。
+pub fn output_with_stdin(
+    cmd: &mut Command,
+    input: Vec<u8>,
+    timeout: Duration,
+) -> io::Result<Output> {
+    run_captured(cmd, Some(input), timeout, GIT_MAX_OUTPUT_BYTES, || false)
+}
+
 pub(crate) fn output_until_cancelled(
     cmd: &mut Command,
+    timeout: Duration,
+    max_output_bytes: usize,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Output> {
+    run_captured(cmd, None, timeout, max_output_bytes, cancelled)
+}
+
+fn run_captured(
+    cmd: &mut Command,
+    input: Option<Vec<u8>>,
     timeout: Duration,
     max_output_bytes: usize,
     cancelled: impl Fn() -> bool,
@@ -167,11 +186,21 @@ pub(crate) fn output_until_cancelled(
         cmd.creation_flags(0x08000000);
     }
 
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    if let Err(error) = feed_stdin(&mut child, input) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
 
     let result = capture_output(&mut child, timeout, max_output_bytes, cancelled);
     if result.is_err() {
@@ -181,6 +210,20 @@ pub(crate) fn output_until_cancelled(
         let _ = child.wait();
     }
     result
+}
+
+/// 单独线程写：子进程迟迟不读时不能卡过超时；子进程被杀后写端报错，线程自行结束。
+fn feed_stdin(child: &mut Child, input: Option<Vec<u8>>) -> io::Result<()> {
+    use std::io::Write as _;
+    let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) else {
+        return Ok(());
+    };
+    std::thread::Builder::new()
+        .name("command-stdin".into())
+        .spawn(move || {
+            let _ = stdin.write_all(&input);
+        })?;
+    Ok(())
 }
 
 fn capture_output(

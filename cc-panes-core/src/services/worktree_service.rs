@@ -1,5 +1,6 @@
 mod chat_fork;
 mod session_launch;
+mod wsl_fork;
 
 use crate::services::GitService;
 use crate::utils::{
