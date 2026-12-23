@@ -153,6 +153,10 @@ impl StatusObserver {
 }
 
 impl OutputObserver for StatusObserver {
+    fn name(&self) -> &'static str {
+        "StatusObserver"
+    }
+
     fn on_chunk(&mut self, ctx: &ObserverCtx<'_>, text: &str) {
         let sid = ctx.session_id;
         let state_machine = self

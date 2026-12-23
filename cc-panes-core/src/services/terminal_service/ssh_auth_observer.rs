@@ -50,6 +50,10 @@ fn append_prompt_text(runtime: &mut SshAuthRuntime, normalized_prompt: &str) -> 
 }
 
 impl OutputObserver for SshAuthObserver {
+    fn name(&self) -> &'static str {
+        "SshAuthObserver"
+    }
+
     fn on_chunk(&mut self, _ctx: &ObserverCtx<'_>, text: &str) {
         self.pending_prompt = Some(normalize_prompt_text(text));
     }

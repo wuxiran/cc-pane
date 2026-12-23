@@ -56,6 +56,10 @@ impl RecordingHook {
     }
 }
 impl ExitHook for RecordingHook {
+    fn name(&self) -> &'static str {
+        "RecordingHook"
+    }
+
     fn on_drained(&mut self, ctx: &ExitCtx<'_>) {
         self.record("drained", ctx);
     }
@@ -164,4 +168,54 @@ fn resume_failure_is_suppressed_before_terminal_exit() {
         log.contains(&format!("emit:{}:suppressed=true", EV::TERMINAL_EXIT)),
         "{log:?}"
     );
+}
+
+/// on_drained 里 panic 的钩子（P11 隔离用例）。
+struct PanicOnDrainedHook;
+impl ExitHook for PanicOnDrainedHook {
+    fn name(&self) -> &'static str {
+        "PanicOnDrainedHook"
+    }
+
+    fn on_drained(&mut self, _ctx: &ExitCtx<'_>) {
+        panic!("exit hook boom");
+    }
+    fn before_exit_event(&mut self, _ctx: &ExitCtx<'_>) {
+        unreachable!("a hook that panicked must not run its later phases");
+    }
+}
+
+#[test]
+fn panicking_exit_hook_does_not_suppress_terminal_exit_or_other_hooks() {
+    let log: Log = Arc::default();
+    let paste_ready = Arc::new(AtomicBool::new(true));
+    let emitter = Arc::new(LogEmitter {
+        log: log.clone(),
+        suppressed: None,
+    });
+    let mut waiter = waiter(emitter, &log);
+    waiter.hooks.push(Box::new(PanicOnDrainedHook));
+    waiter.hooks.push(Box::new(RecordingHook {
+        name: "a",
+        log: log.clone(),
+        paste_ready: paste_ready.clone(),
+    }));
+    waiter.hooks.push(Box::new(PasteReadyResetHook {
+        paste_ready: paste_ready.clone(),
+    }));
+    // 等待线程本身不能 panic：join 成功即说明 panic 被隔离在钩子内。
+    waiter.spawn().unwrap().join().unwrap();
+
+    let log = log.lock().unwrap().clone();
+    assert_eq!(
+        log[2..],
+        [
+            "a:drained:s1:0:paste=true",
+            "a:before:s1:0:paste=false",
+            "emit:terminal-exit",
+            "a:after:s1:0:paste=false",
+        ]
+        .map(String::from)
+    );
+    assert!(!paste_ready.load(Ordering::Acquire));
 }

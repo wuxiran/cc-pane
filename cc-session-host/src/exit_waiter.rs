@@ -1,6 +1,6 @@
 //! 等待线程：进程退出后等输出排空，再跑退出钩子（归档、告警、清理）并发退出事件。
 
-use super::exit_hook::{ExitCtx, ExitHook};
+use super::exit_hook::{ExitCtx, ExitHook, ExitHookSet};
 use super::output_flow::OutputFlowGate;
 use super::output_sink::OutputSink;
 use super::session::ExitCodeSlot;
@@ -38,8 +38,11 @@ impl ExitWaiter {
             sink: wait_sink,
             exit_code: wait_exit_code,
             output_flow: wait_output_flow,
-            mut hooks,
+            hooks,
         } = self;
+        // 每个钩子的每个阶段都隔离 panic：panic 的钩子跳过后续阶段，其余钩子与
+        // terminal-exit 照常（P11）。
+        let mut hooks = ExitHookSet::new(hooks);
         let waited_exit_code = match process_for_wait.wait() {
             Ok(status) => Some(status.code().unwrap_or(-1)),
             Err(error) => {
@@ -70,9 +73,7 @@ impl ExitWaiter {
             exit_code: process_exit_code,
         };
         // 业务的「标记为已退出」（paste_ready 关）是这一阶段最后一个钩子。
-        for hook in hooks.iter_mut() {
-            hook.on_drained(&ctx);
-        }
+        hooks.on_drained(&ctx);
 
         // 拆除释放（B-1）：进程自己结束时 reader 可能正 park 着——它在等 ACK，
         // 而没人会再来 ACK，于是要空等一整个失效窗口才发现 PTY 已关。放行让它
@@ -81,17 +82,13 @@ impl ExitWaiter {
 
         // 冷回放抑制、归档等必须先于 terminal-exit 完成（daemon 收到 exit 就同步落盘
         // .output），所以 on_drained / before_exit_event 两个阶段都排在 exit 事件前面。
-        for hook in hooks.iter_mut() {
-            hook.before_exit_event(&ctx);
-        }
+        hooks.before_exit_event(&ctx);
 
         // 上报的退出码与拆分前一致：wait 失败时为 -1。
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             wait_sink.exited(&sid, Some(process_exit_code));
         }));
 
-        for hook in hooks.iter_mut() {
-            hook.after_exit_event(&ctx);
-        }
+        hooks.after_exit_event(&ctx);
     }
 }
