@@ -38,7 +38,7 @@ describe("settings registry", () => {
       ai: ["ai-tools", "privacy"],
       "notify-input": ["notifications", "voice-screenshot"],
       connection: ["proxy", "remote-access", "background-services"],
-      advanced: ["performance", "experimental", "about"],
+      advanced: ["performance", "disk-cleanup", "experimental", "about"],
     });
     expect(pageIds).toEqual(Object.values(byGroup).flat());
   });
@@ -97,6 +97,7 @@ describe("settings registry", () => {
     ["remote-access", ["web-access"]],
     ["background-services", ["terminal-daemon", "background-services"]],
     ["performance", ["performance", "performance-records", "advanced-options"]],
+    ["disk-cleanup", ["disk-cleanup"]],
     ["about", ["about", "setup-guide"]],
     ["privacy", ["privacy"]],
     ["ccchan", ["ccchan"]],

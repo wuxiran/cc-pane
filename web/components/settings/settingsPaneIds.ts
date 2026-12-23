@@ -22,6 +22,7 @@ export type SettingsPaneId =
   | "notification"
   | "performance"
   | "performance-records"
+  | "disk-cleanup"
   | "advanced-options"
   | "im-bridge"
   | "screenshot"

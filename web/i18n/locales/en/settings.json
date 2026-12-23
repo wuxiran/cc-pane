@@ -65,7 +65,8 @@
     "backgroundServices": "daemon ACP Agent Chat Claude DSH prepared engines Bots Web service headless Mesh device discovery instant messaging IM Telegram automation scheduling shared MCP servers heavy jobs concurrency",
     "backgroundControls": "daemon login startup autostart launch at login remote approvals",
     "orchestrator": "orchestrator MCP endpoint listener YOLO",
-    "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account permission full disk access desktop documents downloads prompt TCC accessibility system permissions control desktop"
+    "privacy": "privacy security purity relay injection proxy channel telemetry screenshot hide account permission full disk access desktop documents downloads prompt TCC accessibility system permissions control desktop",
+    "diskCleanup": "disk space clean junk cache build output dependencies target node_modules venv kondo"
   },
   "groups": {
     "application": "Application",
@@ -2189,5 +2190,47 @@
     "linked_other": "Linked: {{count}} items synced",
     "synced_one": "Synced {{count}} item",
     "synced_other": "Synced {{count}} items"
+  },
+  "diskCleanup": {
+    "title": "Disk cleanup",
+    "description": "See how much space build output, dependencies and caches take in each project, and clear what you no longer need.",
+    "scanTitle": "Scan projects",
+    "scanDesc": "Scans the local projects you added, their worktrees, and build folders kept next to them. Scanning changes nothing.",
+    "scan": "Scan",
+    "rescan": "Scan again",
+    "addFolder": "Add folder",
+    "removeFolder": "Stop scanning {{path}}",
+    "scanningStatus": "Looking for folders that can be cleared…",
+    "measuringStatus": "Measuring sizes. Large folders take a little longer…",
+    "measuring": "measuring",
+    "volume": "{{free}} free of {{total}} · {{size}} can be cleared",
+    "projectsTitle": "Space by project",
+    "sharedName": "Build folders in {{name}}",
+    "folderCount_one": "{{count}} folder",
+    "folderCount_other": "{{count}} folders",
+    "selectProject": "Select {{name}}",
+    "selectFolder": "Select {{path}}",
+    "selectStale": "Select untouched for 30 days ({{size}})",
+    "lastActive": "last changed: {{time}}",
+    "inUse": "In use by {{process}}, so it can't be cleared",
+    "kept": "Will be kept: {{names}}",
+    "category": {
+      "build": "Build output",
+      "dependencies": "Dependencies",
+      "cache": "Cache"
+    },
+    "empty": "No folders to clear were found.",
+    "selected_one": "{{count}} folder selected, {{size}}",
+    "selected_other": "{{count}} folders selected, {{size}}",
+    "clean": "Clear selected",
+    "cleaning_one": "Clearing, {{count}} folder left…",
+    "cleaning_other": "Clearing, {{count}} folders left…",
+    "freed": "Cleared {{size}}",
+    "notCleanable": "This folder has changed. Scan again.",
+    "confirmTitle_one": "Delete {{count}} folder ({{size}})?",
+    "confirmTitle_other": "Delete {{count}} folders ({{size}})?",
+    "confirmDesc": "These are deleted permanently, not moved to the Trash. Your source code is not affected. The next build starts from scratch, and dependencies must be installed again.",
+    "cancel": "Cancel",
+    "confirm": "Delete permanently"
   }
 }

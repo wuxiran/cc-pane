@@ -30,6 +30,7 @@ import {
   SlidersHorizontal,
   SquareTerminal,
   Terminal,
+  Trash2,
   Wifi,
   Wrench,
 } from "lucide-react";
@@ -174,6 +175,9 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   { id: "advanced-options", icon: Wrench, titleKey: "paneTitles.advancedOptions", page: "performance", searchEntries: [
     { id: "memory-db", titleKey: "memoryDbPath", descriptionKey: "memoryDbPathDesc", targetSectionId: "advanced-options-root" },
     { id: "wsl-usage-scan", titleKey: "disableWslUsageScan", descriptionKey: "disableWslUsageScanDesc", targetSectionId: "advanced-options-root" },
+  ] },
+  { id: "disk-cleanup", icon: Trash2, titleKey: "diskCleanup.title", descriptionKey: "diskCleanup.description", page: "disk-cleanup", availability: "tauri", layout: "wide", searchEntries: [
+    { id: "scan", titleKey: "diskCleanup.title", descriptionKey: "diskCleanup.description", keywordsKey: "searchKeywords.diskCleanup", targetSectionId: "disk-cleanup-scan" },
   ] },
   // 没有实验项时整页隐藏（侧栏与搜索都不出现），见 experimentalFeatures.ts。
   { id: "experimental", icon: FlaskConical, titleKey: "experimental.title", descriptionKey: "experimental.description", page: "experimental", availability: "experimental", searchEntries: [

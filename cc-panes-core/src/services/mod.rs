@@ -60,6 +60,8 @@ pub mod device_client;
 pub mod device_deploy;
 pub mod device_service;
 pub mod device_token_service;
+mod disk_cleanup_service;
+pub use disk_cleanup_service::DiskCleanupService;
 pub mod dsh_service;
 pub mod environment_check;
 pub mod external_provider_import;

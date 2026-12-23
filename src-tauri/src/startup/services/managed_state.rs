@@ -131,6 +131,7 @@ pub(in crate::startup) fn manage_services(
     builder
         .manage(app_paths)
         .manage(storage_health)
+        .manage(Arc::new(cc_panes_core::services::DiskCleanupService::new()))
         .manage(project_service)
         .manage(terminal_service)
         .manage(pi_rpc_service)

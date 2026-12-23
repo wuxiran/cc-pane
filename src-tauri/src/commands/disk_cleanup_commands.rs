@@ -1,0 +1,90 @@
+//! 磁盘清理命令。只在桌面端提供：会永久删除本机文件。
+use crate::services::{DiskCleanupService, WorkspaceService};
+use crate::utils::{AppError, AppResult};
+use cc_panes_core::models::disk_cleanup::{
+    DiskArtifactUsage, DiskCleanOutcome, DiskCleanupReport, DiskScanRoot, DiskVolume,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tauri::State;
+use tokio::sync::Semaphore;
+
+/// 测量大目录可能要一分钟以上，不占用文件命令共用的名额。
+static MEASURE_JOBS: Semaphore = Semaphore::const_new(4);
+
+async fn blocking<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|error| AppError::from(error.to_string()))
+}
+
+#[tauri::command]
+pub async fn scan_disk_artifacts(
+    extra_folders: Vec<String>,
+    service: State<'_, Arc<DiskCleanupService>>,
+    workspaces: State<'_, Arc<WorkspaceService>>,
+) -> AppResult<DiskCleanupReport> {
+    let service = service.inner().clone();
+    let workspaces = workspaces.inner().clone();
+    blocking(move || {
+        let mut names = HashMap::new();
+        let mut roots = Vec::new();
+        for project in workspaces
+            .list_workspaces()?
+            .into_iter()
+            .flat_map(|workspace| workspace.projects)
+            .filter(|project| project.ssh.is_none())
+        {
+            if let Some(alias) = project.alias {
+                names.insert(project.path.clone(), alias);
+            }
+            roots.push(DiskScanRoot {
+                path: project.path,
+                registered: true,
+            });
+        }
+        roots.extend(extra_folders.into_iter().map(|path| DiskScanRoot {
+            path,
+            registered: false,
+        }));
+        Ok(service.scan(&roots, &names))
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn measure_disk_artifact(
+    path: String,
+    service: State<'_, Arc<DiskCleanupService>>,
+) -> AppResult<DiskArtifactUsage> {
+    let _permit = MEASURE_JOBS
+        .acquire()
+        .await
+        .map_err(|error| AppError::from(error.to_string()))?;
+    let service = service.inner().clone();
+    blocking(move || service.measure(&path))
+        .await?
+        .map_err(AppError::from)
+}
+
+#[tauri::command]
+pub async fn clean_disk_artifact(
+    path: String,
+    service: State<'_, Arc<DiskCleanupService>>,
+) -> AppResult<DiskCleanOutcome> {
+    let service = service.inner().clone();
+    blocking(move || {
+        let outcome = service.clean(&path);
+        tracing::info!(path = %path, outcome = ?outcome, "cmd::clean_disk_artifact");
+        outcome
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_disk_volumes(
+    service: State<'_, Arc<DiskCleanupService>>,
+) -> AppResult<Vec<DiskVolume>> {
+    let service = service.inner().clone();
+    blocking(move || service.volumes()).await
+}

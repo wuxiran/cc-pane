@@ -18,6 +18,7 @@ const BrowserImportSection = lazyWithRetry(() => import("./BrowserImportSection"
 const CCChanSettings = lazyWithRetry(() => import("./CCChanSettings"), "CCChanSettings");
 const AccountDirsSection = lazyWithRetry(() => import("./AccountDirsSection"), "AccountDirsSection");
 const CliLaunchersSection = lazyWithRetry(() => import("./CliLaunchersSection"), "CliLaunchersSection");
+const DiskCleanupSection = lazyWithRetry(() => import("./diskCleanup/DiskCleanupSection"), "DiskCleanupSection");
 const ExperimentalSection = lazyWithRetry(() => import("./ExperimentalSection"), "ExperimentalSection");
 const PrivacySection = lazyWithRetry(() => import("./PrivacySection"), "PrivacySection");
 const GeneralSection = lazyWithRetry(() => import("./GeneralSection"), "GeneralSection");
@@ -77,6 +78,8 @@ function Pane({ paneId, draft, updateDraft }: SettingsPaneContentProps) {
       return <AdvancedOptionsSection value={draft.general} onChange={onGeneralChange} />;
     case "performance-records":
       return <PerformanceDiagnosticsCard />;
+    case "disk-cleanup":
+      return <DiskCleanupSection />;
     case "terminal-daemon":
       return <TerminalDaemonSection value={draft.terminal} onChange={(terminal) => updateDraft({ ...draft, terminal })} />;
     case "background-services":
