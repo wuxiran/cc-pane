@@ -389,41 +389,75 @@ impl TerminalService {
         }
         .spawn()?;
 
+        // 退出钩子：同一阶段内按此顺序执行，顺序即拆分前 exit_waiter 里的书写顺序。
+        // on_drained: Pi 清理 → resume 取证/冷回放抑制 → WSL 原生 CLI 缺失
+        // before_exit_event: 状态置 Exited → 归档 → 退出通知
+        // after_exit_event: 最终状态 → 会话移除/dead_buffers → WSL MCP 配置清理
+        let mut exit_hooks: Vec<Box<dyn exit_hook::ExitHook>> =
+            vec![Box::new(exit_hook::PiStateCleanupHook {
+                pi_state_cleanup,
+                wsl_pi_state_cleanup,
+            })];
+        if let Some((resume_id, cli_tool_id, command_line)) = resume_diag {
+            exit_hooks.push(Box::new(exit_hook::ResumeForensicsHook {
+                resume_id,
+                cli_tool_id,
+                command_line,
+                spawned_at: Instant::now(),
+                output_buffer: output_buffer.clone(),
+                cold_replay_suppressed: Arc::clone(&self.cold_replay_suppressed),
+                emitter: emitter.clone(),
+            }));
+        }
+        if wsl.is_some() {
+            exit_hooks.push(Box::new(exit_hook::WslNativeCliMissingHook {
+                output_buffer: output_buffer.clone(),
+                emitter: emitter.clone(),
+                cli_tool_id: cli_tool.as_id().to_string(),
+                runtime_kind: runtime_kind.to_string(),
+                wsl_distro: wsl_distro.clone(),
+                launch_id: launch_id.map(str::to_string),
+                issued_resume_id: issued_session_id.clone(),
+            }));
+        }
+        exit_hooks.push(Box::new(exit_hook::SessionStatusHook {
+            status,
+            state_machine: self.state_machine.clone(),
+            osc_progress_store: Arc::clone(&self.osc_progress_store),
+            status_source_store: Arc::clone(&self.status_source_store),
+            resource_policy_store: Arc::clone(&self.resource_policy_store),
+            job_memory_store: Arc::clone(&self.job_memory_warning_store),
+            emitter: emitter.clone(),
+            runtime_kind: runtime_kind.to_string(),
+            wsl_distro: wsl_distro.clone(),
+            resolved_state_machine: None,
+        }));
+        exit_hooks.push(Box::new(exit_hook::OutputArchiveHook {
+            output_buffer: output_buffer.clone(),
+            app_paths: self.app_paths.clone(),
+        }));
+        exit_hooks.push(Box::new(exit_hook::ExitNotifyHook { notifier }));
+        exit_hooks.push(Box::new(exit_hook::SessionRetireHook {
+            sessions: Arc::clone(&self.sessions),
+            dead_buffers: Arc::clone(&self.dead_buffers),
+            input_mutexes: Arc::clone(&self.input_mutexes),
+        }));
+        exit_hooks.push(Box::new(exit_hook::WslMcpConfigCleanupHook {
+            data_dir: self.app_paths.data_dir().to_path_buf(),
+        }));
+
         // 启动等待线程
         exit_waiter::ExitWaiter {
             session_id: session_id.clone(),
             process,
             pid: session_pid,
-            spawned_at: Instant::now(),
             reader_thread,
             batch_thread,
             emitter,
-            notifier,
-            status,
             exit_code: exit_code.clone(),
-            output_buffer: output_buffer.clone(),
             paste_ready,
             output_flow,
-            sessions: Arc::clone(&self.sessions),
-            dead_buffers: Arc::clone(&self.dead_buffers),
-            cold_replay_suppressed: Arc::clone(&self.cold_replay_suppressed),
-            input_mutexes: Arc::clone(&self.input_mutexes),
-            state_machine: self.state_machine.clone(),
-            osc_progress_store: Arc::clone(&self.osc_progress_store),
-            resource_policy_store: Arc::clone(&self.resource_policy_store),
-            job_memory_store: Arc::clone(&self.job_memory_warning_store),
-            status_source_store: Arc::clone(&self.status_source_store),
-            runtime_kind: runtime_kind.to_string(),
-            wsl_distro: wsl_distro.clone(),
-            data_dir: self.app_paths.data_dir().to_path_buf(),
-            app_paths: self.app_paths.clone(),
-            pi_state_cleanup,
-            wsl_pi_state_cleanup,
-            resume_diag,
-            is_wsl: wsl.is_some(),
-            cli_tool_id: cli_tool.as_id().to_string(),
-            launch_id: launch_id.map(str::to_string),
-            issued_resume_id: issued_session_id.clone(),
+            hooks: exit_hooks,
         }
         .spawn()?;
         Ok(())
