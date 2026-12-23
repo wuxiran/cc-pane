@@ -64,7 +64,7 @@ pub(crate) fn build_record(
     })
 }
 
-/// 用宿主 shell 执行用户的 statusLine 命令，stdout / stderr 直接交给 Claude。
+/// 执行用户的 statusLine 命令，stdout / stderr 直接交给 Claude。
 fn run_chained(command: &str, stdin: &[u8]) -> i32 {
     let mut child = match shell_command(command)
         .stdin(Stdio::piped())
@@ -85,15 +85,16 @@ fn run_chained(command: &str, stdin: &[u8]) -> i32 {
         .unwrap_or(1)
 }
 
+/// 与 Claude Code 自己执行 statusLine 的方式一致：有 Git Bash 用 Git Bash，没有才用 PowerShell。
 #[cfg(windows)]
 fn shell_command(command: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-    let mut cmd = Command::new("cmd");
-    // raw_arg：用户命令里的引号原样交给 cmd，不再被 Rust 的参数转义改写。
-    cmd.arg("/d")
-        .arg("/s")
-        .arg("/c")
-        .raw_arg(format!("\"{command}\""));
+    if let Some(bash) = cc_cli_adapters::git_bash::find() {
+        let mut cmd = Command::new(bash);
+        cmd.arg("-c").arg(command);
+        return cmd;
+    }
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", command]);
     cmd
 }
 

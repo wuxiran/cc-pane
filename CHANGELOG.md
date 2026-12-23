@@ -6,6 +6,17 @@
 
 ## 0.13.13
 
+### Fixed
+
+- **Windows: Claude Code hooks never ran.** Claude Code runs hooks through Git Bash (or PowerShell) since 2.1.47, but CC-Panes still wrote them in cmd syntax, so every one failed with a syntax error. Exact busy / waiting / done states, completion notifications, project context on start, plan archiving and permission requests sent to a leader now work, for native and WSL sessions. Existing projects are updated the next time they are launched.
+- **Windows crash logs can be resolved**: `crash.log` now records module + offset for each frame, and releases ship a matching symbols package.
+- **YOLO Codex workers** no longer stop at confirmation prompts of other MCP servers.
+- **Disk cleanup shows what clearing really frees**: data shared through APFS clones or hard links, such as pnpm's `node_modules`, is no longer counted as reclaimable.
+
+### Added
+
+- **Claude subscription usage** (5-hour and weekly windows) in the status bar. A status line you configured yourself keeps working.
+
 ### Changed
 
 - **Machine-local caches moved out of the project**: Local History snapshots, the session journal, CLI hook state and plan archives of projects outside any workspace now live in CC-Panes' data folder (`~/.cc-panes/project-cache/<name>-<hash>/`) instead of `<project>/.ccpanes/.cache/`. Projects kept in Synology Drive, iCloud Drive, Dropbox, OneDrive or Google Drive no longer push tens of thousands of snapshot files through the sync client. Nothing is moved on upgrade (that would force-download every cloud placeholder): history recorded before the upgrade is still shown, read in place. Once you no longer need it, "Clean up old in-project cache" in the Local History panel deletes the old copy. Long prompts handed to the CLI and Cursor handoff notes stay in the project, since the CLI may only be able to read the project folder; old prompt files are now cleaned up after 7 days.

@@ -99,6 +99,7 @@ mod context;
 mod core_mcp_tools;
 mod events;
 mod executable;
+pub mod git_bash;
 mod hook_command;
 mod launch_options;
 mod link_target;
@@ -122,7 +123,7 @@ pub use executable::{
     compare_version_dir_names, extra_unix_tool_dirs, normalize_cli_command, nvm_node_bin_dirs,
     resolve_executable, resolve_login_shell,
 };
-pub(crate) use hook_command::is_guarded_hook_command;
+pub(crate) use hook_command::is_current_hook_command;
 pub use hook_command::{build_guarded_hook_command, HookCommandShell};
 pub(crate) use launch_options::mcp_proxy_invocation;
 pub use launch_options::{

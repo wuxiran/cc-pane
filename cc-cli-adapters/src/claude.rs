@@ -15,7 +15,7 @@ use crate::launch_args::{
     build_launch_args, nonblank, push_flag, push_model, LaunchArgs, LaunchArgsInput, LaunchOption,
 };
 use crate::{
-    is_guarded_hook_command, CcPaneEvent, CliAdapterContext, CliCommandResult, CliDescriptor,
+    is_current_hook_command, CcPaneEvent, CliAdapterContext, CliCommandResult, CliDescriptor,
     CliToolAdapter, CliToolCapabilities, CliToolInfo, NativeHookBinding,
     PermissionRequestCapability, PermissionRequestValidationError, ProjectHookDefinition,
     ProjectHookStatus, StructuredPermissionRequest, ToolKind, ToolMatcher,
@@ -115,6 +115,10 @@ impl CliToolAdapter for ClaudeAdapter {
             dirs::home_dir(),
         );
         crate::discovery::UserMcpConfig::at(path, crate::discovery::parse_claude_shape)
+    }
+
+    fn reports_quota_through_statusline(&self) -> bool {
+        true
     }
 
     fn trusts_registered_directories(&self) -> bool {
@@ -319,19 +323,10 @@ impl CliToolAdapter for ClaudeAdapter {
 
         for def in HOOK_DEFS {
             if desired.get(def.name).copied().unwrap_or(true) {
-                let command = Self::build_hook_command(
+                let entry = Self::build_hook_entry(
                     hook_binary_path.expect("checked above when any hook enabled"),
                     def,
                 );
-                let entry = serde_json::json!({
-                    "matcher": def.matcher,
-                    "hooks": [{
-                        "type": "command",
-                        "command": command,
-                        "timeout": def.timeout,
-                        "async": def.event != "PermissionRequest"
-                    }]
-                });
                 Self::merge_ccpanes_hook_entry(hooks_obj, def, entry);
             } else {
                 // 仅精确剔除该 def 对应的 ccpanes hook entry，保留同 event 其他 ccpanes hook
@@ -367,10 +362,10 @@ impl CliToolAdapter for ClaudeAdapter {
             .flatten()
             .filter_map(|entry| entry.get("hooks").and_then(serde_json::Value::as_array))
             .flatten()
-            .filter_map(|hook| hook.get("command").and_then(serde_json::Value::as_str))
+            .filter_map(crate::hook_command::hook_entry_command)
             .any(|command| {
                 (command.contains(HOOK_BINARY_NAME) || command.contains(LEGACY_HOOK_BINARY_NAME))
-                    && !is_guarded_hook_command(command)
+                    && !is_current_hook_command(&command)
             }))
     }
 

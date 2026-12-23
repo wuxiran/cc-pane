@@ -39,7 +39,11 @@ impl Sandbox {
     }
 
     fn path(&self, path: &str) -> String {
-        text(&self.root.join(path))
+        text(
+            &self
+                .root
+                .join(path.replace('/', std::path::MAIN_SEPARATOR_STR)),
+        )
     }
 
     fn scan(&self, service: &DiskCleanupService, project: &str) -> DiskCleanupReport {
@@ -341,7 +345,6 @@ fn linked_node_modules_are_left_to_their_owner() {
 }
 
 /// `one` 和 `two` 共用一份数据，`outside` 里那份可有可无。
-#[cfg(unix)]
 fn shared_folders(share: impl Fn(&Path, &Path), outside: bool) -> (Sandbox, DiskCleanupService) {
     let sandbox = Sandbox::new();
     sandbox.write("code/one/package.json", "{}");
@@ -360,7 +363,6 @@ fn shared_folders(share: impl Fn(&Path, &Path), outside: bool) -> (Sandbox, Disk
     (sandbox, service)
 }
 
-#[cfg(unix)]
 fn assert_shared_data_is_counted_once(share: impl Fn(&Path, &Path) + Copy) {
     let near = |actual: u64, expected: u64| {
         assert!(actual.abs_diff(expected) < 50_000, "{actual} vs {expected}");
@@ -393,7 +395,6 @@ fn assert_shared_data_is_counted_once(share: impl Fn(&Path, &Path) + Copy) {
     near(service.estimate(&[both.to_vec()])[0], 600_000);
 }
 
-#[cfg(unix)]
 #[test]
 fn hard_linked_data_is_freed_only_with_its_last_link() {
     assert_shared_data_is_counted_once(|from, to| fs::hard_link(from, to).expect("link"));

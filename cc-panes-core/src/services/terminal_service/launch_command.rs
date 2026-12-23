@@ -626,10 +626,10 @@ impl TerminalService {
                     ),
                 }
             }
-            // Claude 订阅额度只出现在 statusLine 的 stdin 里（issue #62），给本机 Claude 会话挂上
+            // 有的 CLI 订阅额度只出现在 statusLine 的 stdin 里（issue #62），给它的本机会话挂上
             // hook 的 statusline 子命令；找不到 hook 就不挂，用户原来的状态栏不受影响。
             local_adapter_options.remove(cc_cli_adapters::CLAUDE_STATUSLINE_HOOK_OPTION);
-            if cli_tool == CliTool::Claude {
+            if adapter.reports_quota_through_statusline() {
                 match crate::services::ProjectCliHooksService::get_hook_binary_path() {
                     Ok(path) => {
                         local_adapter_options.insert(

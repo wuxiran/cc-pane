@@ -9,8 +9,8 @@ use super::ClaudeAdapter;
 use crate::claude_rate_limits::{
     CLAUDE_STATUSLINE_HOOK_OPTION, STATUSLINE_CHAIN_ENV, STATUSLINE_SUBCOMMAND,
 };
+use crate::hook_command::claude_statusline_command;
 use crate::CliAdapterContext;
-use crate::{build_guarded_hook_command, HookCommandShell};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ impl StatuslineInjection {
 }
 
 impl ClaudeAdapter {
-    /// 本次没传 hook 路径（WSL / SSH / 找不到可执行文件）时返回 None，什么都不改。
+    /// 本次没传 hook 路径（WSL / SSH / 找不到可执行文件）、或没有 shell 能执行它时返回 None，什么都不改。
     /// `overlay` 是本次 `--settings` 片段，里面若有 statusLine 会被取出来改由 hook 转调。
     pub(super) fn ccpanes_statusline(
         ctx: &CliAdapterContext,
@@ -48,12 +48,9 @@ impl ClaudeAdapter {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|path| !path.is_empty())?;
-        let shell = if cfg!(windows) {
-            HookCommandShell::Windows
-        } else {
-            HookCommandShell::Posix
-        };
-        let command = build_guarded_hook_command(Path::new(hook), STATUSLINE_SUBCOMMAND, shell);
+        let command = claude_statusline_command(Path::new(hook), STATUSLINE_SUBCOMMAND, || {
+            crate::git_bash::find().is_some()
+        })?;
         let user = overlay
             .remove("statusLine")
             .or_else(|| effective_user_statusline(&statusline_sources(ctx)));
