@@ -263,10 +263,10 @@ fn cleaning_a_cargo_target_keeps_unrecognised_files() {
     assert!(usage.size_bytes >= 9000);
 
     for target in ["code/target-a", "code/target-b"] {
-        assert_eq!(
+        assert!(matches!(
             service.clean(&sandbox.path(target)),
-            DiskCleanOutcome::Cleaned
-        );
+            DiskCleanOutcome::Cleaned { .. }
+        ));
     }
     assert!(sandbox
         .root
@@ -290,7 +290,10 @@ fn only_scanned_paths_can_be_measured_or_cleaned() {
         service.clean(&sandbox.path("code/app")),
         DiskCleanOutcome::NotCleanable
     );
-    assert_eq!(service.clean(&path), DiskCleanOutcome::Cleaned);
+    assert!(matches!(
+        service.clean(&path),
+        DiskCleanOutcome::Cleaned { .. }
+    ));
     assert!(sandbox.root.join("code/app/package.json").exists());
 }
 
@@ -315,7 +318,10 @@ fn a_symlinked_target_survives_as_an_empty_directory() {
     assert_eq!(artifact.path, sandbox.path("disk2/app-target"));
     assert_eq!(artifact.linked_from, Some(sandbox.path("code/app-target")));
 
-    assert_eq!(service.clean(&artifact.path), DiskCleanOutcome::Cleaned);
+    assert!(matches!(
+        service.clean(&artifact.path),
+        DiskCleanOutcome::Cleaned { .. }
+    ));
     assert!(sandbox.root.join("code/app-target").is_dir());
     assert!(!sandbox.root.join("disk2/app-target/debug").exists());
 }
@@ -334,15 +340,72 @@ fn linked_node_modules_are_left_to_their_owner() {
     assert!(paths(&sandbox.scan(&DiskCleanupService::new(), "code/app")).is_empty());
 }
 
+/// `one` 和 `two` 共用一份数据，`outside` 里那份可有可无。
+#[cfg(unix)]
+fn shared_folders(share: impl Fn(&Path, &Path), outside: bool) -> (Sandbox, DiskCleanupService) {
+    let sandbox = Sandbox::new();
+    sandbox.write("code/one/package.json", "{}");
+    sandbox.write("code/two/package.json", "{}");
+    sandbox.write("code/one/node_modules/a", &"x".repeat(1_000_000));
+    sandbox.write("code/one/node_modules/own", &"y".repeat(300_000));
+    sandbox.write("code/two/node_modules/own", &"z".repeat(300_000));
+    let original = sandbox.root.join("code/one/node_modules/a");
+    share(&original, &sandbox.root.join("code/one/node_modules/b"));
+    share(&original, &sandbox.root.join("code/two/node_modules/a"));
+    if outside {
+        share(&original, &sandbox.root.join("store"));
+    }
+    let service = DiskCleanupService::new();
+    sandbox.scan(&service, "code");
+    (sandbox, service)
+}
+
+#[cfg(unix)]
+fn assert_shared_data_is_counted_once(share: impl Fn(&Path, &Path) + Copy) {
+    let near = |actual: u64, expected: u64| {
+        assert!(actual.abs_diff(expected) < 50_000, "{actual} vs {expected}");
+    };
+    let (sandbox, service) = shared_folders(share, false);
+    let one = sandbox.path("code/one/node_modules");
+    let two = sandbox.path("code/two/node_modules");
+    for path in [&one, &two] {
+        let usage = service.measure(path).expect("measure");
+        near(usage.size_bytes, 300_000);
+        near(usage.shared_bytes, 1_000_000);
+    }
+    let both = vec![one.clone(), two.clone(), two.clone()];
+    let estimate = service.estimate(&[both, vec![two.clone()], vec![]]);
+    near(estimate[0], 1_600_000);
+    near(estimate[1], 300_000);
+    assert_eq!(estimate[2], 0);
+    // 先删掉一个，共用的那份就只剩另一个在用了；重新量也一样。
+    let DiskCleanOutcome::Cleaned { freed_bytes } = service.clean(&one) else {
+        panic!("not cleaned");
+    };
+    near(freed_bytes, 300_000);
+    near(service.estimate(&[vec![two.clone()]])[0], 1_300_000);
+
+    let (sandbox, service) = shared_folders(share, true);
+    let both = ["code/one/node_modules", "code/two/node_modules"].map(|path| sandbox.path(path));
+    for path in &both {
+        service.measure(path).expect("measure");
+    }
+    near(service.estimate(&[both.to_vec()])[0], 600_000);
+}
+
 #[cfg(unix)]
 #[test]
-fn hard_links_are_counted_once() {
-    let sandbox = Sandbox::new();
-    sandbox.write("one/a", &"x".repeat(100_000));
-    let (single, _) = usage::measure(vec![sandbox.root.join("one")]);
-    fs::hard_link(sandbox.root.join("one/a"), sandbox.root.join("one/b")).expect("link");
-    let (linked, _) = usage::measure(vec![sandbox.root.join("one")]);
-    assert_eq!(single, linked);
+fn hard_linked_data_is_freed_only_with_its_last_link() {
+    assert_shared_data_is_counted_once(|from, to| fs::hard_link(from, to).expect("link"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cloned_data_is_freed_only_with_its_last_clone() {
+    assert_shared_data_is_counted_once(|from, to| {
+        let status = Command::new("cp").arg("-c").arg(from).arg(to).status();
+        assert!(status.expect("cp").success());
+    });
 }
 
 #[cfg(unix)]
@@ -435,8 +498,9 @@ fn report_real_folder() {
             let started = std::time::Instant::now();
             let usage = service.measure(&item.path).expect("measure");
             println!(
-                "  {:>8} MB {:>6?} {} {} vol={:?} use={:?} kept={:?}",
+                "  {:>8} MB shared={} MB {:>6?} {} {} vol={:?} use={:?} kept={:?}",
                 usage.size_bytes >> 20,
+                usage.shared_bytes >> 20,
                 started.elapsed(),
                 item.tool,
                 item.path,
@@ -446,4 +510,18 @@ fn report_real_folder() {
             );
         }
     }
+    let started = std::time::Instant::now();
+    let everything = report
+        .projects
+        .iter()
+        .map(|project| project.artifacts.iter().map(|a| a.path.clone()).collect())
+        .collect::<Vec<Vec<_>>>();
+    let together = service.estimate(&[everything.concat()])[0];
+    let by_project = service.estimate(&everything).iter().sum::<u64>();
+    println!(
+        "together {} MB, project by project {} MB, {:?}",
+        together >> 20,
+        by_project >> 20,
+        started.elapsed()
+    );
 }

@@ -2213,6 +2213,7 @@
     "selectStale": "Select untouched for 30 days ({{size}})",
     "lastActive": "last changed: {{time}}",
     "inUse": "In use by {{process}}, so it can't be cleared",
+    "shared": "Another {{size}} is shared with other folders, so clearing only this one won't free it",
     "kept": "Will be kept: {{names}}",
     "category": {
       "build": "Build output",

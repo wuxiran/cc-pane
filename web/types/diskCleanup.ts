@@ -32,13 +32,16 @@ export interface DiskCleanupReport {
 }
 
 export interface DiskArtifactUsage {
+  /** 单独清理它能腾出的空间。 */
   sizeBytes: number;
+  /** 和别处共用、单独清理腾不出来的部分。 */
+  sharedBytes: number;
   modifiedMs: number | null;
   kept: string[];
 }
 
 export type DiskCleanOutcome =
-  | { status: "cleaned" }
+  | { status: "cleaned"; freedBytes: number }
   | { status: "inUse"; process: string }
   | { status: "notCleanable" }
   | { status: "failed"; detail: string };

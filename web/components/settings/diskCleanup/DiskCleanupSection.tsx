@@ -12,22 +12,37 @@ import { useDiskCleanupStore, type CleanFailure } from "@/stores/useDiskCleanupS
 import { formatSize } from "@/utils/format";
 import { SettingsBlock, SettingsHint, SettingsRow, SettingsSection, SettingsSwitchRow } from "../layout";
 import DiskProjectRow from "./DiskProjectRow";
-import { buildProjectViews, buildVolumeViews, sumBytes, type VolumeView } from "./diskCleanupView";
+import { buildProjectViews, buildVolumeViews, pathsOf, sumBytes, type VolumeView } from "./diskCleanupView";
+import { useFreedTogether } from "./useFreedTogether";
 
 export default function DiskCleanupSection() {
   const { t } = useTranslation("settings");
   const state = useDiskCleanupStore();
   const [confirming, setConfirming] = useState(false);
   const [reminder, setReminder] = useState(isLowDiskReminderEnabled);
-  const projects = useMemo(
+  const singly = useMemo(
     () => buildProjectViews(state.projects, state.usage, state.unmeasured),
     [state.projects, state.usage, state.unmeasured],
   );
-  const volumes = useMemo(() => buildVolumeViews(state.volumes, projects), [state.volumes, projects]);
-  const artifacts = projects.flatMap((project) => project.artifacts);
+  const diskViews = useMemo(() => buildVolumeViews(state.volumes, singly), [state.volumes, singly]);
+  const artifacts = singly.flatMap((project) => project.artifacts);
   const chosen = artifacts.filter((artifact) => state.selected[artifact.path]);
   const stale = artifacts.filter((artifact) => artifact.stale && artifact.selectable);
   const busy = state.phase !== "ready" && state.phase !== "idle";
+  // 合计都按「一起清理」算：目录之间互相共用的部分，逐个相加会漏掉。
+  const usage = state.phase === "ready" ? state.usage : null;
+  const [staleBytes = sumBytes(stale), ...sizes] = useFreedTogether(
+    [pathsOf(stale), ...singly.map((project) => pathsOf(project.artifacts)), ...diskViews.map((volume) => volume.paths)],
+    usage,
+  );
+  const [chosenBytes = sumBytes(chosen)] = useFreedTogether([pathsOf(chosen)], usage);
+  const projects = singly
+    .map((project, index) => ({ ...project, sizeBytes: sizes[index] ?? project.sizeBytes }))
+    .sort((a, b) => b.sizeBytes - a.sizeBytes);
+  const volumes = diskViews.map((volume, index) => ({
+    ...volume,
+    reclaimableBytes: sizes[singly.length + index] ?? volume.reclaimableBytes,
+  }));
   const scanned = state.phase !== "idle" && state.phase !== "scanning";
 
   const addFolder = async () => {
@@ -87,7 +102,7 @@ export default function DiskCleanupSection() {
           sectionId="disk-cleanup-projects"
           actions={stale.length > 0 ? (
             <Button variant="ghost" size="sm" disabled={state.phase !== "ready"} onClick={() => state.setSelected(stale.map((artifact) => artifact.path), true)}>
-              {t("diskCleanup.selectStale", { size: formatSize(sumBytes(stale)) })}
+              {t("diskCleanup.selectStale", { size: formatSize(staleBytes) })}
             </Button>
           ) : null}
         >
@@ -108,7 +123,7 @@ export default function DiskCleanupSection() {
                 ? t("diskCleanup.cleaning", { count: chosen.length })
                 : state.freedBytes !== null && chosen.length === 0
                   ? t("diskCleanup.freed", { size: formatSize(state.freedBytes) })
-                  : t("diskCleanup.selected", { count: chosen.length, size: formatSize(sumBytes(chosen)) })}
+                  : t("diskCleanup.selected", { count: chosen.length, size: formatSize(chosenBytes) })}
             </span>
             <Button variant="destructive" size="sm" disabled={state.phase !== "ready" || chosen.length === 0} onClick={() => setConfirming(true)}>
               {t("diskCleanup.clean")}
@@ -121,7 +136,7 @@ export default function DiskCleanupSection() {
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("diskCleanup.confirmTitle", { count: chosen.length, size: formatSize(sumBytes(chosen)) })}</AlertDialogTitle>
+            <AlertDialogTitle>{t("diskCleanup.confirmTitle", { count: chosen.length, size: formatSize(chosenBytes) })}</AlertDialogTitle>
             <AlertDialogDescription>{t("diskCleanup.confirmDesc")}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

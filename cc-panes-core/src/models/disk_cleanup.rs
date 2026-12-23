@@ -61,17 +61,25 @@ pub struct DiskCleanupReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskArtifactUsage {
-    /// 清理能释放的空间（硬链接只算一次）。
+    /// 单独清理它能腾出的空间。
     pub size_bytes: u64,
+    /// 和别处共用、单独清理腾不出来的部分（硬链接、APFS 克隆）。
+    pub shared_bytes: u64,
     pub modified_ms: Option<u64>,
     /// 目录里认不出来源、清理时会保留的条目。
     pub kept: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "status")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "status"
+)]
 pub enum DiskCleanOutcome {
-    Cleaned,
+    Cleaned {
+        freed_bytes: u64,
+    },
     /// 有进程正在使用。
     InUse {
         process: String,

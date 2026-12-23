@@ -1,5 +1,4 @@
-//! 目录占用统计与「是否正被进程使用」。
-use std::collections::HashSet;
+//! 最近修改时间与「是否正被进程使用」。
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -8,47 +7,6 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 pub(super) fn modified_ms(meta: &fs::Metadata) -> Option<u64> {
     let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(since.as_millis() as u64)
-}
-
-/// 真实占用的磁盘空间 + 最近修改时间。不跟随符号链接。
-pub(super) fn measure(paths: Vec<PathBuf>) -> (u64, Option<u64>) {
-    let mut stack = paths;
-    let mut linked = HashSet::new();
-    let mut total = 0;
-    let mut newest = None;
-    while let Some(path) = stack.pop() {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        total += allocated_bytes(&meta, &mut linked);
-        if meta.is_dir() {
-            if let Ok(entries) = fs::read_dir(&path) {
-                stack.extend(entries.flatten().map(|entry| entry.path()));
-            }
-        } else {
-            newest = newest.max(modified_ms(&meta));
-        }
-    }
-    (total, newest)
-}
-
-/// cargo 大量使用硬链接，按 (设备, inode) 去重，否则会虚高近一倍。
-#[cfg(unix)]
-fn allocated_bytes(meta: &fs::Metadata, linked: &mut HashSet<(u64, u64)>) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    if !meta.is_dir() && meta.nlink() > 1 && !linked.insert((meta.dev(), meta.ino())) {
-        return 0;
-    }
-    meta.blocks() * 512
-}
-
-#[cfg(not(unix))]
-fn allocated_bytes(meta: &fs::Metadata, _linked: &mut HashSet<(u64, u64)>) -> u64 {
-    if meta.is_dir() {
-        0
-    } else {
-        meta.len()
-    }
 }
 
 /// 某一刻的进程快照：每个进程的程序文件、工作目录、命令行里提到的路径。

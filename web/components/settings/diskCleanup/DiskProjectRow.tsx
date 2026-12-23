@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
-import { lastActiveMs } from "@/stores/useDiskCleanupStore";
+import { lastActiveMs, MIN_LISTED_BYTES } from "@/stores/useDiskCleanupStore";
 import { formatRelativeTime, formatSize } from "@/utils/format";
 import { artifactLabel, type ArtifactView, type ProjectView } from "./diskCleanupView";
 
@@ -91,6 +91,7 @@ interface ArtifactRowProps {
 function ArtifactRow({ artifact, label, checked, disabled, onSelect }: ArtifactRowProps) {
   const { t } = useTranslation("settings");
   const active = lastActiveMs(artifact, artifact.usage);
+  const shared = artifact.usage?.sharedBytes ?? 0;
   const kept = artifact.usage?.kept ?? [];
   return (
     <li className="flex items-center gap-3 py-1.5">
@@ -110,6 +111,9 @@ function ArtifactRow({ artifact, label, checked, disabled, onSelect }: ArtifactR
           <span className="block text-[length:var(--text-small)] text-[var(--app-status-warning)]">
             {t("diskCleanup.inUse", { process: artifact.inUseBy })}
           </span>
+        ) : null}
+        {shared >= MIN_LISTED_BYTES ? (
+          <span className={cn("block", SMALL_TEXT)}>{t("diskCleanup.shared", { size: formatSize(shared) })}</span>
         ) : null}
         {kept.length > 0 ? (
           <span className={cn("block", SMALL_TEXT)}>{t("diskCleanup.kept", { names: kept.join(", ") })}</span>
