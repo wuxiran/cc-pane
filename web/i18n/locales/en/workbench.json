@@ -104,6 +104,8 @@
     "zoneByWorkspace": "Zones: by workspace (click for by layout)",
     "autoTidyOn": "Auto-tidy: on (re-arranges as tasks come and go; dragging a card turns it off)",
     "autoTidyOff": "Auto-tidy: off (click to turn on and tidy now)",
+    "autoFitOn": "Auto-fit: on (fills the window when cards or the window change; manual zoom or pan turns it off)",
+    "autoFitOff": "Auto-fit: off (click to turn on and fill the window now)",
     "autoBindOff": "Auto-bind: off",
     "minimap": "Minimap",
     "shortcuts": "Keyboard shortcuts"

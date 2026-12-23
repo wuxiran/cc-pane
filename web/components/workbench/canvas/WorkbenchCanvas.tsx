@@ -28,6 +28,7 @@ import { CanvasContextMenu, type CanvasMenuHandlers, type MenuTarget, type NewTa
 import { SelectionToolbar } from "./SelectionToolbar";
 import type { CanvasActions } from "./useCanvasActions";
 import type { CanvasModel } from "./useCanvasModel";
+import { AUTO_FIT_PADDING, useAutoFit } from "./useAutoFit";
 import { useAutoTidy } from "./useAutoTidy";
 import { useZoningVersion } from "./layoutZoning";
 import { useCanvasLinks } from "./useCanvasLinks";
@@ -273,6 +274,25 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const { tidy, setAutoTidy, setZoneBy } = useAutoTidy({ model, actions, flow, threads, containerRef, dragBase, zoningVersion });
 
+  // 自动适应：只看影响「铺满」的部分（卡片 / 区域的 id、位置、尺寸），选中、远景、闪烁等不触发。
+  const autoFitKey = useMemo(
+    () =>
+      graph.nodes
+        .map((node) => {
+          const width = node.width ?? node.style?.width ?? "";
+          const height = node.height ?? node.style?.height ?? "";
+          return `${node.id}:${Math.round(node.position.x)},${Math.round(node.position.y)}:${width}x${height}`;
+        })
+        .join(";"),
+    [graph.nodes],
+  );
+  const autoFitBusy = useCallback(() => dragBase.current !== null || resizeBase.current !== null, []);
+  useAutoFit({ enabled: model.autoFit, flow, containerRef, contentKey: autoFitKey, isBusy: autoFitBusy });
+  // 用户自己缩放 / 拖动画布：想自己看某处，关掉自动适应（程序触发的 fitView / 飞到卡片 event 为 null，不算）。
+  const stopAutoFit = useCallback(() => {
+    if (model.autoFit) model.setAutoFit(false);
+  }, [model]);
+
   const viewCenter = useCallback((): XY => {
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
@@ -399,12 +419,15 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
               links.closeMenu();
               setMenuTarget({ kind: "pane", at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
             }}
+            onMoveStart={(event) => {
+              if (event) stopAutoFit();
+            }}
             onMoveEnd={(_event, viewport) => {
               if (!props.ephemeralViewport) model.setViewport(viewport);
             }}
             defaultViewport={savedViewport ?? undefined}
-            fitView={!savedViewport}
-            fitViewOptions={{ padding: 0.15 }}
+            fitView={!savedViewport || model.autoFit}
+            fitViewOptions={{ padding: model.autoFit ? AUTO_FIT_PADDING : 0.15 }}
             minZoom={0.15}
             maxZoom={2}
             selectionOnDrag={tool === "select"}
@@ -453,6 +476,9 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
             onAutoBindChange={model.setAutoBind}
             autoTidy={model.autoTidy}
             onAutoTidyChange={setAutoTidy}
+            autoFit={model.autoFit}
+            onAutoFitChange={model.setAutoFit}
+            onManualZoom={stopAutoFit}
             zoneBy={model.zoneBy}
             onZoneByChange={setZoneBy}
             minimap={minimap}
