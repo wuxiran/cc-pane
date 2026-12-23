@@ -271,7 +271,7 @@ impl Drop for CloseSubscribersOnExit {
 /// 扇出在 replay 锁内做：`SessionHost::subscribe` 也在这把锁内算增量并登记，
 /// 两边因此无缝无重（见 `output_subscribe` 模块注释）。锁失败时不产 seq（None）——
 /// 与原来的 replay 记账口径一致——也不扇出，但给订阅者闩上 desync：流里缺了这段。
-fn push_replay(
+pub(super) fn push_replay(
     replay_buffer: &Mutex<ReplayBuffer>,
     subscribers: &Mutex<OutputSubscribers>,
     data: &str,

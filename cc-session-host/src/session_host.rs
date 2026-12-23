@@ -7,7 +7,9 @@ use super::output_flow::OutputFlowDiagnostics;
 use super::output_observer::OutputObserver;
 use super::output_reader::{OutputReader, OUTPUT_BATCH_CHANNEL_CAPACITY};
 use super::output_sink::OutputSink;
-use super::output_subscribe::{subscription_start, Subscription, SUBSCRIPTION_QUEUE_CAPACITY};
+use super::output_subscribe::{
+    self, subscription_start, OutputSubscribers, Subscription, SUBSCRIPTION_QUEUE_CAPACITY,
+};
 use super::plain_output::OutputBuffer;
 use super::replay::{
     ReplayBuffer, DEAD_OUTPUT_MAX_BYTES, DEAD_OUTPUT_MAX_LINES, DEAD_REPLAY_MAX_BYTES,
@@ -65,12 +67,19 @@ fn epoch_millis() -> u64 {
         .as_millis() as u64
 }
 
+/// 一个会话的输出句柄（与 `HostSession` / dead 条目共享同一份 Arc）。
+#[derive(Clone)]
+struct OutputStream {
+    replay_buffer: Arc<Mutex<ReplayBuffer>>,
+    subscribers: Arc<Mutex<OutputSubscribers>>,
+}
+
 /// 会话宿主：PTY 字节流层面的全部状态与操作，不含任何业务字段（CLI、状态、启动来源……）。
 ///
 /// # 锁顺序
 ///
 /// 宿主自己的锁：`sessions` → 会话内部 `Arc<Mutex<..>>`（output / replay 缓冲）→
-/// `dead_buffers`；`input_mutexes` 只单独上锁。宿主方法从不回调业务代码，也从不在持有
+/// `dead_buffers`；`sessions` → `output_streams` → 会话订阅表；`input_mutexes` 只单独上锁。宿主方法从不回调业务代码，也从不在持有
 /// 宿主锁时拿业务锁。
 ///
 /// 业务层（`TerminalService`）把宿主放在自己的锁序中间：
@@ -89,6 +98,11 @@ pub struct SessionHost {
     sessions: Mutex<HostSessions>,
     /// 已退出会话的缓冲区，保留 5 分钟供事后读取
     dead_buffers: Mutex<HashMap<String, DeadBufferEntry>>,
+    /// 起过读线程、尚未 bury 的会话的输出句柄（replay + 订阅表）。`subscribe` 先查这里：
+    /// kill 先把会话摘出 `sessions`、之后才 `bury`，这张表覆盖两步之间的空档——读线程
+    /// 此时还可能 push。`bury` 先插 dead 条目再摘这里，`subscribe` 先查这里再查 dead，
+    /// 所以任一时刻至少有一处查得到。
+    output_streams: Mutex<HashMap<String, OutputStream>>,
     /// 每个 session 独立串行化所有输入写入，避免键盘输入、粘贴和 submit 互相交错。
     input_mutexes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// 读线程 / 合批线程 / 退出线程共用的输出出口；每个会话在启动线程时取一份。
@@ -174,6 +188,10 @@ impl SessionHost {
         } = io;
         let sink = self.sink().ok_or(StartThreadsError::NoSink)?;
         let session_pid = process.pid();
+        let stream = OutputStream {
+            replay_buffer: Arc::clone(&replay_buffer),
+            subscribers: Arc::clone(&subscribers),
+        };
         // 启动输出批量合并线程（减少 IPC 事件频率，防止 WKWebView 主线程死锁）
         // 策略：≥16KB 或固定截止时间刷出；普通输出 16ms，键盘交互期间 2ms。
         // 每个 chunk 附带 ReplayBuffer 记账的 end seq（同一字节流同一计数，M3b-2）；
@@ -224,6 +242,11 @@ impl SessionHost {
             stage: "reader",
             error,
         })?;
+        // 读线程起来了才登记（起不来就不会有输出，也就不需要摘表后的订阅入口）。
+        self.output_streams
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(session_id.clone(), stream);
 
         let hooks = exit_hooks();
 
@@ -366,6 +389,7 @@ impl SessionHost {
                 DeadBufferEntry {
                     output_buffer: Arc::clone(&session.output_buffer),
                     replay_buffer: Arc::clone(&session.replay_buffer),
+                    subscribers: Arc::clone(&session.subscribers),
                     created_at: Instant::now(),
                     exit_code: Arc::clone(&session.exit_code),
                     pid: Some(pid),
@@ -373,13 +397,39 @@ impl SessionHost {
                 },
             );
         }
+        // dead 条目已就位（带同一张订阅表）之后才摘输出句柄，`subscribe` 不会两边都落空。
+        // 只摘同一会话的那份（同 id 重新起会话时不误删新的）。
+        let mut streams = self
+            .output_streams
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if streams
+            .get(session_id)
+            .is_some_and(|stream| Arc::ptr_eq(&stream.subscribers, &session.subscribers))
+        {
+            streams.remove(session_id);
+        }
     }
 
     /// 主动清理过期 dead_buffers（>5 分钟），防止内存泄漏。
+    ///
+    /// 顺带清理从没 bury 过的输出句柄（启动失败回滚、cleanup_all）：读线程关表满 5 分钟
+    /// 即丢——同 dead_buffers 的保留口径。
     pub fn prune_dead(&self) {
         if let Ok(mut dead) = self.dead_buffers.lock() {
             dead.retain(|_, entry| entry.is_fresh());
         }
+        self.output_streams
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, stream| {
+                stream
+                    .subscribers
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .closed_for()
+                    .is_none_or(|elapsed| elapsed.as_secs() < 300)
+            });
     }
 
     /// 已退出会话的最终状态（懒清理过期条目）；不在 dead_buffers 里时为 `None`。
@@ -527,8 +577,9 @@ impl SessionHost {
     /// 从 `from_seq` 续订输出：起点（增量或「要快照」）+ 之后的实时 chunk（见
     /// `output_subscribe` 模块注释）。纯增量 API，不影响 [`OutputSink`] 路径。
     ///
-    /// 活跃会话登记一个有界队列（[`SUBSCRIPTION_QUEUE_CAPACITY`]），读线程退出时断开；
-    /// dead 会话只给起点，`events` 立即断开。会话不存在时 `None`。
+    /// 读线程还活着（活跃会话，或 kill 摘表后 / bury 后读线程尚未退出）时登记一个有界队列
+    /// （[`SUBSCRIPTION_QUEUE_CAPACITY`]），读线程退出时断开；读线程已退出的 dead 会话
+    /// 只给起点，`events` 立即断开。会话不存在时 `None`。
     pub fn subscribe(&self, session_id: &str, from_seq: u64) -> Result<Option<Subscription>> {
         self.subscribe_with_capacity(session_id, from_seq, SUBSCRIPTION_QUEUE_CAPACITY)
     }
@@ -539,42 +590,56 @@ impl SessionHost {
         from_seq: u64,
         capacity: usize,
     ) -> Result<Option<Subscription>> {
-        let live = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| anyhow!("sessions lock poisoned"))?;
-            sessions.get(session_id).map(|session| {
-                (
-                    Arc::clone(&session.replay_buffer),
-                    Arc::clone(&session.subscribers),
-                )
-            })
-        };
-        if let Some((replay_arc, subscribers)) = live {
-            // 锁顺序 replay → subscribers：与读线程 push + 扇出同一把 replay 锁，
-            // 起点与第一个实时 chunk 之间无缝无重。
-            let replay = replay_arc
-                .lock()
-                .map_err(|_| anyhow!("replay_buffer lock poisoned"))?;
-            let start = subscription_start(&replay, from_seq);
-            let events = subscribers
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .add(capacity);
-            return Ok(Some(Subscription { start, events }));
-        }
-        let Some(replay_arc) = self.find_replay_buffer(session_id)? else {
+        let Some(stream) = self.find_output_stream(session_id)? else {
             return Ok(None);
         };
-        let replay = replay_arc
+        // 锁顺序 replay → subscribers：与读线程 push + 扇出同一把 replay 锁，
+        // 起点与第一个实时 chunk 之间无缝无重。读线程已关表时 `register` 返回已断开的
+        // 接收端——不论会话此刻在哪张表里。
+        let replay = stream
+            .replay_buffer
             .lock()
             .map_err(|_| anyhow!("replay_buffer lock poisoned"))?;
-        // dead 会话不会再有输出：发送端当场丢掉，`events` 立即断开。
-        let (_, events) = mpsc::sync_channel(1);
-        Ok(Some(Subscription {
-            start: subscription_start(&replay, from_seq),
-            events,
+        let start = subscription_start(&replay, from_seq);
+        let events = output_subscribe::register(&stream.subscribers, capacity);
+        Ok(Some(Subscription { start, events }))
+    }
+
+    /// 订阅要用的 replay 与订阅表：输出句柄表 → 活跃会话 → dead_buffers（懒清理过期）。
+    ///
+    /// 查找顺序配合 kill（先摘 `sessions` 再 `bury`）与 `bury`（先插 dead 再摘句柄）：
+    /// 起过读线程的会话在摘表到 bury 之间仍在句柄表里，bury 之后在 dead 里。
+    fn find_output_stream(&self, session_id: &str) -> Result<Option<OutputStream>> {
+        let streaming = self
+            .output_streams
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session_id)
+            .cloned();
+        if streaming.is_some() {
+            return Ok(streaming);
+        }
+        // 已登记、读线程还没起（或测试里不起线程的会话）。
+        let live = self
+            .sessions
+            .lock()
+            .map_err(|_| anyhow!("sessions lock poisoned"))?
+            .get(session_id)
+            .map(|session| OutputStream {
+                replay_buffer: Arc::clone(&session.replay_buffer),
+                subscribers: Arc::clone(&session.subscribers),
+            });
+        if live.is_some() {
+            return Ok(live);
+        }
+        let mut dead = self
+            .dead_buffers
+            .lock()
+            .map_err(|_| anyhow!("dead_buffers lock poisoned"))?;
+        dead.retain(|_, entry| entry.is_fresh());
+        Ok(dead.get(session_id).map(|entry| OutputStream {
+            replay_buffer: Arc::clone(&entry.replay_buffer),
+            subscribers: Arc::clone(&entry.subscribers),
         }))
     }
 

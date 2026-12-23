@@ -132,7 +132,7 @@ impl TestSession {
             last_output_at: Arc::new(Mutex::new(Instant::now())),
             cancelled: Arc::new(AtomicBool::new(false)),
             output_buffer: Arc::new(Mutex::new(OutputBuffer::new(10, 1024))),
-            replay_buffer: Arc::new(Mutex::new(ReplayBuffer::new(1024))),
+            replay_buffer: Arc::new(Mutex::new(ReplayBuffer::new_for_test(1024))),
             output_flow: Arc::new(OutputFlowGate::new()),
             reader_watch: Arc::new(ReaderIoWatch::new()),
             subscribers: Arc::default(),

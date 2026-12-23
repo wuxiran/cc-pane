@@ -40,7 +40,8 @@ fn suppressed_sessions_are_excluded_from_output_persistence() {
                 id.to_string(),
                 DeadBufferEntry {
                     output_buffer: buffer(line),
-                    replay_buffer: Arc::new(Mutex::new(ReplayBuffer::new(1024))),
+                    replay_buffer: Arc::new(Mutex::new(ReplayBuffer::new_for_test(1024))),
+                    subscribers: Arc::default(),
                     created_at: Instant::now(),
                     exit_code: Arc::new(Mutex::new(Some(1))),
                     pid: None,
@@ -2973,8 +2974,8 @@ fn store_session_checkpoint_reaches_live_and_missing_sessions() {
         let sessions = service.host.lock_sessions().expect("sessions lock");
         let session = sessions.get("session-cp").expect("installed session");
         let mut replay = session.replay_buffer.lock().expect("replay lock");
-        replay.push("hello");
-        replay.epoch
+        replay.push_for_test("hello");
+        replay.epoch()
     };
 
     let outcome = service
@@ -3026,17 +3027,18 @@ fn store_session_checkpoint_reaches_live_and_missing_sessions() {
 #[test]
 fn checkpoint_methods_reach_dead_buffers() {
     let (service, _temp_dir) = terminal_service_for_test();
-    let replay_buffer = Arc::new(Mutex::new(ReplayBuffer::new(1024)));
+    let replay_buffer = Arc::new(Mutex::new(ReplayBuffer::new_for_test(1024)));
     let epoch = {
         let mut replay = replay_buffer.lock().expect("replay lock");
-        replay.push("bye");
-        replay.epoch
+        replay.push_for_test("bye");
+        replay.epoch()
     };
     service.host.lock_dead_buffers().insert(
         "session-dead".to_string(),
         DeadBufferEntry {
             output_buffer: Arc::new(Mutex::new(OutputBuffer::new(10, 1024))),
             replay_buffer,
+            subscribers: Arc::default(),
             created_at: Instant::now(),
             exit_code: Arc::new(Mutex::new(Some(0))),
             pid: None,
@@ -3071,7 +3073,7 @@ fn checkpoint_methods_reach_dead_buffers() {
 
 fn test_checkpoint(replay: &ReplayBuffer, anchor_seq: u64) -> TerminalCheckpoint {
     TerminalCheckpoint {
-        checkpoint_epoch: replay.epoch,
+        checkpoint_epoch: replay.epoch(),
         anchor_seq,
         snapshot_ansi: "PHOTO".to_string(),
         buffer_mode: TerminalBufferMode::Normal,
@@ -3093,19 +3095,19 @@ fn sessions_needing_checkpoint_scans_active_sessions_only() {
         let sessions = service.host.lock_sessions().expect("sessions lock");
         let hot = sessions.get("session-hot").expect("hot session");
         let mut replay = hot.replay_buffer.lock().expect("replay lock");
-        replay.push("base");
+        replay.push_for_test("base");
         let cp = test_checkpoint(&replay, 4);
         assert_eq!(
-            replay.store_checkpoint(cp),
+            replay.store_checkpoint_for_test(cp),
             StoreCheckpointOutcome::Accepted { anchor_seq: 4 }
         );
-        replay.push("lots-of-new-bytes");
+        replay.push_for_test("lots-of-new-bytes");
         // cold：有输出但没有照片 → 不该被催。
         let cold = sessions.get("session-cold").expect("cold session");
         cold.replay_buffer
             .lock()
             .expect("cold replay lock")
-            .push("plenty of output without a photo");
+            .push_for_test("plenty of output without a photo");
     }
 
     assert_eq!(
@@ -3131,13 +3133,13 @@ fn sessions_needing_checkpoint_threshold_is_strictly_greater() {
         let sessions = service.host.lock_sessions().expect("sessions lock");
         let session = sessions.get("session-1").expect("session");
         let mut replay = session.replay_buffer.lock().expect("replay lock");
-        replay.push("base");
+        replay.push_for_test("base");
         let cp = test_checkpoint(&replay, 4);
         assert_eq!(
-            replay.store_checkpoint(cp),
+            replay.store_checkpoint_for_test(cp),
             StoreCheckpointOutcome::Accepted { anchor_seq: 4 }
         );
-        replay.push("abc"); // 锚点之后恰好 3 字节
+        replay.push_for_test("abc"); // 锚点之后恰好 3 字节
     }
 
     assert!(

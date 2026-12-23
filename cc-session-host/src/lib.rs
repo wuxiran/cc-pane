@@ -45,7 +45,7 @@ pub use output_flow::{OutputFlowDiagnostics, OutputFlowGate};
 pub use output_observer::{ObserverCtx, OutputObserver};
 pub use output_sink::OutputSink;
 pub use output_subscribe::{
-    OutputSubscribers, Subscription, SubscriptionEvent, SubscriptionStart,
+    OutputSubscribers, Subscription, SubscriptionEvent, SubscriptionEvents, SubscriptionStart,
     SUBSCRIPTION_QUEUE_CAPACITY,
 };
 pub use plain_output::OutputBuffer;
