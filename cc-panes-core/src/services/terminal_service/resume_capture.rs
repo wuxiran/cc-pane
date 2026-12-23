@@ -3,6 +3,7 @@
 use super::cursor_chat_capture::{CursorChatCapture, CursorChatCaptureContext};
 use super::freehand_session_capture::{self, FreehandSessionCaptureContext};
 use super::osc_resume_capture::{OscCaptureContext, OscResumeCapture};
+use super::output_observer::{ObserverCtx, OutputObserver};
 use crate::events::EventEmitter;
 use cc_cli_adapters::{ResumeIdStrategy, SessionStore};
 use std::path::PathBuf;
@@ -51,6 +52,15 @@ fn capture_plan(strategy: ResumeIdStrategy, runtime_kind: &str, resuming: bool) 
         | ResumeIdStrategy::HookReport { .. }
         | ResumeIdStrategy::SessionIndex { .. }
         | ResumeIdStrategy::Unsupported => CapturePlan::default(),
+    }
+}
+
+/// 标题捕获挂在 PTY 读线程上，排在所有 observer 最前（与拆分前内联位置一致）。
+impl OutputObserver for OscResumeCapture {
+    fn on_chunk(&mut self, ctx: &ObserverCtx<'_>, text: &str) {
+        ctx.stage("osc-capture");
+        // Codex OSC 标题捕获（done 后仅一次原子读，开销可忽略）
+        self.scan(text);
     }
 }
 

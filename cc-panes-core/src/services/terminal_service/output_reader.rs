@@ -1,4 +1,4 @@
-//! 读取线程：读 PTY 输出，解码后写入缓冲、识别状态信号，再交给合批线程。
+//! 读取线程（宿主）：读 PTY 输出、解码，依次交给业务 observer，再写入缓冲并交给合批线程。
 
 use super::*;
 
@@ -16,8 +16,7 @@ pub(super) struct OutputReader {
     pub(super) replay_buffer: Arc<Mutex<ReplayBuffer>>,
     pub(super) output_flow: Arc<OutputFlowGate>,
     pub(super) watch: Arc<ReaderIoWatch>,
-    pub(super) osc_capture: Option<osc_resume_capture::OscResumeCapture>,
-    /// 业务 observer，按注册顺序在 OSC 标题捕获之后逐 chunk 调用：
+    /// 业务 observer，按注册顺序逐 chunk 调用：
     /// `on_chunk` 在 replay push 之前，`after_send` 在交给合批线程之后。
     pub(super) observers: Vec<Box<dyn output_observer::OutputObserver>>,
     #[cfg(windows)]
@@ -42,7 +41,6 @@ impl OutputReader {
             replay_buffer: read_replay_buffer,
             output_flow: read_output_flow,
             watch: read_watch,
-            mut osc_capture,
             mut observers,
             #[cfg(windows)]
             disable_sanitize,
@@ -150,14 +148,9 @@ impl OutputReader {
                         break;
                     }
 
-                    read_watch.processing("osc-capture");
-                    // Codex OSC 标题捕获（done 后仅一次原子读，开销可忽略）
-                    if let Some(capture) = osc_capture.as_mut() {
-                        capture.scan(&data);
-                    }
-
                     let observer_ctx = output_observer::ObserverCtx::new(&sid, &read_watch);
-                    // 终端模式（paste_ready）、OSC 状态信号、状态推断：必须先于 replay push / 发送。
+                    // 会话 id 标题捕获、终端模式（paste_ready）、OSC 状态信号、状态推断：
+                    // 必须先于 replay push / 发送。
                     output_observer::dispatch_chunk(&mut observers, &observer_ctx, &data);
 
                     // 追加到原始 VT 回放缓冲区，并取 push 后的 pushed_seq 作为

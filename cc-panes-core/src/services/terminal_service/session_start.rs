@@ -50,6 +50,8 @@ pub(super) struct ReaderObserverInputs<'a> {
     pub(super) output_flow: &'a Arc<OutputFlowGate>,
     pub(super) writer_tx: &'a mpsc::SyncSender<WriterCommand>,
     pub(super) ssh_auth_runtime: Option<&'a Arc<Mutex<SshAuthRuntime>>>,
+    /// 会话 id 标题捕获（适配器声明 TerminalTitle 时才有）。
+    pub(super) osc_capture: Option<osc_resume_capture::OscResumeCapture>,
     pub(super) runtime_kind: &'a str,
     pub(super) wsl_distro: Option<&'a str>,
 }
@@ -268,6 +270,7 @@ impl TerminalService {
     }
 
     /// 读线程 observer，顺序即调用顺序（与拆分前内联代码的执行顺序一致）：
+    /// 0. 会话 id 标题捕获（OscResumeCapture，可选）
     /// 1. 终端模式 → paste_ready（必须先于 replay push / 发送）
     /// 2. OSC 状态 / 进度信号
     /// 3. SSH 自动应答：`on_chunk` 只做纯函数归一化，`after_send` 才应答
@@ -279,26 +282,28 @@ impl TerminalService {
         inputs: ReaderObserverInputs<'_>,
     ) -> Vec<Box<dyn output_observer::OutputObserver>> {
         let cli_id = inputs.cli_tool.as_id();
-        let mut observers: Vec<Box<dyn output_observer::OutputObserver>> = vec![
-            Box::new(signal_observers::TerminalModeObserver::new(
-                inputs.paste_ready.clone(),
-            )),
-            Box::new(signal_observers::OscStateObserver::new(
-                osc_state_detect::Osc7501Scope::for_cli_tool(&self.cli_registry, cli_id),
-                self.state_machine.clone(),
-                signal_observers::OscFallbackInputs {
-                    status: inputs.status.clone(),
-                    hook_updated_at: inputs.hook_updated_at.clone(),
-                    notifier: inputs.notifier.clone(),
-                    reports_turns: self
-                        .cli_registry
-                        .get(cli_id)
-                        .is_some_and(|adapter| adapter.terminal_state().is_some()),
-                },
-                Arc::clone(&self.osc_progress_store),
-                Arc::clone(&self.status_source_store),
-            )),
-        ];
+        let mut observers: Vec<Box<dyn output_observer::OutputObserver>> = Vec::new();
+        if let Some(capture) = inputs.osc_capture {
+            observers.push(Box::new(capture));
+        }
+        observers.push(Box::new(signal_observers::TerminalModeObserver::new(
+            inputs.paste_ready.clone(),
+        )));
+        observers.push(Box::new(signal_observers::OscStateObserver::new(
+            osc_state_detect::Osc7501Scope::for_cli_tool(&self.cli_registry, cli_id),
+            self.state_machine.clone(),
+            signal_observers::OscFallbackInputs {
+                status: inputs.status.clone(),
+                hook_updated_at: inputs.hook_updated_at.clone(),
+                notifier: inputs.notifier.clone(),
+                reports_turns: self
+                    .cli_registry
+                    .get(cli_id)
+                    .is_some_and(|adapter| adapter.terminal_state().is_some()),
+            },
+            Arc::clone(&self.osc_progress_store),
+            Arc::clone(&self.status_source_store),
+        )));
         if let Some(runtime) = inputs.ssh_auth_runtime {
             observers.push(Box::new(ssh_auth_observer::SshAuthObserver::new(
                 runtime.clone(),
@@ -440,6 +445,7 @@ impl TerminalService {
             output_flow: &output_flow,
             writer_tx: &writer_tx,
             ssh_auth_runtime: ssh_auth_runtime.as_ref(),
+            osc_capture,
             runtime_kind,
             wsl_distro: wsl_distro.as_deref(),
         });
@@ -456,7 +462,6 @@ impl TerminalService {
             replay_buffer: replay_buffer.clone(),
             output_flow: output_flow.clone(),
             watch: reader_watch.clone(),
-            osc_capture,
             observers,
             #[cfg(windows)]
             disable_sanitize,
