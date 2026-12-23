@@ -16,6 +16,7 @@ import "../workbench.css";
 import { useTranslation } from "react-i18next";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { cardSize, childSlot, nextFarMode, translate, type XY } from "@/lib/workbench/canvasLayout";
+import type { CanvasSearchResult } from "@/lib/workbench/canvasSearch";
 import { commonZone, moveZone, rebindAfterMove, resizeZone, zoneAt, type CanvasSheet } from "@/lib/workbench/canvasBook";
 import type { TaskThread } from "@/types/workbench";
 import { TaskCardNode } from "./TaskCardNode";
@@ -47,7 +48,8 @@ export interface WorkbenchCanvasProps extends ForwardedHandlers {
   actions: CanvasActions;
   now: number;
   /** 搜索命中；null = 没在搜索 */
-  matches: ReadonlySet<string> | null;
+  /** 搜索命中（卡片 / 区域 / 区域框）；null = 没在搜索 */
+  matches: CanvasSearchResult | null;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string | null) => void;
   /** 飞到某张卡（nonce 变化即触发） */

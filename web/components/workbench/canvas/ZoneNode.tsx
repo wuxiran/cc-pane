@@ -2,7 +2,9 @@ import { memo } from "react";
 import type { Node, NodeProps } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
+import { cn } from "@/lib/utils";
 import type { ZoneKind } from "@/lib/workbench/zoning";
+import { SEARCH_HIT_COLOR } from "../stateStyle";
 
 export interface ZoneData extends Record<string, unknown> {
   label: string;
@@ -10,6 +12,8 @@ export interface ZoneData extends Record<string, unknown> {
   kind?: ZoneKind;
   count: number;
   far: boolean;
+  /** 搜索命中这个区域名：彩色实线框 */
+  searchHit?: boolean;
   /** 在这个工作空间新建平行任务（同工作空间、无父任务）；缺省不显示「+」 */
   onNewTask?: () => void;
 }
@@ -22,8 +26,19 @@ function ZoneNodeImpl({ data, width, height }: NodeProps<ZoneNodeType>) {
   return (
     <div
       data-testid="workbench-zone"
-      className="pointer-events-none relative rounded-xl border border-dashed border-[var(--app-border)]"
-      style={{ width, height, background: "color-mix(in srgb, var(--app-hover) 40%, transparent)" }}
+      data-search-hit={data.searchHit || undefined}
+      className={cn(
+        "pointer-events-none relative rounded-xl",
+        data.searchHit ? "border-2 border-solid" : "border border-dashed border-[var(--app-border)]",
+      )}
+      style={{
+        width,
+        height,
+        background: data.searchHit
+          ? `color-mix(in srgb, ${SEARCH_HIT_COLOR} 8%, transparent)`
+          : "color-mix(in srgb, var(--app-hover) 40%, transparent)",
+        borderColor: data.searchHit ? SEARCH_HIT_COLOR : undefined,
+      }}
     >
       <div className="workbench-zone-handle pointer-events-auto absolute left-0 right-0 top-0 flex h-[30px] cursor-grab items-center gap-2 px-3 active:cursor-grabbing">
         {data.kind !== "none" && (
