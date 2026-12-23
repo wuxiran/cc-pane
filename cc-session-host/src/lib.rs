@@ -30,6 +30,7 @@ mod plain_output;
 mod replay;
 mod session;
 mod session_host;
+mod spawn_source;
 mod writer;
 
 /// 消费端按 seq 去重 / 判缝的游标（对外仍经 `services::terminal_output_cursor` 访问）。
@@ -45,6 +46,7 @@ pub use plain_output::OutputBuffer;
 pub use replay::live_replay_max_bytes;
 pub use session::{ExitCodeSlot, FlowMode, HostIo, HostSession};
 pub use session_host::{HostSessionsGuard, SessionHost, SpawnSpec, StartThreadsError};
+pub use spawn_source::SpawnSource;
 pub use writer::{
     spawn_terminal_writer, summarize_input_bytes, write_via_writer_tx, WriterCommand,
 };

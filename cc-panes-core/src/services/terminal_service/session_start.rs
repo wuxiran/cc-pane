@@ -113,8 +113,44 @@ fn rollout_cwds(scope: &LaunchScope<'_>, wsl_rollout_cwd: Option<&str>) -> Vec<S
     }
 }
 
+/// 会话进程的来源与流控模式（[`TerminalService::spawn_session_process`] 交给宿主）。
+///
+/// - SSH：`Prespawned`（ssh2 channel 自己实现了 `PtyProcess`）+ `FlowMode::Disabled`。
+///   SSH 会话不参与生产者暂停：同主机多终端共享一个 ssh2 Session，停读一个
+///   channel 会阻塞共享传输拖垮其他终端；且 keepalive 只在 read() 的 WouldBlock
+///   分支里发（15s），park 超时即掉线。改由有界通道整段丢弃 + desync 兜底。
+/// - 本机：`Local` + `FlowMode::Park`。cwd 闸门在这里先做（与 `crate::pty::spawn_pty`
+///   同一道校验）：带错误码的 `AppError` 只能在 core 生成，宿主只调 `cc_pty::spawn_pty`。
+fn session_spawn_source(
+    ssh_connection_service: &SshConnectionService,
+    ssh: Option<&SshConnectionInfo>,
+    ssh_remote_command: Option<&(String, Vec<(String, String)>)>,
+    config: PtyConfig,
+) -> Result<(SpawnSource, FlowMode)> {
+    match (ssh, ssh_remote_command) {
+        (Some(connection), Some((remote_command, secret_env))) => {
+            let spawned = spawn_ssh_terminal(
+                ssh_connection_service,
+                SshTerminalConfig {
+                    connection,
+                    remote_command,
+                    secret_env,
+                    cols: config.cols,
+                    rows: config.rows,
+                },
+            )?;
+            Ok((SpawnSource::Prespawned(spawned), FlowMode::Disabled))
+        }
+        _ => {
+            crate::utils::validate_spawn_cwd(&config.cwd).map_err(anyhow::Error::new)?;
+            Ok((SpawnSource::Local(config), FlowMode::Park))
+        }
+    }
+}
+
 impl TerminalService {
-    /// 启动终端进程；失败时清理本次会话写下的 MCP 配置。
+    /// 启动终端进程（经宿主），连同该会话的流控模式一起返回；失败时清理本次会话写下的
+    /// MCP 配置。
     pub(super) fn spawn_session_process(
         &self,
         scope: &LaunchScope<'_>,
@@ -123,22 +159,16 @@ impl TerminalService {
         config: PtyConfig,
         command_for_log: &str,
         cwd_for_log: &str,
-    ) -> Result<crate::pty::PtySpawnResult> {
+    ) -> Result<(crate::pty::PtySpawnResult, FlowMode)> {
         let LaunchScope { ssh, .. } = *scope;
         let launch_claude = scope.cli_tool != CliTool::None;
-        let spawn_attempt = match (ssh, ssh_remote_command) {
-            (Some(connection), Some((remote_command, secret_env))) => spawn_ssh_terminal(
-                &self.ssh_connection_service,
-                SshTerminalConfig {
-                    connection,
-                    remote_command,
-                    secret_env,
-                    cols: config.cols,
-                    rows: config.rows,
-                },
-            ),
-            _ => spawn_pty(config),
-        };
+        let spawn_attempt = session_spawn_source(
+            &self.ssh_connection_service,
+            ssh,
+            ssh_remote_command,
+            config,
+        )
+        .and_then(|(source, flow)| Ok((self.host.spawn_process(source)?, flow)));
         match spawn_attempt {
             Ok(result) => {
                 info!(
@@ -225,7 +255,7 @@ impl TerminalService {
         session_id: &str,
         cols: u16,
         rows: u16,
-        is_ssh_session: bool,
+        flow: FlowMode,
     ) -> SessionIo {
         let status = Arc::new(Mutex::new(SessionStatus::Active));
         let hook_updated_at = Arc::new(Mutex::new(None));
@@ -233,17 +263,7 @@ impl TerminalService {
         // 不该在 attach/desync 重建时被 8MB 的硬编码窗口白白截史。
         let replay_max_bytes =
             live_replay_max_bytes(self.settings_service.get_settings().terminal.scrollback);
-        let host = HostIo::new(
-            session_id,
-            cols,
-            rows,
-            replay_max_bytes,
-            if is_ssh_session {
-                FlowMode::Disabled
-            } else {
-                FlowMode::Park
-            },
-        );
+        let host = HostIo::new(session_id, cols, rows, replay_max_bytes, flow);
         let paste_ready = Arc::new(AtomicBool::new(false));
         SessionIo {
             host,
@@ -569,3 +589,7 @@ impl TerminalService {
         exit_hooks
     }
 }
+
+#[cfg(test)]
+#[path = "session_start_tests.rs"]
+mod tests;
