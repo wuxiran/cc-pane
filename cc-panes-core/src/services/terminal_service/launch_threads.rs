@@ -47,10 +47,8 @@ impl Drop for LaunchThreadGuard<'_> {
             }
         }
         self.service
-            .input_mutexes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.session_id);
+            .host
+            .remove_input_lock_recover(&self.session_id);
         if let Err(error) = self.process.kill() {
             error!(%error, session_id = %self.session_id, "failed-launch child kill failed");
         }

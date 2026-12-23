@@ -49,14 +49,12 @@ fn session_retire_hook_removes_both_halves_and_keeps_dead_buffer() {
     install(&service, "retired");
     install(&service, "other");
     let mut hook = exit_hook::SessionRetireHook {
-        sessions: Arc::clone(&service.sessions),
+        host: Arc::clone(&service.host),
         session_meta: Arc::clone(&service.session_meta),
-        dead_buffers: Arc::clone(&service.dead_buffers),
-        input_mutexes: Arc::clone(&service.input_mutexes),
     };
-    exit_hook::ExitHook::after_exit_event(
+    ExitHook::after_exit_event(
         &mut hook,
-        &exit_hook::ExitCtx {
+        &ExitCtx {
             session_id: "retired",
             pid: 7,
             waited_exit_code: Some(0),
@@ -65,7 +63,7 @@ fn session_retire_hook_removes_both_halves_and_keeps_dead_buffer() {
     );
     assert_eq!(table_sizes(&service), (1, 1));
     assert!(service.lock_session_tables_recover().get("other").is_some());
-    assert!(service.dead_buffers.lock().unwrap().contains_key("retired"));
+    assert!(service.host.lock_dead_buffers().contains_key("retired"));
 }
 
 #[test]

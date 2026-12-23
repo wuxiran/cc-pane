@@ -1,32 +1,52 @@
 //! 读取线程（宿主）：读 PTY 输出、解码，依次交给业务 observer，再写入缓冲并交给合批线程。
 
-use super::*;
+use super::output_decode::{decode_terminal_output, utf8_safe_process};
+#[cfg(windows)]
+use super::output_decode::{sanitize_windows_output, WindowsOutputSanitizeState};
+use super::output_flow::{
+    OutputFlowGate, ParkOutcome, FAILSAFE_TIMEOUTS_BEFORE_DESYNC, PRODUCER_PAUSE_FAILSAFE,
+};
+use super::output_observer;
+use super::output_sink::OutputSink;
+use super::plain_output::OutputBuffer;
+use super::replay::ReplayBuffer;
+use super::writer::WriterCommand;
+use cc_pty::ReaderIoWatch;
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Instant;
+use tracing::{info, warn};
 
-pub(super) struct OutputReader {
-    pub(super) session_id: String,
-    pub(super) reader: Box<dyn Read + Send>,
-    pub(super) batch_tx: mpsc::SyncSender<(String, Option<u64>)>,
+/// PTY reader → 合批线程的有界通道容量（B-1）。与 WS 层对齐
+/// （`ws_emitter.rs` SESSION_CHANNEL_CAPACITY = 256）。生产者暂停是主机制，
+/// 这里只在闸门被关掉 / 对端无回执能力 / 洪流快过闸门时兜底。
+pub const OUTPUT_BATCH_CHANNEL_CAPACITY: usize = 256;
+
+pub struct OutputReader {
+    pub session_id: String,
+    pub reader: Box<dyn Read + Send>,
+    pub batch_tx: mpsc::SyncSender<(String, Option<u64>)>,
     /// 读线程活着就持有一份写端：写线程（及其 PTY 写句柄）的寿命至少延续到
     /// 读线程退出，与 observer 拆分前一致（不论是否 SSH）。
-    pub(super) writer_tx: mpsc::SyncSender<WriterCommand>,
+    pub writer_tx: mpsc::SyncSender<WriterCommand>,
     /// 输出流事件（目前只有 desync）走 sink。
-    pub(super) sink: Arc<dyn output_sink::OutputSink>,
-    pub(super) cancelled: Arc<AtomicBool>,
-    pub(super) output_buffer: Arc<Mutex<OutputBuffer>>,
-    pub(super) replay_buffer: Arc<Mutex<ReplayBuffer>>,
-    pub(super) output_flow: Arc<OutputFlowGate>,
-    pub(super) watch: Arc<ReaderIoWatch>,
+    pub sink: Arc<dyn OutputSink>,
+    pub cancelled: Arc<AtomicBool>,
+    pub output_buffer: Arc<Mutex<OutputBuffer>>,
+    pub replay_buffer: Arc<Mutex<ReplayBuffer>>,
+    pub output_flow: Arc<OutputFlowGate>,
+    pub watch: Arc<ReaderIoWatch>,
     /// 业务 observer，按注册顺序逐 chunk 调用：
     /// `on_chunk` 在 replay push 之前，`after_send` 在交给合批线程之后。
-    pub(super) observers: Vec<Box<dyn output_observer::OutputObserver>>,
+    pub observers: Vec<Box<dyn output_observer::OutputObserver>>,
     #[cfg(windows)]
-    pub(super) disable_sanitize: bool,
+    pub disable_sanitize: bool,
 }
 
 impl OutputReader {
-    pub(super) fn spawn(self) -> Result<std::thread::JoinHandle<()>> {
-        crate::pty::thread::spawn_named("cc-panes-pty-reader", move || self.run())
-            .map_err(|error| launch_threads::spawn_error("reader", error))
+    pub fn spawn(self) -> std::io::Result<std::thread::JoinHandle<()>> {
+        cc_pty::thread::spawn_named("cc-panes-pty-reader", move || self.run())
     }
 
     fn run(self) {

@@ -2,8 +2,8 @@
 
 use super::cursor_chat_capture::{CursorChatCapture, CursorChatCaptureContext};
 use super::freehand_session_capture::{self, FreehandSessionCaptureContext};
+use super::host::{ObserverCtx, OutputObserver};
 use super::osc_resume_capture::{OscCaptureContext, OscResumeCapture};
-use super::output_observer::{ObserverCtx, OutputObserver};
 use crate::events::EventEmitter;
 use cc_cli_adapters::{ResumeIdStrategy, SessionStore};
 use std::path::PathBuf;

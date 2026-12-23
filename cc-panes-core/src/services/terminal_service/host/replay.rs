@@ -1,38 +1,43 @@
 //! 重放缓冲：输出分段、尺寸标记与检查点。
 
-use super::*;
+use crate::models::{
+    StoreCheckpointOutcome, TerminalBufferMode, TerminalCheckpoint, TerminalDeltaResize,
+    TerminalGeometry, TerminalRecoverySnapshot, TerminalReplaySnapshot,
+};
+use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 
 /// attach-existing 时用于重建终端画面的原始 VT 回放缓冲区
-pub(super) struct ReplayBuffer {
-    pub(super) chunks: VecDeque<String>,
-    pub(super) total_bytes: usize,
-    pub(super) max_bytes: usize,
-    pub(super) buffer_mode: TerminalBufferMode,
+pub struct ReplayBuffer {
+    pub chunks: VecDeque<String>,
+    pub total_bytes: usize,
+    pub max_bytes: usize,
+    pub buffer_mode: TerminalBufferMode,
     /// checkpoint 世代：创建时生成，daemon 重启 / 会话重建后必不相同，
     /// 用于拒收旧世代照片（评审修订 2 的第四拒收态）。
-    pub(super) epoch: u64,
+    pub epoch: u64,
     /// 会话起点以来累计推入的 raw 字节数（seq 记账，只增不减）。
-    pub(super) pushed_seq: u64,
+    pub pushed_seq: u64,
     /// 窗口起点 seq：front-drop 丢弃 chunk 时前移被丢字节数。
     /// 不变式：`pushed_seq - window_start_seq == total_bytes`。
-    pub(super) window_start_seq: u64,
+    pub window_start_seq: u64,
     /// 前端上传的画面照片（M3b-1 只存不裁剪；锚定裁剪属 M3b-4）。
-    pub(super) checkpoint: Option<TerminalCheckpoint>,
+    pub checkpoint: Option<TerminalCheckpoint>,
     /// PTY 尺寸变更记录（seq = 变更时的 pushed_seq），按 seq 升序。
     /// 保留「≤ window_start_seq 的最后一条」作窗口起点尺寸，更早的随淘汰裁掉。
-    pub(super) geometry_marks: VecDeque<GeometryMark>,
+    pub geometry_marks: VecDeque<GeometryMark>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct GeometryMark {
-    pub(super) seq: u64,
-    pub(super) cols: u16,
-    pub(super) rows: u16,
+pub struct GeometryMark {
+    pub seq: u64,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// 生成 ReplayBuffer 的 checkpoint epoch：UNIX 毫秒 << 16 | 进程内单调计数低位。
 /// 同进程内连续创建（同毫秒）靠低位区分；跨进程（daemon 重启）靠时间戳区分。
-pub(super) fn generate_checkpoint_epoch() -> u64 {
+pub fn generate_checkpoint_epoch() -> u64 {
     use std::sync::atomic::AtomicU64;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let millis = std::time::SystemTime::now()
@@ -43,22 +48,8 @@ pub(super) fn generate_checkpoint_epoch() -> u64 {
     (millis << 16) | low
 }
 
-/// 读取终端输出的返回类型
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionOutput {
-    pub session_id: String,
-    pub lines: Vec<String>,
-    /// True only with an OS wait result, never a hook's synthetic Exited status.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exited: Option<bool>,
-    /// True only after a persisted output file was successfully read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retained: Option<bool>,
-}
-
 impl ReplayBuffer {
-    pub(super) fn new(max_bytes: usize) -> Self {
+    pub fn new(max_bytes: usize) -> Self {
         Self {
             chunks: VecDeque::new(),
             total_bytes: 0,
@@ -73,7 +64,7 @@ impl ReplayBuffer {
     }
 
     /// 记录 PTY 尺寸：之后推入的字节按此尺寸渲染。同 seq 的连续 resize 只留最后一次。
-    pub(super) fn record_geometry(&mut self, cols: u16, rows: u16) {
+    pub fn record_geometry(&mut self, cols: u16, rows: u16) {
         if let Some(last) = self.geometry_marks.back_mut() {
             if last.cols == cols && last.rows == rows {
                 return;
@@ -93,7 +84,7 @@ impl ReplayBuffer {
     }
 
     /// 改写末条后若与前一条同尺寸则合并，保持「相邻记录尺寸不同」。
-    pub(super) fn dedupe_last_geometry(&mut self) {
+    pub fn dedupe_last_geometry(&mut self) {
         let len = self.geometry_marks.len();
         if len >= 2 {
             let (prev, last) = (self.geometry_marks[len - 2], self.geometry_marks[len - 1]);
@@ -104,7 +95,7 @@ impl ReplayBuffer {
     }
 
     /// 窗口起点前移后丢掉已无用的尺寸记录，只留起点处生效的那条。
-    pub(super) fn prune_geometry_marks(&mut self) {
+    pub fn prune_geometry_marks(&mut self) {
         while self.geometry_marks.len() >= 2 && self.geometry_marks[1].seq <= self.window_start_seq
         {
             self.geometry_marks.pop_front();
@@ -113,7 +104,7 @@ impl ReplayBuffer {
 
     /// delta（从 start_seq 起的保留字节拼接串）的起点尺寸与窗口内 resize 点。
     /// offset 按 UTF-16 码元计，直接对应前端 JS 字符串下标。
-    pub(super) fn delta_geometry_from(
+    pub fn delta_geometry_from(
         &self,
         start_seq: u64,
     ) -> (Option<TerminalGeometry>, Vec<TerminalDeltaResize>) {
@@ -156,7 +147,7 @@ impl ReplayBuffer {
         (start, resizes)
     }
 
-    pub(super) fn push(&mut self, data: &str) {
+    pub fn push(&mut self, data: &str) {
         if data.is_empty() {
             return;
         }
@@ -171,13 +162,13 @@ impl ReplayBuffer {
         self.evict_front();
     }
 
-    pub(super) fn shrink(&mut self, max_bytes: usize) {
+    pub fn shrink(&mut self, max_bytes: usize) {
         self.max_bytes = max_bytes;
         self.evict_front();
     }
 
     /// front-drop 淘汰到 max_bytes 以内，同步前移窗口起点并复查照片有效性。
-    pub(super) fn evict_front(&mut self) {
+    pub fn evict_front(&mut self) {
         while self.total_bytes > self.max_bytes {
             let Some(front) = self.chunks.pop_front() else {
                 break;
@@ -198,7 +189,7 @@ impl ReplayBuffer {
 
     /// 存储前端上传的画面照片。校验顺序：too-large → epoch → stale → gap → future。
     /// 本批不裁剪 chunks（锚定裁剪属 M3b-4）。
-    pub(super) fn store_checkpoint(&mut self, cp: TerminalCheckpoint) -> StoreCheckpointOutcome {
+    pub fn store_checkpoint(&mut self, cp: TerminalCheckpoint) -> StoreCheckpointOutcome {
         if cp.snapshot_ansi.len() > CHECKPOINT_SNAPSHOT_MAX_BYTES {
             return StoreCheckpointOutcome::RejectedTooLarge;
         }
@@ -232,7 +223,7 @@ impl ReplayBuffer {
     /// 裁掉「整段位于 anchor 之前」的 chunks（起点 seq 与终点 seq 都 ≤ anchor）。
     /// 与 evict_front 的容量淘汰共用 window_start_seq 记账；不会裁过 anchor，
     /// 照片经本函数永不失效。
-    pub(super) fn trim_before_anchor(&mut self, anchor_seq: u64) {
+    pub fn trim_before_anchor(&mut self, anchor_seq: u64) {
         while let Some(front) = self.chunks.front() {
             let front_end = self.window_start_seq + front.len() as u64;
             if front_end > anchor_seq {
@@ -253,7 +244,7 @@ impl ReplayBuffer {
 
     /// 是否需要催前端补拍：有效照片存在且 anchor 之后已积累超过阈值的新字节。
     /// **无照片（或照片已失效）不催**——首拍由前端边沿触发（M3b-2 补拍语义）。
-    pub(super) fn needs_checkpoint(&self, threshold_bytes: u64) -> bool {
+    pub fn needs_checkpoint(&self, threshold_bytes: u64) -> bool {
         match self.checkpoint.as_ref() {
             Some(cp)
                 if cp.checkpoint_epoch == self.epoch && cp.anchor_seq >= self.window_start_seq =>
@@ -266,7 +257,7 @@ impl ReplayBuffer {
 
     /// 结构化恢复快照：有效照片时 photo + anchor 之后的保留字节作 delta；
     /// 无照片或已失效时 checkpoint: None + delta = 全窗口拼接（等价 snapshot().data）。
-    pub(super) fn recovery_snapshot(&self) -> TerminalRecoverySnapshot {
+    pub fn recovery_snapshot(&self) -> TerminalRecoverySnapshot {
         let valid_checkpoint = self.checkpoint.as_ref().filter(|cp| {
             cp.checkpoint_epoch == self.epoch && cp.anchor_seq >= self.window_start_seq
         });
@@ -293,7 +284,7 @@ impl ReplayBuffer {
     /// 按序拼接「起点 seq ≥ anchor」的 chunk。push 以 chunk 为单位、seq 按 chunk
     /// 累加，前端见到的任何 endSeq 必落 chunk 边界；anchor 落在 chunk 中间理论
     /// 不该发生，按保守整段包含（重复优于丢字）并在 debug_assert 里抓。
-    pub(super) fn concat_chunks_from(&self, anchor_seq: u64) -> String {
+    pub fn concat_chunks_from(&self, anchor_seq: u64) -> String {
         let mut seq = self.window_start_seq;
         let mut delta = String::new();
         for chunk in &self.chunks {
@@ -312,7 +303,7 @@ impl ReplayBuffer {
         delta
     }
 
-    pub(super) fn snapshot(&self) -> TerminalReplaySnapshot {
+    pub fn snapshot(&self) -> TerminalReplaySnapshot {
         // 锚定裁剪后（M3b-4）旧端点必须仍返回完整画面：photo + 保留字节拼接串。
         // 两张照片之间拼接串保持前缀增长；photo rebase 时轮询差分走一次
         // desync（M3b-0 已修好该路）。未裁剪 / 无照片时行为逐字节等于旧实现。
@@ -337,7 +328,7 @@ impl ReplayBuffer {
         }
     }
 
-    pub(super) fn update_buffer_mode(&mut self, data: &str) {
+    pub fn update_buffer_mode(&mut self, data: &str) {
         let bytes = data.as_bytes();
         let mut i = 0;
         while i + 4 < bytes.len() {
@@ -367,52 +358,26 @@ impl ReplayBuffer {
     }
 }
 
-pub(super) struct DeadBufferEntry {
-    pub(super) output_buffer: Arc<Mutex<OutputBuffer>>,
-    pub(super) replay_buffer: Arc<Mutex<ReplayBuffer>>,
-    pub(super) created_at: Instant,
-    pub(super) exit_code: Arc<Mutex<Option<i32>>>,
-    pub(super) pid: Option<u32>,
-    pub(super) last_output_at: u64,
-}
+pub const LIVE_OUTPUT_MAX_LINES: usize = 20_000;
 
-/// resume 会话退出时，这次的输出是否不该落盘成冷重放用的 `.output`。
-///
-/// - 明确的「目标不存在」（Claude `No conversation found` 等）：整段输出就是报错，
-///   一律不重放。
-/// - 其他错误特征只在很快退出时才算失败启动：用户正常对话过一阵、输出里恰好有
-///   "error" 再退出，那份画面仍值得重放。
-pub(crate) fn should_suppress_cold_replay(
-    matched_pattern: Option<&str>,
-    elapsed: std::time::Duration,
-) -> bool {
-    match matched_pattern {
-        Some("no conversation found" | "session not found") => true,
-        Some(_) => elapsed < std::time::Duration::from_secs(15),
-        None => false,
-    }
-}
+pub const LIVE_OUTPUT_MAX_BYTES: usize = 20 * 1024 * 1024;
 
-pub(super) const LIVE_OUTPUT_MAX_LINES: usize = 20_000;
-
-pub(super) const LIVE_OUTPUT_MAX_BYTES: usize = 20 * 1024 * 1024;
-
-pub(super) const LIVE_REPLAY_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const LIVE_REPLAY_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// replay 环形缓冲的**地板**。上限随用户 scrollback 缩放（见
 /// `live_replay_max_bytes`），但不低于这个值——低于一屏历史的重放没有意义。
-pub(super) const LIVE_REPLAY_MIN_BYTES: usize = LIVE_REPLAY_MAX_BYTES;
+pub const LIVE_REPLAY_MIN_BYTES: usize = LIVE_REPLAY_MAX_BYTES;
 
 /// 每行 scrollback 折算的字节数：80 列文本 + 转义序列开销的经验值。
 /// 上限是**内存界**而非精确的保留量承诺（照 Orca `terminal-scrollback-policy.ts:36-44`）。
-pub(super) const REPLAY_BYTES_PER_SCROLLBACK_ROW: usize = 120;
+pub const REPLAY_BYTES_PER_SCROLLBACK_ROW: usize = 120;
 
 /// 按用户的 scrollback 设置算 replay 上限。
 ///
 /// 固定 8MB 的问题：把 scrollback 调到 50k 行的用户，其 replay 窗口装不下他本该
 /// 保留的历史，attach/desync 重建时白白截史。取 `max(地板, rows × 120)` 让上限
 /// 跟着设置走。
-pub(super) fn live_replay_max_bytes(scrollback_rows: u32) -> usize {
+pub fn live_replay_max_bytes(scrollback_rows: u32) -> usize {
     LIVE_REPLAY_MIN_BYTES.max(scrollback_rows as usize * REPLAY_BYTES_PER_SCROLLBACK_ROW)
 }
 
@@ -423,13 +388,13 @@ pub(super) fn live_replay_max_bytes(scrollback_rows: u32) -> usize {
 /// 裁剪 + 恢复路径回落」；已被裁剪的会话历史不可恢复——那些会话接受
 /// scrollback 深度损失（画面完整性不受影响：photo 涵盖被裁剪字节的渲染
 /// 效果）。不承诺无损热回退。
-pub(super) const CHECKPOINT_ANCHORING_ENABLED: bool = true;
+pub const CHECKPOINT_ANCHORING_ENABLED: bool = true;
 
 /// 前端上传照片（snapshot_ansi）的体积上限，超过即拒收。
-pub(super) const CHECKPOINT_SNAPSHOT_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const CHECKPOINT_SNAPSHOT_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-pub(super) const DEAD_OUTPUT_MAX_LINES: usize = 20_000;
+pub const DEAD_OUTPUT_MAX_LINES: usize = 20_000;
 
-pub(super) const DEAD_OUTPUT_MAX_BYTES: usize = 10 * 1024 * 1024;
+pub const DEAD_OUTPUT_MAX_BYTES: usize = 10 * 1024 * 1024;
 
-pub(super) const DEAD_REPLAY_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const DEAD_REPLAY_MAX_BYTES: usize = 4 * 1024 * 1024;

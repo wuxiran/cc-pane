@@ -32,7 +32,7 @@ fn issue64_failed_thread_rolls_back_only_new_launch_and_reaps_child() {
         assert!(spawn_terminal_writer("fixture".into(), Box::new(std::io::sink())).is_err());
     }
     assert_eq!(process.0.load(Ordering::SeqCst), 11);
-    assert!(service.sessions.lock().unwrap().is_empty());
+    assert!(service.host.lock_sessions().unwrap().is_empty());
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn issue64_partial_start_failure_releases_channels_and_keeps_other_sessions() {
             .process(process.clone())
             .install(&service, "new");
         let (cancelled, flow) = {
-            let sessions = service.sessions.lock().unwrap();
+            let sessions = service.host.lock_sessions().unwrap();
             let session = &sessions["new"];
             (session.cancelled.clone(), session.output_flow.clone())
         };
@@ -71,8 +71,12 @@ fn issue64_partial_start_failure_releases_channels_and_keeps_other_sessions() {
             flow.park_if_paused(&cancelled),
             ParkOutcome::NotParked
         ));
-        assert!(service.sessions.lock().unwrap().contains_key("existing"));
-        assert!(!service.sessions.lock().unwrap().contains_key("new"));
+        assert!(service
+            .host
+            .lock_sessions()
+            .unwrap()
+            .contains_key("existing"));
+        assert!(!service.host.lock_sessions().unwrap().contains_key("new"));
     }
 }
 

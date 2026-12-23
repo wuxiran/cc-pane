@@ -9,7 +9,7 @@ const MAX_ROWS: usize = 512;
 const MAX_COLS: usize = 1024;
 type SavedScreen = (Vec<Vec<String>>, usize, usize, bool);
 
-pub(super) struct OutputBuffer {
+pub struct OutputBuffer {
     parser: vte::Parser,
     screen: Screen,
 }
@@ -33,11 +33,11 @@ struct Screen {
 
 impl OutputBuffer {
     #[cfg(test)]
-    pub(super) fn new(max_lines: usize, max_bytes: usize) -> Self {
+    pub fn new(max_lines: usize, max_bytes: usize) -> Self {
         Self::with_size(max_lines, max_bytes, 120, 30)
     }
 
-    pub(super) fn with_size(max_lines: usize, max_bytes: usize, cols: u16, rows: u16) -> Self {
+    pub fn with_size(max_lines: usize, max_bytes: usize, cols: u16, rows: u16) -> Self {
         let rows = usize::from(rows).clamp(1, MAX_ROWS);
         Self {
             parser: vte::Parser::new(),
@@ -60,11 +60,11 @@ impl OutputBuffer {
         }
     }
 
-    pub(super) fn push(&mut self, text: &str) {
+    pub fn push(&mut self, text: &str) {
         self.parser.advance(&mut self.screen, text.as_bytes());
     }
 
-    pub(super) fn resize(&mut self, cols: u16, rows: u16) {
+    pub fn resize(&mut self, cols: u16, rows: u16) {
         let s = &mut self.screen;
         s.rows = usize::from(rows).clamp(1, MAX_ROWS);
         s.cols = usize::from(cols).clamp(1, MAX_COLS);
@@ -86,13 +86,13 @@ impl OutputBuffer {
         s.scroll_bottom = s.rows - 1;
     }
 
-    pub(super) fn shrink(&mut self, max_lines: usize, max_bytes: usize) {
+    pub fn shrink(&mut self, max_lines: usize, max_bytes: usize) {
         self.screen.max_lines = max_lines;
         self.screen.max_bytes = max_bytes;
         self.screen.evict();
     }
 
-    pub(super) fn get_recent(&self, n: usize) -> Vec<String> {
+    pub fn get_recent(&self, n: usize) -> Vec<String> {
         let s = &self.screen;
         let visible = s.cells.iter().map(|row| render(row)).collect::<Vec<_>>();
         let visible_len = visible

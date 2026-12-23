@@ -1,27 +1,31 @@
 //! 等待线程：进程退出后等输出排空，再跑退出钩子（归档、告警、清理）并发退出事件。
 
 use super::exit_hook::{ExitCtx, ExitHook};
-use super::*;
+use super::output_flow::OutputFlowGate;
+use super::output_sink::OutputSink;
+use super::session::ExitCodeSlot;
+use cc_pty::PtyProcess;
+use std::sync::Arc;
 use std::thread;
+use tracing::{info, warn};
 
-pub(super) struct ExitWaiter {
-    pub(super) session_id: String,
-    pub(super) process: Arc<dyn PtyProcess>,
-    pub(super) pid: u32,
-    pub(super) reader_thread: thread::JoinHandle<()>,
-    pub(super) batch_thread: thread::JoinHandle<()>,
-    pub(super) emitter: Arc<dyn EventEmitter>,
-    pub(super) exit_code: ExitCodeSlot,
-    pub(super) paste_ready: Arc<AtomicBool>,
-    pub(super) output_flow: Arc<OutputFlowGate>,
+pub struct ExitWaiter {
+    pub session_id: String,
+    pub process: Arc<dyn PtyProcess>,
+    pub pid: u32,
+    pub reader_thread: thread::JoinHandle<()>,
+    pub batch_thread: thread::JoinHandle<()>,
+    /// terminal-exit 走 sink（与输出批 / desync 同一出口）。
+    pub sink: Arc<dyn OutputSink>,
+    pub exit_code: ExitCodeSlot,
+    pub output_flow: Arc<OutputFlowGate>,
     /// 业务收尾，按 `Vec` 顺序在各阶段执行（见 `exit_hook.rs`）。
-    pub(super) hooks: Vec<Box<dyn ExitHook>>,
+    pub hooks: Vec<Box<dyn ExitHook>>,
 }
 
 impl ExitWaiter {
-    pub(super) fn spawn(self) -> Result<std::thread::JoinHandle<()>> {
-        crate::pty::thread::spawn_named("cc-panes-pty-wait", move || self.run())
-            .map_err(|error| launch_threads::spawn_error("process waiter", error))
+    pub fn spawn(self) -> std::io::Result<std::thread::JoinHandle<()>> {
+        cc_pty::thread::spawn_named("cc-panes-pty-wait", move || self.run())
     }
 
     fn run(self) {
@@ -31,9 +35,8 @@ impl ExitWaiter {
             pid: wait_pid,
             reader_thread,
             batch_thread,
-            emitter: wait_emitter,
+            sink: wait_sink,
             exit_code: wait_exit_code,
-            paste_ready: wait_paste_ready,
             output_flow: wait_output_flow,
             mut hooks,
         } = self;
@@ -66,12 +69,11 @@ impl ExitWaiter {
             waited_exit_code,
             exit_code: process_exit_code,
         };
+        // 业务的「标记为已退出」（paste_ready 关）是这一阶段最后一个钩子。
         for hook in hooks.iter_mut() {
             hook.on_drained(&ctx);
         }
 
-        // 标记为已退出
-        wait_paste_ready.store(false, Ordering::Release);
         // 拆除释放（B-1）：进程自己结束时 reader 可能正 park 着——它在等 ACK，
         // 而没人会再来 ACK，于是要空等一整个失效窗口才发现 PTY 已关。放行让它
         // 立刻走到 read() 拿到 EOF 并退出循环。
@@ -83,15 +85,9 @@ impl ExitWaiter {
             hook.before_exit_event(&ctx);
         }
 
+        // 上报的退出码与拆分前一致：wait 失败时为 -1。
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = wait_emitter.emit(
-                EV::TERMINAL_EXIT,
-                serde_json::to_value(&TerminalExit {
-                    session_id: sid.clone(),
-                    exit_code: process_exit_code,
-                })
-                .unwrap_or_default(),
-            );
+            wait_sink.exited(&sid, Some(process_exit_code));
         }));
 
         for hook in hooks.iter_mut() {

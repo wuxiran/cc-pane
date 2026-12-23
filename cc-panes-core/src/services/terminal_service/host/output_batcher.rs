@@ -1,18 +1,21 @@
 //! 输出合批线程：把读取线程送来的片段攒成批再发给前端，降低 IPC 事件频率。
 
-use super::*;
+use super::output_batch_clock;
+use super::output_flow::OutputFlowGate;
+use super::output_sink::OutputSink;
+use std::sync::{mpsc, Arc};
+use std::time::Instant;
 
-pub(super) struct OutputBatcher {
-    pub(super) session_id: String,
-    pub(super) sink: Arc<dyn output_sink::OutputSink>,
-    pub(super) output_flow: Arc<OutputFlowGate>,
-    pub(super) receiver: mpsc::Receiver<(String, Option<u64>)>,
+pub struct OutputBatcher {
+    pub session_id: String,
+    pub sink: Arc<dyn OutputSink>,
+    pub output_flow: Arc<OutputFlowGate>,
+    pub receiver: mpsc::Receiver<(String, Option<u64>)>,
 }
 
 impl OutputBatcher {
-    pub(super) fn spawn(self) -> Result<std::thread::JoinHandle<()>> {
-        crate::pty::thread::spawn_named("cc-panes-pty-batch", move || self.run())
-            .map_err(|error| launch_threads::spawn_error("output batcher", error))
+    pub fn spawn(self) -> std::io::Result<std::thread::JoinHandle<()>> {
+        cc_pty::thread::spawn_named("cc-panes-pty-batch", move || self.run())
     }
 
     fn run(self) {

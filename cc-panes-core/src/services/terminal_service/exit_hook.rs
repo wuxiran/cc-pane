@@ -1,32 +1,10 @@
-//! 退出钩子：进程退出、输出排空之后要做的业务收尾。
+//! 退出钩子的业务实现：进程退出、输出排空之后要做的业务收尾。
 //!
-//! `ExitWaiter` 只负责宿主步骤（wait → 放行闸门 → close_output → join reader/batcher →
-//! 标记已退出 → terminal-exit 事件）；业务块拆成钩子，按三个阶段挂进宿主步骤之间。
-//! 同一阶段内按 `Vec` 顺序执行，顺序即原 `exit_waiter.rs::run()` 里的书写顺序。
+//! trait 与宿主步骤在 `host`（`ExitHook` / `ExitWaiter`）；这里只放业务块，
+//! 按三个阶段挂进宿主步骤之间。同一阶段内按 `Vec` 顺序执行，顺序即原
+//! `exit_waiter.rs::run()` 里的书写顺序。
 
 use super::*;
-
-/// 钩子拿到的退出信息（宿主侧已知、所有钩子共用的部分）。
-pub(super) struct ExitCtx<'a> {
-    pub(super) session_id: &'a str,
-    pub(super) pid: u32,
-    /// `wait()` 拿到的退出码；`None` 表示 wait 失败、没有退出证据。
-    pub(super) waited_exit_code: Option<i32>,
-    /// 对外上报用的退出码（wait 失败时为 -1）。
-    pub(super) exit_code: i32,
-}
-
-/// 三个阶段分别对应宿主步骤之间的三个缝隙；默认空实现，钩子只覆盖用得到的阶段。
-/// 一个钩子可以跨阶段（`&mut self` 在阶段之间保留状态）。
-pub(super) trait ExitHook: Send {
-    /// reader + batcher 已 join、退出码已写入之后，标记已退出（paste_ready 关、闸门放行）之前。
-    fn on_drained(&mut self, _ctx: &ExitCtx<'_>) {}
-    /// 标记已退出之后、terminal-exit 事件之前。
-    /// 冷回放抑制这类「daemon 收到 exit 就落盘」之前必须完成的事放这里或更早。
-    fn before_exit_event(&mut self, _ctx: &ExitCtx<'_>) {}
-    /// terminal-exit 事件之后。
-    fn after_exit_event(&mut self, _ctx: &ExitCtx<'_>) {}
-}
 
 /// 清理 Pi 托管状态（本机 / WSL）。
 pub(super) struct PiStateCleanupHook {
@@ -289,13 +267,24 @@ impl ExitHook for ExitNotifyHook {
     }
 }
 
+/// 标记为已退出：关掉 paste_ready。排在 `on_drained` 阶段最后（宿主随后放行闸门），
+/// 与拆分前 exit_waiter 里「on_drained 钩子 → paste_ready=false → release」的顺序一致。
+pub(super) struct PasteReadyResetHook {
+    pub(super) paste_ready: Arc<AtomicBool>,
+}
+
+impl ExitHook for PasteReadyResetHook {
+    fn on_drained(&mut self, _ctx: &ExitCtx<'_>) {
+        self.paste_ready.store(false, Ordering::Release);
+    }
+}
+
 /// 延迟清理会话：从会话表移除（输出转存 dead_buffers）、清输入锁、释放脱敏网关。
 pub(super) struct SessionRetireHook {
-    pub(super) sessions: Arc<Mutex<HashMap<String, HostSession>>>,
-    /// 与 `sessions` 成对移除（host → meta 顺序，见 `TerminalService` 锁顺序）。
+    /// 宿主会话表、dead_buffers 与输入锁都在这里。
+    pub(super) host: Arc<SessionHost>,
+    /// 与宿主表成对移除（host → meta 顺序，见 `TerminalService` 锁顺序）。
     pub(super) session_meta: Arc<Mutex<HashMap<String, SessionMeta>>>,
-    pub(super) dead_buffers: Arc<Mutex<HashMap<String, DeadBufferEntry>>>,
-    pub(super) input_mutexes: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl ExitHook for SessionRetireHook {
@@ -305,35 +294,13 @@ impl ExitHook for SessionRetireHook {
     // 会话都会残留一个 Arc<Mutex<()>>（此前仅 kill() 清理）。
     fn after_exit_event(&mut self, ctx: &ExitCtx<'_>) {
         let sid = ctx.session_id;
-        if let Ok(mut input_mutexes) = self.input_mutexes.lock() {
-            input_mutexes.remove(sid);
-        }
+        self.host.remove_input_lock(sid);
         crate::services::redact_gateway::RedactGateway::global().release_session(sid);
-        if let Ok(mut tables) = lock_session_tables(&self.sessions, &self.session_meta) {
+        if let Ok(mut tables) = lock_session_tables(&self.host, &self.session_meta) {
             // 移除前保存 output_buffer 到 dead_buffers，供事后读取
             // 两半一起移除；meta 在锁内 drop（只是几个 Arc 与清理描述符，不做 I/O）。
             if let Some(SessionPair { host: session, .. }) = tables.remove(sid) {
-                let exit_code = Arc::clone(&session.exit_code);
-                // 会话退出后仍保留足够输出供用户回看，5 分钟后清理。
-                if let Ok(mut buf) = session.output_buffer.lock() {
-                    buf.shrink(DEAD_OUTPUT_MAX_LINES, DEAD_OUTPUT_MAX_BYTES);
-                }
-                if let Ok(mut replay) = session.replay_buffer.lock() {
-                    replay.shrink(DEAD_REPLAY_MAX_BYTES);
-                }
-                if let Ok(mut dead) = self.dead_buffers.lock() {
-                    dead.insert(
-                        sid.to_string(),
-                        DeadBufferEntry {
-                            output_buffer: session.output_buffer,
-                            replay_buffer: session.replay_buffer,
-                            created_at: Instant::now(),
-                            exit_code,
-                            pid: Some(ctx.pid),
-                            last_output_at: current_epoch_millis(),
-                        },
-                    );
-                }
+                self.host.bury(sid, &session, ctx.pid);
             }
         }
     }

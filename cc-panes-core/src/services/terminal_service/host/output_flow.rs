@@ -499,5 +499,5 @@ impl OutputFlowGate {
 }
 
 #[cfg(test)]
-#[path = "terminal_output_flow_tests.rs"]
+#[path = "output_flow_tests.rs"]
 mod tests;

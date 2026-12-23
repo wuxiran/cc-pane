@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// 读取终端输出的返回类型
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOutput {
+    pub session_id: String,
+    pub lines: Vec<String>,
+    /// True only with an OS wait result, never a hook's synthetic Exited status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exited: Option<bool>,
+    /// True only after a persisted output file was successfully read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained: Option<bool>,
+}
+
+/// resume 会话退出时，这次的输出是否不该落盘成冷重放用的 `.output`。
+///
+/// - 明确的「目标不存在」（Claude `No conversation found` 等）：整段输出就是报错，
+///   一律不重放。
+/// - 其他错误特征只在很快退出时才算失败启动：用户正常对话过一阵、输出里恰好有
+///   "error" 再退出，那份画面仍值得重放。
+pub(crate) fn should_suppress_cold_replay(
+    matched_pattern: Option<&str>,
+    elapsed: std::time::Duration,
+) -> bool {
+    match matched_pattern {
+        Some("no conversation found" | "session not found") => true,
+        Some(_) => elapsed < std::time::Duration::from_secs(15),
+        None => false,
+    }
+}
+
 impl TerminalService {
     /// 该会话是否因 resume 失败而不得落盘成冷重放 `.output`。
     pub fn is_cold_replay_suppressed(&self, session_id: &str) -> bool {
@@ -14,14 +45,7 @@ impl TerminalService {
     /// Enumerate caches without cloning every terminal's history into one allocation.
     /// 不含 resume 失败的会话（不落盘冷重放）。
     pub fn session_output_ids(&self) -> Vec<String> {
-        let mut ids: std::collections::HashSet<String> = self
-            .sessions
-            .lock()
-            .map(|sessions| sessions.keys().cloned().collect())
-            .unwrap_or_default();
-        if let Ok(dead) = self.dead_buffers.lock() {
-            ids.extend(dead.keys().cloned());
-        }
+        let mut ids = self.host.output_session_ids();
         ids.retain(|id| !self.is_cold_replay_suppressed(id));
         ids.into_iter().collect()
     }
@@ -30,34 +54,7 @@ impl TerminalService {
     ///
     /// 返回 `HashMap<session_id, Vec<行>>`，包含活跃会话和 dead_buffers 中的内容。
     pub fn get_all_session_outputs(&self) -> std::collections::HashMap<String, Vec<String>> {
-        let mut result = std::collections::HashMap::new();
-
-        // 活跃会话
-        if let Ok(sessions) = self.sessions.lock() {
-            for (id, session) in sessions.iter() {
-                if let Ok(buf) = session.output_buffer.lock() {
-                    let lines = buf.get_recent(0);
-                    if !lines.is_empty() {
-                        result.insert(id.clone(), lines);
-                    }
-                }
-            }
-        }
-
-        // 已退出但尚未过期的会话
-        if let Ok(dead) = self.dead_buffers.lock() {
-            for (id, entry) in dead.iter() {
-                if !result.contains_key(id) {
-                    if let Ok(buf) = entry.output_buffer.lock() {
-                        let lines = buf.get_recent(0);
-                        if !lines.is_empty() {
-                            result.insert(id.clone(), lines);
-                        }
-                    }
-                }
-            }
-        }
-
+        let mut result = self.host.all_output_lines();
         result.retain(|id, _| !self.is_cold_replay_suppressed(id));
         result
     }
@@ -67,41 +64,7 @@ impl TerminalService {
     /// 先查活跃会话与五分钟内存缓存，再读有界落盘输出（30 天/128 会话/128MiB）。
     /// `lines` 为 0 时返回缓冲区全部内容。
     pub fn get_session_output(&self, session_id: &str, lines: usize) -> Result<SessionOutput> {
-        let live = self
-            .sessions
-            .lock()
-            .map_err(|_| anyhow!("sessions lock poisoned"))?
-            .get(session_id)
-            .map(|session| {
-                (
-                    session.output_buffer.clone(),
-                    session
-                        .exit_code
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some(),
-                )
-            });
-        let memory = match live {
-            Some(buffer) => Some(buffer),
-            None => {
-                let mut dead = self
-                    .dead_buffers
-                    .lock()
-                    .map_err(|_| anyhow!("dead_buffers lock poisoned"))?;
-                dead.retain(|_, entry| entry.created_at.elapsed().as_secs() < 300);
-                dead.get(session_id).map(|entry| {
-                    (
-                        entry.output_buffer.clone(),
-                        entry
-                            .exit_code
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .is_some(),
-                    )
-                })
-            }
-        };
+        let memory = self.host.text_buffer(session_id)?;
         let Some((buffer, exited)) = memory else {
             return self
                 .read_archived_output(session_id, lines)?
@@ -153,35 +116,7 @@ impl TerminalService {
         &self,
         session_id: &str,
     ) -> Result<Option<TerminalReplaySnapshot>> {
-        let replay_arc = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| anyhow!("sessions lock poisoned"))?;
-            sessions
-                .get(session_id)
-                .map(|session| Arc::clone(&session.replay_buffer))
-        };
-
-        let replay_arc = match replay_arc {
-            Some(arc) => arc,
-            None => {
-                let mut dead = self
-                    .dead_buffers
-                    .lock()
-                    .map_err(|_| anyhow!("dead_buffers lock poisoned"))?;
-                dead.retain(|_, entry| entry.created_at.elapsed().as_secs() < 300);
-                match dead.get(session_id) {
-                    Some(entry) => Arc::clone(&entry.replay_buffer),
-                    None => return Ok(None),
-                }
-            }
-        };
-
-        let replay = replay_arc
-            .lock()
-            .map_err(|_| anyhow!("replay_buffer lock poisoned"))?;
-        Ok(Some(replay.snapshot()))
+        self.host.replay_snapshot(session_id)
     }
 
     /// 记录前端的输出投递回执（B-5）。
@@ -190,19 +125,9 @@ impl TerminalService {
     /// 计费、乱序不倒退、丢一条下次自愈。未知会话静默忽略——会话销毁与在途 ACK
     /// 天生会赛跑，为此报错只会在日志里刷噪音。
     pub fn ack_terminal_output(&self, session_id: &str, processed_end_seq: u64) -> AppResult<()> {
-        let flow = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| AppError::from("sessions lock poisoned"))?;
-            sessions
-                .get(session_id)
-                .map(|session| Arc::clone(&session.output_flow))
-        };
-        if let Some(flow) = flow {
-            flow.note_acked(processed_end_seq);
-        }
-        Ok(())
+        self.host
+            .ack(session_id, processed_end_seq)
+            .map_err(AppError::from)
     }
 
     /// 只读投递水位快照。未知会话返回 `None`——诊断不能因为已经拆掉的 pane 报错。
@@ -210,31 +135,9 @@ impl TerminalService {
         &self,
         session_id: &str,
     ) -> AppResult<Option<OutputFlowDiagnostics>> {
-        let snapshot = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| AppError::from("sessions lock poisoned"))?;
-            sessions.get(session_id).map(|session| {
-                (
-                    Arc::clone(&session.output_flow),
-                    Arc::clone(&session.reader_watch),
-                )
-            })
-        };
-        Ok(snapshot.map(|(flow, watch)| {
-            let mut diagnostics = flow.diagnostics(session_id);
-            diagnostics.last_read_ok_ms_ago = watch.last_ok_ms_ago();
-            diagnostics.reader_blocked_ms = watch.blocked_ms();
-            diagnostics.conpty_kick_count = watch.recovery_count();
-            if let Some((alive, panicked, phase, age)) = watch.lifecycle() {
-                diagnostics.reader_alive = Some(alive);
-                diagnostics.reader_panicked = panicked;
-                diagnostics.reader_phase = Some(phase.to_string());
-                diagnostics.reader_phase_age_ms = age;
-            }
-            diagnostics
-        }))
+        self.host
+            .flow_diagnostics(session_id)
+            .map_err(AppError::from)
     }
 
     /// scrollback 设置变更后重算所有活跃会话的 replay 上限。
@@ -242,74 +145,14 @@ impl TerminalService {
     /// 调小会立刻 front-drop 到新上限（`ReplayBuffer::shrink`）；调大只抬上限，
     /// 已经淘汰掉的历史不会回来——这与用户预期一致（设置对"往后"生效）。
     pub fn apply_scrollback_setting(&self, scrollback_rows: u32) -> AppResult<()> {
-        let max_bytes = live_replay_max_bytes(scrollback_rows);
-        let buffers: Vec<Arc<Mutex<ReplayBuffer>>> = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| AppError::from("sessions lock poisoned"))?;
-            sessions
-                .values()
-                .map(|session| Arc::clone(&session.replay_buffer))
-                .collect()
-        };
-        // 逐个上锁而不是攥着 sessions 锁做——replay 锁被 reader 线程高频争用，
-        // 在这里嵌套持有会把整张会话表卡在洪流的节奏上。
-        for buffer in buffers {
-            if let Ok(mut replay) = buffer.lock() {
-                replay.shrink(max_bytes);
-            }
-        }
-        Ok(())
+        self.host
+            .set_replay_max_bytes(live_replay_max_bytes(scrollback_rows))
+            .map_err(AppError::from)
     }
 
     /// 每会话的投递水位快照（诊断用；Stage 3 的闸门与 Stage 4 的看门狗同源读它）。
     pub fn output_flow_stats(&self) -> AppResult<Vec<TerminalOutputFlowStat>> {
-        let sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| AppError::from("sessions lock poisoned"))?;
-        Ok(sessions
-            .iter()
-            .map(|(session_id, session)| TerminalOutputFlowStat {
-                session_id: session_id.clone(),
-                sent_seq: session.output_flow.sent_seq(),
-                acked_seq: session.output_flow.acked_seq(),
-                in_flight_bytes: session.output_flow.in_flight(),
-                ever_acked: session.output_flow.ever_acked(),
-                ack_silence_ms: session
-                    .output_flow
-                    .ack_silence()
-                    .map(|elapsed| elapsed.as_millis() as u64),
-            })
-            .collect())
-    }
-
-    /// 活跃会话与 dead_buffers 双查 replay_buffer（懒清理过期条目）。
-    pub(super) fn find_replay_buffer(
-        &self,
-        session_id: &str,
-    ) -> AppResult<Option<Arc<Mutex<ReplayBuffer>>>> {
-        let replay_arc = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| AppError::from("sessions lock poisoned"))?;
-            sessions
-                .get(session_id)
-                .map(|session| Arc::clone(&session.replay_buffer))
-        };
-        if replay_arc.is_some() {
-            return Ok(replay_arc);
-        }
-        let mut dead = self
-            .dead_buffers
-            .lock()
-            .map_err(|_| AppError::from("dead_buffers lock poisoned"))?;
-        dead.retain(|_, entry| entry.created_at.elapsed().as_secs() < 300);
-        Ok(dead
-            .get(session_id)
-            .map(|entry| Arc::clone(&entry.replay_buffer)))
+        self.host.flow_stats().map_err(AppError::from)
     }
 
     /// 存储前端上传的画面照片（M3b-1：daemon 内部存储，不裁剪 chunks）。
@@ -321,38 +164,16 @@ impl TerminalService {
         session_id: &str,
         cp: TerminalCheckpoint,
     ) -> AppResult<StoreCheckpointOutcome> {
-        let replay_arc = self
-            .find_replay_buffer(session_id)?
-            .ok_or_else(|| AppError::NotFound(format!("Session not found: {session_id}")))?;
-        let mut replay = replay_arc
-            .lock()
-            .map_err(|_| AppError::from("replay_buffer lock poisoned"))?;
-        Ok(replay.store_checkpoint(cp))
+        self.host
+            .store_checkpoint(session_id, cp)?
+            .ok_or_else(|| AppError::NotFound(format!("Session not found: {session_id}")))
     }
 
     /// 需要补拍照片的活跃会话（daemon 周期扫描用，M3b-2）：
     /// 有效照片的 anchor 与 pushed_seq 差超过 `threshold_bytes`。
     /// **无照片不催**（首拍由前端边沿触发）；dead 会话不催（前端已不在看）。
     pub fn sessions_needing_checkpoint(&self, threshold_bytes: u64) -> Vec<String> {
-        let replay_arcs: Vec<(String, Arc<Mutex<ReplayBuffer>>)> = match self.sessions.lock() {
-            Ok(sessions) => sessions
-                .iter()
-                .map(|(session_id, session)| {
-                    (session_id.clone(), Arc::clone(&session.replay_buffer))
-                })
-                .collect(),
-            Err(_) => return Vec::new(),
-        };
-        replay_arcs
-            .into_iter()
-            .filter(|(_, replay_arc)| {
-                replay_arc
-                    .lock()
-                    .map(|replay| replay.needs_checkpoint(threshold_bytes))
-                    .unwrap_or(false)
-            })
-            .map(|(session_id, _)| session_id)
-            .collect()
+        self.host.needs_checkpoint(threshold_bytes)
     }
 
     /// 读取 checkpoint+delta 结构化恢复快照。会话不存在时返回 None。
@@ -360,12 +181,8 @@ impl TerminalService {
         &self,
         session_id: &str,
     ) -> AppResult<Option<TerminalRecoverySnapshot>> {
-        let Some(replay_arc) = self.find_replay_buffer(session_id)? else {
-            return Ok(None);
-        };
-        let replay = replay_arc
-            .lock()
-            .map_err(|_| AppError::from("replay_buffer lock poisoned"))?;
-        Ok(Some(replay.recovery_snapshot()))
+        self.host
+            .recovery_snapshot(session_id)
+            .map_err(AppError::from)
     }
 }

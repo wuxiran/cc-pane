@@ -5,10 +5,10 @@ use crate::models::{
     CliTool, CreateSessionRequest, JobMemoryWarning, LaunchProfile, LaunchProfileMcpMode,
     LaunchProfileSkillMode, LaunchProviderSelection, McpDelivery, PolicyOutcome,
     ResourcePolicyStatus, SessionResourcePolicy, SshConnectionInfo, StoreCheckpointOutcome,
-    TerminalBufferMode, TerminalCheckpoint, TerminalDeltaResize, TerminalExit, TerminalGeometry,
-    TerminalOutputFlowStat, TerminalRecoverySnapshot, TerminalReplaySnapshot, WslLaunchInfo,
+    TerminalCheckpoint, TerminalOutputFlowStat, TerminalRecoverySnapshot, TerminalReplaySnapshot,
+    WslLaunchInfo,
 };
-use crate::pty::{spawn_pty, PtyConfig, PtyProcess, ReaderIoWatch};
+use crate::pty::{spawn_pty, PtyConfig, PtyProcess};
 use crate::services::pi_rpc_service::PiManagedStateCleanup;
 use crate::services::{
     adapt_plan_for_runtime, managed_provider_conflict_env_keys, resolve_provider_plan,
@@ -24,21 +24,31 @@ use cc_cli_adapters::launch_args::{self, LaunchArgsInput, LaunchOption};
 use cc_cli_adapters::{
     CliAdapterContext, CliProvider, CliToolAdapter, CliToolRegistry, PiAdapterOptions, PiTransport,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Read, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 #[cfg(test)]
 use std::thread;
+// 只给测试用（`use super::*`）：宿主搬走后生产代码不再直接用到这些名字。
+#[cfg(test)]
+use crate::models::{TerminalBufferMode, TerminalDeltaResize, TerminalGeometry};
+#[cfg(test)]
+use crate::pty::ReaderIoWatch;
+#[cfg(test)]
+use host::output_flow::ParkOutcome;
+#[cfg(test)]
+use std::io::Write;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 mod create_session;
 mod exit_hook;
-mod exit_waiter;
 mod extra_mcp;
+// 会话宿主（PTY 字节流层）：只依赖 cc-pty / std / 少量 models，见模块文档。
+pub(super) mod host;
 mod input;
 mod launch_command;
 mod launch_lifecycle;
@@ -46,13 +56,8 @@ mod launch_options;
 mod launch_resolve;
 mod osc_progress;
 mod output;
-mod output_batcher;
-mod output_decode;
-mod output_observer;
-mod output_reader;
 mod output_sink;
 mod pi_rpc_launch;
-mod replay;
 mod resource_policy;
 mod session_env;
 mod session_start;
@@ -68,14 +73,14 @@ mod termination;
 
 // 子模块之间经由这里互相引用。
 use extra_mcp::*;
+use host::*;
+#[cfg(test)]
 use input::*;
 use launch_command::*;
 use launch_lifecycle::*;
 use launch_options::*;
 use launch_resolve::*;
 use osc_progress::*;
-use output_decode::*;
-use replay::*;
 use session_env::*;
 use session_start::*;
 use session_tables::*;
@@ -87,8 +92,8 @@ use status_inference::*;
 // 对外接口。
 pub use input::wrap_bracketed_paste;
 pub use osc_progress::{OscProgressBadge, OscProgressState};
-pub(crate) use replay::should_suppress_cold_replay;
-pub use replay::SessionOutput;
+pub(crate) use output::should_suppress_cold_replay;
+pub use output::SessionOutput;
 pub use shells::{detect_shells, ShellInfo};
 pub use status::{HeavyQueueStatus, KillReason, SessionStatus, SessionStatusInfo, StatusSource};
 
@@ -102,16 +107,13 @@ mod launch_threads;
 mod osc_resume_capture;
 mod osc_state_detect;
 mod output_archive;
-mod output_batch_clock;
-mod plain_output;
 mod redact_gateway_launch;
 mod resume_capture;
 #[cfg(test)]
 mod runtime_regression_tests;
+mod shell_integration;
 #[cfg(test)]
 mod test_session_tests;
-use plain_output::OutputBuffer;
-mod shell_integration;
 mod which_cache;
 #[cfg(windows)]
 mod windows_codex;
@@ -125,10 +127,6 @@ mod wsl_opencode;
 use self::which_cache::cached_which;
 use self::wsl_codex::{strip_wsl_proxy_env_vars, WslManagedPiStateCleanup, WSL_PROXY_ENV_KEYS};
 use super::ssh_terminal_service::{spawn_ssh_terminal, SshTerminalConfig};
-use super::terminal_output_flow::{
-    OutputFlowDiagnostics, OutputFlowGate, ParkOutcome, FAILSAFE_TIMEOUTS_BEFORE_DESYNC,
-    PRODUCER_PAUSE_FAILSAFE,
-};
 
 /// 供会话历史在恢复 Codex 前复用现有 rollout 预检，不改变捕获链行为。
 pub fn codex_rollout_exists(session_id: &str, distro: Option<&str>) -> Option<bool> {
@@ -144,29 +142,7 @@ pub fn codex_rollout_exists_in(
     osc_resume_capture::codex_rollout_exists_in(session_id, distro, extra_codex_homes)
 }
 
-// ============ 输出缓冲区 ============
-
-/// 会话的宿主半边：进程、写入通道与输出流状态（纯 PTY / 字节流层面，不含业务字段）。
-///
-/// 存在 `TerminalService.sessions`；与之配对的业务字段在 [`SessionMeta`]
-/// （`TerminalService.session_meta`）。两张表只经由 `SessionTablesGuard` 成对增删。
-/// A quiet read alone is normal. Only unanswered input permits one recovery probe.
-struct HostSession {
-    process: Arc<dyn PtyProcess>,
-    writer_tx: mpsc::SyncSender<WriterCommand>,
-    exit_code: Arc<Mutex<Option<i32>>>,
-    last_output_at: Arc<Mutex<Instant>>,
-    /// reader 线程取消标志：kill() 设置为 true，reader 线程检查后退出
-    cancelled: Arc<AtomicBool>,
-    /// 输出缓冲区（ANSI 已剥离的纯文本行）
-    output_buffer: Arc<Mutex<OutputBuffer>>,
-    /// attach-existing 时重建屏幕用的原始 VT 缓冲
-    replay_buffer: Arc<Mutex<ReplayBuffer>>,
-    /// 投递记账（B-5）：已 emit 但前端未确认的字节数，Stage 3 的暂停水位输入。
-    output_flow: Arc<OutputFlowGate>,
-    /// reader 心跳：把「卡在 read()」和 gate park 分开。
-    reader_watch: Arc<ReaderIoWatch>,
-}
+// ============ 会话表 ============
 
 /// 会话的业务半边：启动来源、CLI、状态与托管状态清理。
 ///
@@ -251,20 +227,21 @@ pub fn local_orchestrator_endpoint_reachable(port: u16, data_dir: &std::path::Pa
     orchestrator_manifest::health_matches_manifest(&text, manifest.as_ref())
 }
 
-/// A session's exit code, filled by its wait thread when the process is reaped.
-type ExitCodeSlot = Arc<Mutex<Option<i32>>>;
-
 /// 终端服务 - 管理多个 PTY 会话
 ///
 /// # 会话表与锁顺序
 ///
-/// 一个会话拆在两张表里：`sessions`（[`HostSession`]，宿主）与 `session_meta`
-/// （[`SessionMeta`]，业务）。全局锁顺序固定为：
+/// 一个会话拆在两张表里：宿主表（[`HostSession`]，归 [`SessionHost`] 所有，
+/// 经 `host.lock_sessions()` 访问）与 `session_meta`（[`SessionMeta`]，业务）。
+/// 全局锁顺序固定为：
 ///
 /// ```text
-/// active_launches / cancelled_launches  →  sessions（host） →  session_meta
-///     → 会话内部的 Arc<Mutex<..>>、dead_buffers、input_mutexes、state_machine、旁路存储
+/// active_launches / cancelled_launches  →  host.sessions  →  session_meta
+///     → 会话内部的 Arc<Mutex<..>>、host 的 dead_buffers / input_mutexes、state_machine、旁路存储
 /// ```
+///
+/// 宿主本身不回调业务、不碰 `session_meta`；host → meta 这一段由业务层自己保证：
+/// `SessionTablesGuard` 先拿 `host.lock_sessions()` 的 guard，再在持有它时锁 `session_meta`。
 ///
 /// 规则：
 /// - 只能按上面的方向嵌套，**绝不反向**：持有 `session_meta` 时不得再拿 `sessions`；
@@ -281,17 +258,15 @@ type ExitCodeSlot = Arc<Mutex<Option<i32>>>;
 /// - 读线程 observer 与退出钩子不得拿任何会话表锁；唯一例外是退出时的
 ///   `SessionRetireHook`（拆分前就拿 `sessions`），它同样按 host → meta 成对移除。
 pub struct TerminalService {
-    /// 宿主半边。锁顺序见类型文档。
-    sessions: Arc<Mutex<HashMap<String, HostSession>>>,
-    /// 业务半边，与 `sessions` 同 key、成对增删。只能在 `sessions` 之后（或单独）上锁。
+    /// 会话宿主：宿主会话表、dead_buffers、输入锁与输出 sink。锁顺序见类型文档。
+    host: Arc<SessionHost>,
+    /// 业务半边，与宿主会话表同 key、成对增删。只能在宿主表之后（或单独）上锁。
     session_meta: Arc<Mutex<HashMap<String, SessionMeta>>>,
     /// Launch ids currently being created. This closes duplicate/retry races before a session id
     /// exists, while the session map remains the source of truth after registration.
     active_launches: Mutex<HashSet<String>>,
     /// One-shot launch ids cancelled by an outer deadline before a session id was available.
     cancelled_launches: Mutex<HashMap<String, Instant>>,
-    /// 已退出会话的缓冲区，保留 5 分钟供事后读取
-    dead_buffers: Arc<Mutex<HashMap<String, DeadBufferEntry>>>,
     /// resume 失败退出的会话：输出不落盘成冷重放用的 `.output`（见
     /// `should_suppress_cold_replay`）。与 dead_buffers 同口径 5 分钟过期。
     cold_replay_suppressed: Arc<Mutex<HashMap<String, Instant>>>,
@@ -322,9 +297,6 @@ pub struct TerminalService {
     sidecar_resource_dir: parking_lot::RwLock<Option<PathBuf>>,
     launch_profile_service: parking_lot::RwLock<Option<Arc<LaunchProfileService>>>,
     workspace_service: parking_lot::RwLock<Option<Arc<WorkspaceService>>>,
-    /// 每个 session 独立串行化所有输入写入，避免键盘输入、粘贴和 submit 互相交错。
-    // Arc 以便自然退出的 wait 线程也能清理条目（kill 走 &self，wait 走 move 闭包）
-    input_mutexes: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// OSC 9;4 进度徽章旁路存储（F5）。**独立于 `SessionStateEntry`**：往状态机
     /// 条目里塞 progress 会污染 `last_hook_event_at`（被 `seconds_since_last_hook`
     /// 用作 hook 活跃判定），给无 hook 的 OSC-only CLI 误关 ANSI 推断降级。
@@ -351,11 +323,6 @@ struct JobMemoryEmitContext {
     runtime_kind: String,
     wsl_distro: Option<String>,
 }
-
-/// PTY reader → 合批线程的有界通道容量（B-1）。与 WS 层对齐
-/// （`ws_emitter.rs` SESSION_CHANNEL_CAPACITY = 256）。生产者暂停是主机制，
-/// 这里只在闸门被关掉 / 对端无回执能力 / 洪流快过闸门时兜底。
-const OUTPUT_BATCH_CHANNEL_CAPACITY: usize = 256;
 
 /// 会话数据目录环境变量：hook（`cc-panes-paths::DataDirResolver` 的第一优先级）与
 /// cc-panes-ctl 都读它。不下发时 hook 只能按构建类型猜 `~/.cc-panes[-dev]`，用户在设置里
@@ -416,11 +383,10 @@ impl TerminalService {
             app_paths.data_dir().join("ssh-known-hosts"),
         ));
         Self {
-            sessions: Arc::new(Mutex::new(HashMap::new())),
+            host: Arc::new(SessionHost::new()),
             session_meta: Arc::new(Mutex::new(HashMap::new())),
             active_launches: Mutex::new(HashSet::new()),
             cancelled_launches: Mutex::new(HashMap::new()),
-            dead_buffers: Arc::new(Mutex::new(HashMap::new())),
             cold_replay_suppressed: Arc::new(Mutex::new(HashMap::new())),
             settings_service,
             provider_service,
@@ -439,7 +405,6 @@ impl TerminalService {
             sidecar_resource_dir: parking_lot::RwLock::new(None),
             launch_profile_service: parking_lot::RwLock::new(None),
             workspace_service: parking_lot::RwLock::new(None),
-            input_mutexes: Arc::new(Mutex::new(HashMap::new())),
             osc_progress_store: Arc::new(parking_lot::RwLock::new(HashMap::new())),
             resource_policy_store: Arc::new(parking_lot::RwLock::new(HashMap::new())),
             job_memory_warning_store: Arc::new(parking_lot::RwLock::new(HashMap::new())),
@@ -453,6 +418,11 @@ impl TerminalService {
 
     /// Set event emitter (called during setup when AppHandle is available)
     pub fn set_emitter(&self, emitter: Arc<dyn EventEmitter>) {
+        // 宿主的输出 sink 先于 emitter 落位：create_session 读到 emitter 时 sink 必然已就绪。
+        self.host
+            .set_sink(Arc::new(output_sink::EventEmitterSink::new(
+                emitter.clone(),
+            )));
         *self.emitter.write() = Some(emitter);
     }
 
@@ -564,39 +534,7 @@ impl TerminalService {
 
     /// 调整终端大小
     pub fn resize(&self, session_id: &str, cols: u16, rows: u16) -> Result<()> {
-        let process = {
-            let sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| anyhow!("sessions lock poisoned"))?;
-            Arc::clone(
-                &sessions
-                    .get(session_id)
-                    .ok_or_else(|| anyhow!("Session not found: {}", session_id))?
-                    .process,
-            )
-        };
-        // A ConPTY resize/recovery may wait. It must not hold every session's lock.
-        process.resize(cols, rows)?;
-        if let Some(session) = self
-            .sessions
-            .lock()
-            .map_err(|_| anyhow!("sessions lock poisoned"))?
-            .get(session_id)
-        {
-            session
-                .output_buffer
-                .lock()
-                .map_err(|_| anyhow!("output buffer lock poisoned"))?
-                .resize(cols, rows);
-            session
-                .replay_buffer
-                .lock()
-                .map_err(|_| anyhow!("replay_buffer lock poisoned"))?
-                .record_geometry(cols, rows);
-            session.output_flow.note_geometry(cols, rows);
-        }
-        Ok(())
+        self.host.resize(session_id, cols, rows)
     }
 
     pub fn get_available_shells(&self) -> Vec<ShellInfo> {

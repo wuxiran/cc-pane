@@ -78,9 +78,7 @@ impl TerminalService {
             }
         }
 
-        if let Ok(mut input_mutexes) = self.input_mutexes.lock() {
-            input_mutexes.remove(session_id);
-        }
+        self.host.remove_input_lock(session_id);
         // F5：kill 路径同步清徽章旁路条目（wait 线程只覆盖自然退出）
         self.osc_progress_store.write().remove(session_id);
         self.status_source_store.write().remove(session_id);
@@ -106,31 +104,10 @@ impl TerminalService {
             }
             // 保存 output_buffer 到 dead_buffers，供事后读取
             // 保留足够输出供用户在关闭/断连后短时间回看。
-            if let Ok(mut buf) = session.output_buffer.lock() {
-                buf.shrink(DEAD_OUTPUT_MAX_LINES, DEAD_OUTPUT_MAX_BYTES);
-            }
-            if let Ok(mut replay) = session.replay_buffer.lock() {
-                replay.shrink(DEAD_REPLAY_MAX_BYTES);
-            }
-            if let Ok(mut dead) = self.dead_buffers.lock() {
-                dead.insert(
-                    session_id.to_string(),
-                    DeadBufferEntry {
-                        output_buffer: Arc::clone(&session.output_buffer),
-                        replay_buffer: Arc::clone(&session.replay_buffer),
-                        created_at: Instant::now(),
-                        exit_code: Arc::clone(&session.exit_code),
-                        pid: Some(session.process.pid()),
-                        last_output_at: current_epoch_millis(),
-                    },
-                );
-            }
-            // 设置取消标志，通知 reader 线程停止 emit 事件
-            session.cancelled.store(true, Ordering::Relaxed);
-            // 拆除释放（B-1）：唤醒可能正 park 的 reader。**必须在置 cancelled 之后**
-            // ——被唤醒的 reader 立刻看到取消位并退出，而不是回头再去 read() 一个
-            // 正在拆的 PTY。漏掉这一步，park 中的本地 PTY 会永远卡住。
-            session.output_flow.release();
+            self.host.bury(session_id, &session, session.process.pid());
+            // 设置取消标志，通知 reader 线程停止 emit 事件；随后唤醒可能正 park 的
+            // reader（拆除释放 B-1，顺序见 `HostSession::cancel_reader`）。
+            session.cancel_reader();
             // 标记为已退出，防止等待线程在 kill 后重复发送事件
             {
                 let mut s = meta.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -179,10 +156,9 @@ impl TerminalService {
                 },
             ) in tables.drain()
             {
-                // 先设置取消标志，通知 reader 线程停止（与 kill() 保持一致）
-                session.cancelled.store(true, Ordering::Relaxed);
+                // 先设置取消标志，通知 reader 线程停止（与 kill() 保持一致）；
                 // 拆除释放（B-1）：同 kill 路径——留在 park 的 reader 会拖住退出。
-                session.output_flow.release();
+                session.cancel_reader();
                 {
                     let mut s = meta.status.lock().unwrap_or_else(|e| e.into_inner());
                     *s = SessionStatus::Exited;

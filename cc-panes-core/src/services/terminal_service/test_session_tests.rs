@@ -151,7 +151,7 @@ impl TestSession {
         (host, meta)
     }
 
-    /// 构造并成对登记到 `service.sessions` + `service.session_meta`（同 id 会覆盖旧会话）。
+    /// 构造并成对登记到 `service.host` 的会话表 + `service.session_meta`（同 id 会覆盖旧会话）。
     pub(super) fn install(self, service: &TerminalService, session_id: &str) {
         let (host, meta) = self.build(session_id);
         service

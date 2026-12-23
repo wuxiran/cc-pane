@@ -10,7 +10,7 @@ fn issue64_output_proof_requires_wait_and_readable_final_archive() {
     assert_eq!(output.exited, Some(false));
     assert_eq!(output.retained, Some(false));
     let buffer = {
-        let sessions = service.sessions.lock().unwrap();
+        let sessions = service.host.lock_sessions().unwrap();
         let session = sessions.get("proof").unwrap();
         *session.exit_code.lock().unwrap() = Some(7); // the real waiter's result slot
         session.output_buffer.clone()
@@ -39,8 +39,8 @@ fn issue64_unreadable_archive_does_not_hide_memory_output() {
     let (service, _dir) = terminal_service_for_test();
     install_recording_session(&service, "broken", Arc::new(Mutex::new(Vec::new())));
     service
-        .sessions
-        .lock()
+        .host
+        .lock_sessions()
         .unwrap()
         .get("broken")
         .unwrap()

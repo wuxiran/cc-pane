@@ -34,7 +34,7 @@ fn suppressed_sessions_are_excluded_from_output_persistence() {
         Arc::new(Mutex::new(out))
     };
     {
-        let mut dead = service.dead_buffers.lock().unwrap();
+        let mut dead = service.host.lock_dead_buffers();
         for (id, line) in [("failed", "No conversation found"), ("normal", "hello")] {
             dead.insert(
                 id.to_string(),
@@ -1948,7 +1948,7 @@ fn batch_end_seq_is_always_the_last_chunk_in_the_batch() {
 /// 少 take 一处，下一批会带着上一批的 seq 发出（陈旧 anchor）。
 #[test]
 fn all_three_batch_flush_paths_take_the_batch_end_seq() {
-    let batching = include_str!("terminal_service/output_batcher.rs")
+    let batching = include_str!("terminal_service/host/output_batcher.rs")
         .split("let mut batch_end_seq: Option<u64> = None;")
         .nth(1)
         .expect("batching thread must exist");
@@ -2053,7 +2053,7 @@ fn kill_and_confirm_needs_a_successful_kill_and_an_observed_exit() {
     ));
 
     install_recording_session(&service, "exited", Arc::new(Mutex::new(Vec::new())));
-    *service.sessions.lock().unwrap()["exited"]
+    *service.host.lock_sessions().unwrap()["exited"]
         .exit_code
         .lock()
         .unwrap() = Some(137);
@@ -2070,7 +2070,7 @@ fn kill_and_confirm_needs_a_successful_kill_and_an_observed_exit() {
             ..Default::default()
         }))
         .install(&service, "refused");
-    *service.sessions.lock().unwrap()["refused"]
+    *service.host.lock_sessions().unwrap()["refused"]
         .exit_code
         .lock()
         .unwrap() = Some(0);
@@ -3539,7 +3539,7 @@ fn store_session_checkpoint_reaches_live_and_missing_sessions() {
     install_recording_session(&service, "session-cp", Arc::new(Mutex::new(Vec::new())));
 
     let epoch = {
-        let sessions = service.sessions.lock().expect("sessions lock");
+        let sessions = service.host.lock_sessions().expect("sessions lock");
         let session = sessions.get("session-cp").expect("installed session");
         let mut replay = session.replay_buffer.lock().expect("replay lock");
         replay.push("hello");
@@ -3601,21 +3601,17 @@ fn checkpoint_methods_reach_dead_buffers() {
         replay.push("bye");
         replay.epoch
     };
-    service
-        .dead_buffers
-        .lock()
-        .expect("dead_buffers lock")
-        .insert(
-            "session-dead".to_string(),
-            DeadBufferEntry {
-                output_buffer: Arc::new(Mutex::new(OutputBuffer::new(10, 1024))),
-                replay_buffer,
-                created_at: Instant::now(),
-                exit_code: Arc::new(Mutex::new(Some(0))),
-                pid: None,
-                last_output_at: 0,
-            },
-        );
+    service.host.lock_dead_buffers().insert(
+        "session-dead".to_string(),
+        DeadBufferEntry {
+            output_buffer: Arc::new(Mutex::new(OutputBuffer::new(10, 1024))),
+            replay_buffer,
+            created_at: Instant::now(),
+            exit_code: Arc::new(Mutex::new(Some(0))),
+            pid: None,
+            last_output_at: 0,
+        },
+    );
 
     let outcome = service
         .store_session_checkpoint(
@@ -3689,7 +3685,7 @@ fn sessions_needing_checkpoint_scans_active_sessions_only() {
     install_recording_session(&service, "session-cold", Arc::new(Mutex::new(Vec::new())));
 
     {
-        let sessions = service.sessions.lock().expect("sessions lock");
+        let sessions = service.host.lock_sessions().expect("sessions lock");
         let hot = sessions.get("session-hot").expect("hot session");
         let mut replay = hot.replay_buffer.lock().expect("replay lock");
         replay.push("base");
@@ -3727,7 +3723,7 @@ fn sessions_needing_checkpoint_threshold_is_strictly_greater() {
     install_recording_session(&service, "session-1", Arc::new(Mutex::new(Vec::new())));
 
     {
-        let sessions = service.sessions.lock().expect("sessions lock");
+        let sessions = service.host.lock_sessions().expect("sessions lock");
         let session = sessions.get("session-1").expect("session");
         let mut replay = session.replay_buffer.lock().expect("replay lock");
         replay.push("base");

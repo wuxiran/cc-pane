@@ -1,6 +1,6 @@
 //! 终端模式与 OSC 状态信号的读线程 observer（原 output_reader 内联逻辑）。
 
-use super::output_observer::{ObserverCtx, OutputObserver};
+use super::host::{ObserverCtx, OutputObserver};
 use super::*;
 
 /// CSI 模式 → paste_ready：bracketed paste 开关、退出备用屏。

@@ -62,5 +62,5 @@ impl OutputCursor {
 }
 
 #[cfg(test)]
-#[path = "terminal_output_cursor_tests.rs"]
+#[path = "output_cursor_tests.rs"]
 mod tests;
