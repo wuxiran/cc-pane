@@ -85,10 +85,10 @@ pub use omp::OmpAdapter;
 pub use opencode::OpenCodeAdapter;
 pub use pi::{
     cleanup_omp_managed_state, cleanup_pi_family_managed_state, cleanup_pi_managed_state,
-    pi_managed_sessions_dir, pi_managed_state_dir, pi_managed_state_key, PiAdapter,
-    PiAdapterOptions, PiProjectTrust, PiTransport, OMP_AGENT_HOME_DIR, OMP_MANAGED_STATE_DIR_NAME,
-    PI_AGENT_HOME_DIR, PI_CODING_AGENT_DIR_ENV, PI_CODING_AGENT_SESSION_DIR_ENV,
-    PI_MANAGED_STATE_DIR_NAME,
+    pi_managed_custom_base_url, pi_managed_sessions_dir, pi_managed_state_dir,
+    pi_managed_state_key, PiAdapter, PiAdapterOptions, PiProjectTrust, PiTransport,
+    OMP_AGENT_HOME_DIR, OMP_MANAGED_STATE_DIR_NAME, PI_AGENT_HOME_DIR, PI_CODING_AGENT_DIR_ENV,
+    PI_CODING_AGENT_SESSION_DIR_ENV, PI_MANAGED_STATE_DIR_NAME,
 };
 
 mod adapter;

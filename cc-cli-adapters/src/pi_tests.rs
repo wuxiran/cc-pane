@@ -193,20 +193,52 @@ fn managed_launches_use_distinct_state_dirs_but_share_a_stable_session_root() {
 }
 
 #[test]
-fn managed_provider_rejects_unmapped_type_and_custom_base_url() {
+fn managed_provider_rejects_unmapped_type() {
     let error = match PiAdapter::new().build_command(&context(Some(provider("proxy")))) {
         Ok(_) => panic!("an unmapped provider must be rejected"),
         Err(error) => error,
     };
     assert!(error.to_string().contains("not mapped"));
+}
 
-    let mut custom = provider("open_ai");
-    custom.base_url = Some("https://gateway.example/v1".to_string());
-    let error = match PiAdapter::new().build_command(&context(Some(custom))) {
-        Ok(_) => panic!("a custom managed endpoint must be rejected"),
-        Err(error) => error,
-    };
-    assert!(error.to_string().contains("custom endpoints"));
+#[test]
+fn managed_custom_base_url_routes_the_builtin_provider_through_models_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = context(Some({
+        let mut custom = provider("anthropic");
+        custom.base_url = Some("https://relay.example/".to_string());
+        custom
+    }));
+    ctx.data_dir = dir.path().to_path_buf();
+    let result = PiAdapter::new().build_command(&ctx).unwrap();
+    assert!(result
+        .args
+        .windows(2)
+        .any(|pair| pair == ["--provider", "anthropic"]));
+    let agent_dir = PathBuf::from(&result.env_inject[PI_CODING_AGENT_DIR_ENV]);
+    let models: Value =
+        serde_json::from_str(&std::fs::read_to_string(agent_dir.join("models.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        models,
+        json!({ "providers": { "anthropic": { "baseUrl": "https://relay.example" } } })
+    );
+    // 密钥只在进程环境里，不落进 models.json
+    assert!(result.env_inject.contains_key("ANTHROPIC_API_KEY"));
+    assert!(!models.to_string().contains("key"));
+}
+
+#[test]
+fn managed_official_base_url_writes_no_models_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut official = provider("open_ai");
+    official.base_url = Some("https://api.openai.com/v1/".to_string());
+    assert_eq!(pi_managed_custom_base_url(&official), None);
+    let mut ctx = context(Some(official));
+    ctx.data_dir = dir.path().to_path_buf();
+    let result = PiAdapter::new().build_command(&ctx).unwrap();
+    let agent_dir = PathBuf::from(&result.env_inject[PI_CODING_AGENT_DIR_ENV]);
+    assert!(!agent_dir.join("models.json").exists());
 }
 
 #[test]
