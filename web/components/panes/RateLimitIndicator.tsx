@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ActiveTerminalContext } from "@/hooks/useActiveTerminalSession";
 import { useSessionCostStore } from "@/stores/useSessionCostStore";
-import type { RateLimitWindow } from "@/types/rateLimit";
+import type { TFunction } from "i18next";
+import { CLAUDE_STATUSLINE_SOURCE, type RateLimitSnapshot, type RateLimitWindow } from "@/types/rateLimit";
 import {
   activeRateLimitWindows,
   formatDuration,
@@ -27,7 +28,8 @@ interface RateLimitIndicatorProps {
 /**
  * 订阅额度（5 小时 / 每周窗口）。数据和会话费用同一次读取（同一份 transcript、
  * 同一个 10s 可见性轮询，由 SessionCostIndicator 驱动），这里只渲染。
- * 只有 CLI 在本地日志里写了额度时才出现——目前只有 Codex；没有数据就什么都不显示。
+ * 只有拿得到额度时才出现：Codex 写在会话日志里，Claude 经 statusLine 交给 CC-Panes（issue #62，
+ * 仅订阅用户、首个响应之后）；没有数据就什么都不显示。
  */
 export default function RateLimitIndicator({ terminalContext }: RateLimitIndicatorProps) {
   const { t } = useTranslation("common");
@@ -112,11 +114,18 @@ export default function RateLimitIndicator({ terminalContext }: RateLimitIndicat
           <p style={{ color: "var(--app-status-danger)" }}>{t("rateLimit.reached")}</p>
         ) : null}
         <p className="text-[var(--app-text-tertiary)]">
-          {rateLimits.observedAt
-            ? t("rateLimit.sourceAt", { time: new Date(rateLimits.observedAt).toLocaleString() })
-            : t("rateLimit.source")}
+          {sourceText(rateLimits, t)}
         </p>
       </TooltipContent>
     </Tooltip>
   );
+}
+
+/** Claude 的数字来自 statusLine，按账号取最新；Codex 的来自本会话日志。 */
+function sourceText(rateLimits: RateLimitSnapshot, t: TFunction): string {
+  const time = rateLimits.observedAt ? new Date(rateLimits.observedAt).toLocaleString() : null;
+  if (rateLimits.source === CLAUDE_STATUSLINE_SOURCE && time) {
+    return t("rateLimit.sourceClaudeAt", { time });
+  }
+  return time ? t("rateLimit.sourceAt", { time }) : t("rateLimit.source");
 }

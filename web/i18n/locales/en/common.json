@@ -139,6 +139,7 @@
   "rateLimit.reached": "Limit reached: requests may be rejected until the window resets",
   "rateLimit.source": "Reported by Codex in this session's log. Limits are per account; usage from other sessions or devices shows up after this session's next request.",
   "rateLimit.sourceAt": "Reported by Codex in this session's log at {{time}}. Limits are per account; usage from other sessions or devices shows up after this session's next request.",
+  "rateLimit.sourceClaudeAt": "Reported by Claude Code at {{time}}. Limits are per account; this shows the latest report from any session on the same account.",
   "statusbar.ccchanShow": "Show cc-chan",
   "statusbar.ccchanHide": "Hide cc-chan",
   "statusbar.keepAwake": "Agents working; system sleep is prevented",

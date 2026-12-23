@@ -1,7 +1,7 @@
 //! 项目级 hook：`.claude/settings.local.json` 的 hook 条目
 
 use super::ClaudeAdapter;
-use crate::{build_guarded_hook_command, HookCommandShell};
+use crate::hook_command::{claude_hook_invocation, hook_entry_command};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -169,13 +169,22 @@ impl ClaudeAdapter {
         }
     }
 
-    pub(super) fn build_hook_command(binary_path: &Path, def: &HookDef) -> String {
-        let shell = if cfg!(windows) {
-            HookCommandShell::Windows
-        } else {
-            HookCommandShell::Posix
-        };
-        build_guarded_hook_command(binary_path, def.subcommand, shell)
+    pub(super) fn build_hook_entry(binary_path: &Path, def: &HookDef) -> serde_json::Value {
+        let invocation = claude_hook_invocation(binary_path, def.subcommand);
+        let mut hook = serde_json::json!({
+            "type": "command",
+            "command": invocation.command,
+            "timeout": def.timeout,
+            "async": def.event != "PermissionRequest"
+        });
+        if let Some(args) = invocation.args {
+            hook["args"] = args.into();
+        }
+        if !invocation.guarded {
+            // 卸载后程序不在了也不能挡住用户：没装 Git 的 Windows 上，权限 hook 失败默认会拦下操作。
+            hook["onFailure"] = "continue".into();
+        }
+        serde_json::json!({ "matcher": def.matcher, "hooks": [hook] })
     }
 
     pub(super) fn is_ccpanes_hook_entry(entry: &serde_json::Value) -> bool {
@@ -225,9 +234,8 @@ impl ClaudeAdapter {
             .get("hooks")
             .and_then(|v| v.as_array())
             .and_then(|arr| arr.first())
-            .and_then(|h| h.get("command"))
-            .and_then(|c| c.as_str())
-            .unwrap_or("");
+            .and_then(hook_entry_command)
+            .unwrap_or_default();
         std::iter::once(def.subcommand)
             .chain(Self::legacy_subcommands_for_def(def).iter().copied())
             .any(|subcommand| command.contains(subcommand))
@@ -298,8 +306,7 @@ impl ClaudeAdapter {
                 .and_then(|hooks| hooks.as_array())
                 .map(|items| {
                     items.iter().any(|hook| {
-                        hook.get("command")
-                            .and_then(|cmd| cmd.as_str())
+                        hook_entry_command(hook)
                             .map(|cmd| {
                                 (cmd.contains(HOOK_BINARY_NAME)
                                     || cmd.contains(LEGACY_HOOK_BINARY_NAME))

@@ -139,6 +139,7 @@
   "rateLimit.reached": "已达上限：窗口重置前请求可能被拒绝",
   "rateLimit.source": "数据由 Codex 写在本会话日志中。额度按账号计算，其他会话或设备的用量要等本会话下一次请求后才会反映。",
   "rateLimit.sourceAt": "数据由 Codex 于 {{time}} 写在本会话日志中。额度按账号计算，其他会话或设备的用量要等本会话下一次请求后才会反映。",
+  "rateLimit.sourceClaudeAt": "数据由 Claude Code 于 {{time}} 报告。额度按账号计算，这里显示同一账号所有会话里最新的一次。",
   "statusbar.ccchanShow": "显示 cc酱",
   "statusbar.ccchanHide": "隐藏 cc酱",
   "statusbar.keepAwake": "agent 工作中，已阻止系统休眠",

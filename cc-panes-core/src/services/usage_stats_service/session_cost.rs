@@ -33,11 +33,22 @@ impl UsageStatsService {
                 now_millis(),
             );
         }
-        let result = self.session_cost_for_pty_uncached(pty_session_id);
+        let mut result = self.session_cost_for_pty_uncached(pty_session_id);
         if let Ok(mut reads) = self.session_cost_reads.lock() {
             reads.remove(pty_session_id);
         }
+        if result.rate_limits.is_none() {
+            // Claude 的 transcript 不记额度，改读 statusLine 交接文件（issue #62）。
+            result.rate_limits = self.data_dir.get().and_then(|dir| {
+                crate::services::claude_rate_limits::latest_for_session(dir, pty_session_id)
+            });
+        }
         result
+    }
+
+    /// 设置应用数据目录，只认第一次。
+    pub fn set_data_dir(&self, data_dir: PathBuf) {
+        let _ = self.data_dir.set(data_dir);
     }
 
     fn session_cost_for_pty_uncached(&self, pty_session_id: &str) -> SessionCostSnapshot {

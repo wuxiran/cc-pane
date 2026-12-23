@@ -7,10 +7,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Sharing {
     HardLink,
+    #[cfg_attr(not(unix), allow(dead_code))]
     Clone,
 }
 
@@ -26,8 +26,6 @@ struct SharedData {
     here: u32,
 }
 
-// Windows 的标准库拿不到硬链接数，那里全部按独占算。
-#[cfg_attr(not(unix), allow(dead_code))]
 enum FileSpace {
     Own(u64),
     Shared {
@@ -155,9 +153,40 @@ fn file_space(path: &std::path::Path, meta: &fs::Metadata) -> FileSpace {
     }
 }
 
-#[cfg(not(unix))]
-fn file_space(_path: &std::path::Path, meta: &fs::Metadata) -> FileSpace {
-    FileSpace::Own(if meta.is_dir() { 0 } else { meta.len() })
+/// 标准库在稳定版里拿不到硬链接数，要打开文件问系统；打不开就按独占算。
+#[cfg(windows)]
+fn file_space(path: &std::path::Path, meta: &fs::Metadata) -> FileSpace {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    if !meta.is_file() {
+        return FileSpace::Own(0);
+    }
+    let bytes = meta.len();
+    // 访问权限 0：只查属性，不读内容，文件正被占用时也能打开。
+    let Ok(file) = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+    else {
+        return FileSpace::Own(bytes);
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: 句柄由 `file` 持有，调用期间有效；`info` 是可写的本地变量。
+    let status = unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) };
+    if status.is_err() || info.nNumberOfLinks <= 1 {
+        return FileSpace::Own(bytes);
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    FileSpace::Shared {
+        key: (Sharing::HardLink, info.dwVolumeSerialNumber.into(), index),
+        bytes,
+        total: info.nNumberOfLinks,
+    }
 }
 
 #[cfg(unix)]
