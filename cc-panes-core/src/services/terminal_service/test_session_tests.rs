@@ -135,6 +135,7 @@ impl TestSession {
             replay_buffer: Arc::new(Mutex::new(ReplayBuffer::new(1024))),
             output_flow: Arc::new(OutputFlowGate::new()),
             reader_watch: Arc::new(ReaderIoWatch::new()),
+            subscribers: Arc::default(),
         };
         let meta = SessionMeta {
             launch_id: self.launch_id,

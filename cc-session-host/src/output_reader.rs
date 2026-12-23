@@ -8,6 +8,7 @@ use super::output_flow::{
 };
 use super::output_observer;
 use super::output_sink::OutputSink;
+use super::output_subscribe::OutputSubscribers;
 use super::plain_output::OutputBuffer;
 use super::replay::ReplayBuffer;
 use super::writer::WriterCommand;
@@ -37,6 +38,8 @@ pub struct OutputReader {
     pub replay_buffer: Arc<Mutex<ReplayBuffer>>,
     pub output_flow: Arc<OutputFlowGate>,
     pub watch: Arc<ReaderIoWatch>,
+    /// 按 seq 续订的订阅者（P12）：push 进 replay 的同一把锁内扇出，退出时关闭。
+    pub subscribers: Arc<Mutex<OutputSubscribers>>,
     /// 业务 observer，按注册顺序逐 chunk 调用：
     /// `on_chunk` 在 replay push 之前，`after_send` 在交给合批线程之后。
     pub observers: Vec<Box<dyn output_observer::OutputObserver>>,
@@ -61,6 +64,7 @@ impl OutputReader {
             replay_buffer: read_replay_buffer,
             output_flow: read_output_flow,
             watch: read_watch,
+            subscribers: read_subscribers,
             observers,
             #[cfg(windows)]
             disable_sanitize,
@@ -70,6 +74,8 @@ impl OutputReader {
         // 每会话只警告一次：队列满往往是连续的，逐 chunk 打日志会把日志刷爆。
         let read_desync_warned = AtomicBool::new(false);
         let _reader_scope = read_watch.reader_scope();
+        // 读线程不论怎么退出（EOF / 取消 / 读错 / panic）都断开订阅，消费方不会空等。
+        let _close_subscribers = CloseSubscribersOnExit(read_subscribers.clone());
         let mut buf = [0u8; 4096];
         let mut utf8_carry: Vec<u8> = Vec::new();
         let mut first_output = true;
@@ -179,13 +185,7 @@ impl OutputReader {
                     // 本 chunk 的 end seq——seq 必须与 ReplayBuffer 记账同源
                     // （同一字节流同一计数），锁失败时不产 seq（None）。
                     read_watch.processing("replay-buffer");
-                    let chunk_end_seq = match read_replay_buffer.lock() {
-                        Ok(mut replay) => {
-                            replay.push(&data);
-                            Some(replay.pushed_seq)
-                        }
-                        Err(_) => None,
-                    };
+                    let chunk_end_seq = push_replay(&read_replay_buffer, &read_subscribers, &data);
 
                     read_watch.processing("text-buffer");
                     // 追加到纯文本输出缓冲区
@@ -243,19 +243,51 @@ impl OutputReader {
         if !carry_tail.is_empty() {
             let tail = decode_terminal_output(&carry_tail);
             if !tail.is_empty() {
-                let chunk_end_seq = match read_replay_buffer.lock() {
-                    Ok(mut replay) => {
-                        replay.push(&tail);
-                        Some(replay.pushed_seq)
-                    }
-                    Err(_) => None,
-                };
+                let chunk_end_seq = push_replay(&read_replay_buffer, &read_subscribers, &tail);
                 if let Ok(mut buf) = read_output_buffer.lock() {
                     buf.push(&tail);
                 }
                 let _ = batch_tx.try_send((tail, chunk_end_seq));
             }
         }
+        // 订阅在函数返回时由 `_close_subscribers` 断开（carry 尾巴已在上面扇出）。
         // reader 线程退出时 batch_tx 被 drop，触发 batcher 线程的 Disconnected 分支
     }
+}
+
+struct CloseSubscribersOnExit(Arc<Mutex<OutputSubscribers>>);
+
+impl Drop for CloseSubscribersOnExit {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .close();
+    }
+}
+
+/// 把 chunk 追加进 replay 并扇出给订阅者，返回 push 后的 pushed_seq（本 chunk 的 end seq）。
+///
+/// 扇出在 replay 锁内做：`SessionHost::subscribe` 也在这把锁内算增量并登记，
+/// 两边因此无缝无重（见 `output_subscribe` 模块注释）。锁失败时不产 seq（None）——
+/// 与原来的 replay 记账口径一致——也不扇出，但给订阅者闩上 desync：流里缺了这段。
+fn push_replay(
+    replay_buffer: &Mutex<ReplayBuffer>,
+    subscribers: &Mutex<OutputSubscribers>,
+    data: &str,
+) -> Option<u64> {
+    let Ok(mut replay) = replay_buffer.lock() else {
+        subscribers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .mark_desynced();
+        return None;
+    };
+    replay.push(data);
+    let end_seq = replay.pushed_seq;
+    subscribers
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .publish(data, end_seq);
+    Some(end_seq)
 }

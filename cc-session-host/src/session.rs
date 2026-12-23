@@ -1,6 +1,7 @@
 //! 单个会话的宿主状态：进程、写入通道、输出缓冲与流控闸门。
 
 use super::output_flow::OutputFlowGate;
+use super::output_subscribe::OutputSubscribers;
 use super::plain_output::OutputBuffer;
 use super::replay::{ReplayBuffer, LIVE_OUTPUT_MAX_BYTES, LIVE_OUTPUT_MAX_LINES};
 use super::writer::WriterCommand;
@@ -40,6 +41,8 @@ pub struct HostSession {
     pub output_flow: Arc<OutputFlowGate>,
     /// reader 心跳：把「卡在 read()」和 gate park 分开。
     pub reader_watch: Arc<ReaderIoWatch>,
+    /// 按 seq 续订输出的订阅表（P12）；锁在 replay 锁之内拿。
+    pub subscribers: Arc<Mutex<OutputSubscribers>>,
 }
 
 impl HostSession {
@@ -63,6 +66,7 @@ pub struct HostIo {
     pub replay_buffer: Arc<Mutex<ReplayBuffer>>,
     pub output_flow: Arc<OutputFlowGate>,
     pub reader_watch: Arc<ReaderIoWatch>,
+    pub subscribers: Arc<Mutex<OutputSubscribers>>,
 }
 
 impl HostIo {
@@ -94,6 +98,7 @@ impl HostIo {
         });
         output_flow.attach_session_id(session_id);
         let reader_watch = Arc::new(ReaderIoWatch::new());
+        let subscribers = Arc::new(Mutex::new(OutputSubscribers::default()));
         Self {
             exit_code,
             last_output_at,
@@ -102,6 +107,7 @@ impl HostIo {
             replay_buffer,
             output_flow,
             reader_watch,
+            subscribers,
         }
     }
 
@@ -118,6 +124,7 @@ impl HostIo {
             replay_buffer,
             output_flow,
             reader_watch,
+            subscribers,
         } = self;
         HostSession {
             process,
@@ -129,6 +136,7 @@ impl HostIo {
             replay_buffer,
             output_flow,
             reader_watch,
+            subscribers,
         }
     }
 }
