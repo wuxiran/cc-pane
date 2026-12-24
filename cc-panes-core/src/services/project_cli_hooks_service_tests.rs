@@ -90,6 +90,11 @@ fn startup_upgrade_only_rewrites_existing_legacy_hooks() {
     let project_path = dir.path().join("project");
     let settings_path = project_path.join(".claude").join("settings.local.json");
     fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    let legacy_command = if cfg!(windows) {
+        r#"if exist "C:\old\cc-panes-cli-hook.exe" "C:\old\cc-panes-cli-hook.exe" session-init"#
+    } else {
+        r#""/old/cc-panes-cli-hook" session-init"#
+    };
     fs::write(
         &settings_path,
         serde_json::to_string_pretty(&serde_json::json!({
@@ -98,7 +103,7 @@ fn startup_upgrade_only_rewrites_existing_legacy_hooks() {
                     "matcher": "startup|resume",
                     "hooks": [{
                         "type": "command",
-                        "command": "\"/old/cc-panes-cli-hook\" session-init"
+                        "command": legacy_command
                     }]
                 }]
             }

@@ -4,7 +4,6 @@ import {
   CLOSED_CANVAS_LIMIT,
   addTasksToSheet,
   addZone,
-  arrange,
   bindTasks,
   closeSheet,
   commonZone,
@@ -26,6 +25,7 @@ import {
   MIN_ZONE_W,
   type CanvasSheet,
 } from "./canvasBook";
+import { arrange } from "./canvasArrange";
 import { CARD_H, CARD_W, tidyLayout } from "./canvasLayout";
 import { tidySheet } from "./canvasTidy";
 import { makeThread } from "@/test/utils/workbenchFixtures";
