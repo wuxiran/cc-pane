@@ -76,7 +76,7 @@ pub(super) fn scan(roots: &[DiskScanRoot]) -> ScanResult {
 
 /// 在 is_dir、canonicalize 或 git 枚举之前排除 UNC，避免唤醒 WSL。
 pub(super) fn is_local_path(path: &str) -> bool {
-    !path.starts_with(r"\\") && !(cfg!(windows) && path.starts_with("//"))
+    !(path.starts_with(r"\\") || cfg!(windows) && path.starts_with("//"))
 }
 
 /// 起点去重并补上 worktree。家目录及其上级不扫：太大，还会触发 macOS 的隐私弹窗。
