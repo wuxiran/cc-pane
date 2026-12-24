@@ -19,6 +19,10 @@
 //!
 //! Every writer goes through this module so no code path can quietly add a new entry.
 
+#[path = "project_cache_links.rs"]
+mod links;
+pub(crate) use links::check_cache_dirs;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -103,8 +107,10 @@ pub fn ensure_project_resident_subdir(project_path: &Path, name: &str) -> io::Re
         is_project_resident_entry(name),
         "{name} is not project-resident"
     );
-    ensure_ccpanes_dir(project_path)?;
+    check_cache_dirs(project_path)?;
     let dir = project_cache_dir(project_path).join(name);
+    links::check_dir(&dir)?;
+    ensure_ccpanes_dir(project_path)?;
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -112,6 +118,9 @@ pub fn ensure_project_resident_subdir(project_path: &Path, name: &str) -> io::Re
 /// Remove plain files in `dir` whose mtime is older than `max_age`. Best-effort; returns the
 /// number of files removed. Only looks at metadata, so it never materialises cloud placeholders.
 pub fn prune_stale_files(dir: &Path, max_age: Duration) -> usize {
+    if links::check_dir(dir).is_err() {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
@@ -425,6 +434,7 @@ pub struct LegacyCacheCleanup {
 /// and skipped; sizes come from `symlink_metadata`, so placeholders are never downloaded and
 /// symlinks are removed, never followed.
 pub fn cleanup_legacy_project_cache(project_path: &Path) -> io::Result<LegacyCacheCleanup> {
+    check_cache_dirs(project_path)?;
     let cache = project_cache_dir(project_path);
     let mut report = LegacyCacheCleanup::default();
     match fs::symlink_metadata(&cache) {
@@ -456,7 +466,7 @@ fn remove_tree(path: &Path, report: &mut LegacyCacheCleanup) {
             return;
         }
     };
-    if meta.is_dir() {
+    if meta.is_dir() && !links::is_link(path, &meta) {
         match fs::read_dir(path) {
             Ok(entries) => {
                 for entry in entries {

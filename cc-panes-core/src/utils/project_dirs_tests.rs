@@ -211,3 +211,31 @@ fn cleanup_removes_symlinks_without_following_them() {
     assert!(outside.join("precious").is_file());
     assert!(!cache.join("history").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_prompt_directory_is_never_pruned() {
+    let project = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let cache = project_cache_dir(project.path());
+    fs::create_dir_all(&cache).unwrap();
+    let prompts = cache.join("prompts");
+    std::os::unix::fs::symlink(outside.path(), &prompts).unwrap();
+    fs::write(outside.path().join("keep"), "data").unwrap();
+    assert!(ensure_project_resident_subdir(project.path(), "prompts").is_err());
+    assert_eq!(prune_stale_files(&prompts, Duration::ZERO), 0);
+    assert!(outside.path().join("keep").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_rejects_linked_cache_ancestors() {
+    let project = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let cache = outside.path().join(CACHE_DIR);
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("keep"), "data").unwrap();
+    std::os::unix::fs::symlink(outside.path(), ccpanes_dir(project.path())).unwrap();
+    assert!(cleanup_legacy_project_cache(project.path()).is_err());
+    assert!(cache.join("keep").exists());
+}

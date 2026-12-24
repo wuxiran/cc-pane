@@ -16,6 +16,7 @@ impl HistoryService {
             "HISTORY_LOCAL_PATH_REQUIRED: legacy cache cleanup requires an existing absolute host directory"
         );
         let project_path = normalize_project_path(project_path);
+        project_dirs::check_cache_dirs(&project_path)?;
         let repo = {
             let repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
             equivalent_path_key(&repos, &project_path).and_then(|key| repos.get(&key).cloned())

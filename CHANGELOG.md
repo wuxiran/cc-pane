@@ -11,6 +11,7 @@
 - Turning off remote callers blocks existing guest grants even on all-interface listeners.
 - The new-task dialog makes clear that launch options apply only when starting a session.
 - Large legacy journals keep their session count and current volume when writing new entries.
+- Prompt expiry and old cache cleanup no longer follow linked cache directories.
 
 ## 0.13.13 - 2026-12-24
 
