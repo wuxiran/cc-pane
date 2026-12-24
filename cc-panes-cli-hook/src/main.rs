@@ -196,8 +196,32 @@ fn should_dispatch_event(event_name: &str, raw_stdin: &str) -> bool {
             )
         }
         "waiting-input" => should_dispatch_waiting_input(raw_stdin),
+        "turn-end" => !has_pending_background_agents(raw_stdin),
         _ => true,
     }
+}
+
+/// Claude Code 主会话结束一轮时，后台子 agent 可能还在跑（Stop payload 的
+/// `background_tasks`，Claude Code 2.1.3xx 实测：`{type:"subagent",status:"running",...}`）。
+/// 这时主会话只是在等它们，任务没完：不上报 turn-end，状态停在忙碌、不弹「完成」。
+/// 子 agent 跑完会唤醒主会话再跑一轮，那一轮的 Stop 列表为空，照常上报。
+///
+/// 后台 shell（`type:"shell"`）不算：开着 dev server 之类的长命令很常见，算进去
+/// 就永远收不到完成通知。Claude Code 自己的「Waiting for N agents」也只数 agent。
+fn has_pending_background_agents(raw_stdin: &str) -> bool {
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(raw_stdin) else {
+        return false;
+    };
+    let Some(tasks) = payload
+        .get("background_tasks")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return false;
+    };
+    tasks.iter().any(|task| {
+        let field = |key: &str| task.get(key).and_then(serde_json::Value::as_str);
+        field("status") == Some("running") && field("type") != Some("shell")
+    })
 }
 
 /// Notification → waiting-input 的例行噪声过滤（对齐 Orca 的丢弃规则）。
