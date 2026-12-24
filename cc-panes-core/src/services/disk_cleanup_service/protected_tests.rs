@@ -38,3 +38,10 @@ fn newly_registered_project_blocks_removal() {
     };
     assert!(paths(&service.scan_protected(&[root], &HashMap::new(), &projects)).is_empty());
 }
+
+#[test]
+fn unc_roots_are_excluded_before_worktree_discovery() {
+    assert!(!scan::is_local_path(r"\\wsl.localhost\Ubuntu\home\repo"));
+    assert!(!scan::is_local_path(r"\\server\share\repo"));
+    assert!(scan::is_local_path(r"C:\code\repo"));
+}

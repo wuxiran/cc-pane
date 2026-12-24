@@ -74,21 +74,26 @@ pub(super) fn scan(roots: &[DiskScanRoot]) -> ScanResult {
     }
 }
 
+/// 在 is_dir、canonicalize 或 git 枚举之前排除 UNC，避免唤醒 WSL。
+pub(super) fn is_local_path(path: &str) -> bool {
+    !path.starts_with(r"\\") && !(cfg!(windows) && path.starts_with("//"))
+}
+
 /// 起点去重并补上 worktree。家目录及其上级不扫：太大，还会触发 macOS 的隐私弹窗。
 fn expand_roots(roots: &[DiskScanRoot]) -> BTreeMap<PathBuf, bool> {
     let mut expanded = BTreeMap::new();
     let mut add = |path: &str, registered: bool| {
-        // UNC（含 \\wsl$）逐文件访问极慢，而且会唤醒 WSL。
-        if path.starts_with(r"\\") {
-            return;
+        if !is_local_path(path) {
+            return false;
         }
         if let Some(path) = real_dir(Path::new(path)).filter(|path| !is_too_broad(path)) {
             *expanded.entry(path).or_default() |= registered;
+            return true;
         }
+        false
     };
     for root in roots {
-        add(&root.path, root.registered);
-        if root.registered && Path::new(&root.path).is_dir() {
+        if add(&root.path, root.registered) && root.registered {
             // 不是 git 仓库时没有 worktree，扫目录本身就够了。
             for worktree in WorktreeService::new()
                 .list_worktrees(&root.path)
@@ -303,7 +308,7 @@ pub(super) fn is_tracked(path: &Path) -> bool {
 
 pub(super) fn project_paths<'a>(paths: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
     paths
-        .filter(|path| !path.starts_with(r"\\"))
+        .filter(|path| is_local_path(path))
         .filter_map(|path| real_dir(Path::new(path)))
         .collect()
 }

@@ -14,6 +14,7 @@
 - Prompt expiry and old cache cleanup no longer follow linked cache directories.
 - A delayed prompt received before a task was completed no longer reopens it.
 - Cargo targets without a cache tag now report successful cleanup.
+- Disk scans skip UNC projects before probing for Git worktrees.
 
 ## 0.13.13 - 2026-12-24
 
