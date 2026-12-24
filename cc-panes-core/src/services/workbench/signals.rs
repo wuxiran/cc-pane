@@ -14,6 +14,25 @@ use crate::utils::{AppError, AppResult};
 use chrono::{DateTime, Duration, Utc};
 use std::path::Path;
 
+/// orchestrator 替 worker 写进 leader 终端的消息，不是用户说的话。
+const WORKER_MESSAGE_PREFIXES: &[&str] = &["[worker-report]", "[worker-alert]"];
+
+fn is_user_request(prompt: &str) -> bool {
+    super::title::user_text(prompt).is_some_and(|text| {
+        !WORKER_MESSAGE_PREFIXES
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+    })
+}
+
+/// 标记完成的任务又收到新要求：回到进行中。
+pub(super) fn reopen_done(task: &mut WorkbenchTask) {
+    if task.lifecycle == WorkbenchLifecycle::Done {
+        task.lifecycle = WorkbenchLifecycle::Active;
+        task.done_at = None;
+    }
+}
+
 impl WorkbenchService {
     // ============ 会话信号 ============
 
@@ -307,9 +326,14 @@ impl WorkbenchService {
             task.pending_cli = None;
             task.last_touched_at = now_string(now);
             task.updated_at = now_string(now);
-            if task.lifecycle == WorkbenchLifecycle::Archived {
+            match task.lifecycle {
                 // 归档的任务（防噪音规则或手动）又有人在用：拉回来，不然活着的会话在工作台上看不到。
-                task.lifecycle = WorkbenchLifecycle::Active;
+                WorkbenchLifecycle::Archived => task.lifecycle = WorkbenchLifecycle::Active,
+                // 完成的任务只有用户又派了活才算重新开始；后台任务通知、worker 汇报不算。
+                WorkbenchLifecycle::Done if prompt.is_none_or(is_user_request) => {
+                    reopen_done(&mut task)
+                }
+                _ => {}
             }
             self.repo.upsert_task(&task)?;
             if let Some(text) = prompt {
