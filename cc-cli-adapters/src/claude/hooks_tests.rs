@@ -99,8 +99,8 @@ fn unattended_permission_request_hook_is_registered_synchronously() {
     .unwrap();
     let hook = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
     assert_eq!(hook["async"], false);
-    assert!(hook["command"]
-        .as_str()
+    // 临时目录带 `~` 等字符时（Windows CI 的 `RUNNER~1`）子命令在 `args` 里
+    assert!(crate::hook_command::hook_entry_command(hook)
         .is_some_and(|command| command.contains("permission-request")));
 }
 

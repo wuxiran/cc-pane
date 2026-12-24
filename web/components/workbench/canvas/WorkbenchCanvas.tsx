@@ -15,7 +15,7 @@ import "@xyflow/react/dist/style.css";
 import "../workbench.css";
 import { useTranslation } from "react-i18next";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { cardSize, childSlot, nextFarMode, translate, type XY } from "@/lib/workbench/canvasLayout";
+import { childSlot, nextFarMode, translate, type XY } from "@/lib/workbench/canvasLayout";
 import type { CanvasSearchResult } from "@/lib/workbench/canvasSearch";
 import { commonZone, moveZone, rebindAfterMove, resizeZone, zoneAt, type CanvasSheet } from "@/lib/workbench/canvasBook";
 import type { TaskThread } from "@/types/workbench";
@@ -29,15 +29,15 @@ import { CanvasContextMenu, type CanvasMenuHandlers, type MenuTarget, type NewTa
 import { SelectionToolbar } from "./SelectionToolbar";
 import type { CanvasActions } from "./useCanvasActions";
 import type { CanvasModel } from "./useCanvasModel";
-import { AUTO_FIT_PADDING, useAutoFit } from "./useAutoFit";
+import { AUTO_FIT_PADDING, useCanvasAutoFit } from "./useAutoFit";
 import { useAutoTidy } from "./useAutoTidy";
 import { useZoningVersion } from "./layoutZoning";
 import { useCanvasLinks } from "./useCanvasLinks";
+import { useFlyToTask } from "./useFlyToTask";
 import { LinkContextMenu, LinkKindPopover } from "./LinkControls";
 import { stateColor } from "../stateStyle";
 
 const NODE_TYPES: NodeTypes = { task: TaskCardNode, zone: ZoneNode, worker: WorkerNode, frame: FrameNode };
-const FLY_ZOOM = 0.9;
 
 type ForwardedHandlers = Omit<CanvasMenuHandlers, "onNewTask" | "onNewZone" | "onEditZone" | "onGrouped" | "onTidy" | "onFit" | "onOpenDetail">;
 
@@ -47,7 +47,6 @@ export interface WorkbenchCanvasProps extends ForwardedHandlers {
   model: CanvasModel;
   actions: CanvasActions;
   now: number;
-  /** 搜索命中；null = 没在搜索 */
   /** 搜索命中（卡片 / 区域 / 区域框）；null = 没在搜索 */
   matches: CanvasSearchResult | null;
   selectedTaskId: string | null;
@@ -154,29 +153,7 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
     setSelected((current) => (current.has(externalSelected) ? current : new Set([externalSelected])));
   }, [externalSelected]);
 
-  const flyToTask = useCallback(
-    (taskId: string) => {
-      const at = sheet.positions[taskId];
-      const thread = byId.get(taskId);
-      if (!at || !thread) return;
-      const size = cardSize(thread);
-      void flow.setCenter(at.x + size.width / 2, at.y + size.height / 2, {
-        zoom: Math.max(flow.getZoom(), FLY_ZOOM),
-        duration: 300,
-      });
-      model.flash(taskId);
-    },
-    [byId, flow, model, sheet.positions],
-  );
-
-  // nonce 变化才飞（同一张卡可以反复飞）。
-  const flyRef = useRef(flyToTask);
-  flyRef.current = flyToTask;
-  const flyNonce = props.flyTo?.nonce;
-  const flyTaskId = props.flyTo?.taskId;
-  useEffect(() => {
-    if (flyTaskId) flyRef.current(flyTaskId);
-  }, [flyNonce, flyTaskId]);
+  useFlyToTask({ flow, model, byId, flyTo: props.flyTo });
 
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
@@ -276,24 +253,8 @@ export function WorkbenchCanvas(props: WorkbenchCanvasProps) {
 
   const { tidy, setAutoTidy, setZoneBy } = useAutoTidy({ model, actions, flow, threads, containerRef, dragBase, zoningVersion });
 
-  // 自动适应：只看影响「铺满」的部分（卡片 / 区域的 id、位置、尺寸），选中、远景、闪烁等不触发。
-  const autoFitKey = useMemo(
-    () =>
-      graph.nodes
-        .map((node) => {
-          const width = node.width ?? node.style?.width ?? "";
-          const height = node.height ?? node.style?.height ?? "";
-          return `${node.id}:${Math.round(node.position.x)},${Math.round(node.position.y)}:${width}x${height}`;
-        })
-        .join(";"),
-    [graph.nodes],
-  );
   const autoFitBusy = useCallback(() => dragBase.current !== null || resizeBase.current !== null, []);
-  useAutoFit({ enabled: model.autoFit, flow, containerRef, contentKey: autoFitKey, isBusy: autoFitBusy });
-  // 用户自己缩放 / 拖动画布：想自己看某处，关掉自动适应（程序触发的 fitView / 飞到卡片 event 为 null，不算）。
-  const stopAutoFit = useCallback(() => {
-    if (model.autoFit) model.setAutoFit(false);
-  }, [model]);
+  const stopAutoFit = useCanvasAutoFit({ model, flow, containerRef, nodes: graph.nodes, isBusy: autoFitBusy });
 
   const viewCenter = useCallback((): XY => {
     const rect = containerRef.current?.getBoundingClientRect();

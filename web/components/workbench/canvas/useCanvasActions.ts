@@ -7,7 +7,6 @@ import { useTranslation } from "react-i18next";
 import { type XY } from "@/lib/workbench/canvasLayout";
 import {
   addZone,
-  arrange,
   bindTasks,
   boundTasks,
   groupTasks,
@@ -15,9 +14,9 @@ import {
   renameZone,
   tasksInsideZone,
   unbindTasks,
-  type ArrangeMode,
   type ManualZone,
 } from "@/lib/workbench/canvasBook";
+import { arrange, type ArrangeMode } from "@/lib/workbench/canvasArrange";
 import { tidySheet } from "@/lib/workbench/canvasTidy";
 import type { TaskThread } from "@/types/workbench";
 import type { CanvasModel } from "./useCanvasModel";

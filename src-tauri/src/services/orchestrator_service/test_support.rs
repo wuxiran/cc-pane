@@ -400,10 +400,12 @@ pub(super) async fn run_launch_timeout(reused_existing: bool) -> (String, Vec<Re
         }
     };
 
+    // 取消和回收是两个独立的后台任务，先后没有保证。等到取消再放行创建，事件顺序才确定。
+    let mut events = Vec::from_iter(rx.recv().await);
+
     // 超时已返回给调用方，现在才让创建落地——回收必须由后台任务补做。
     drop(gate_tx);
 
-    let mut events = Vec::new();
     while events.len() < 2 {
         match rx.recv().await {
             Some(event) => events.push(event),

@@ -81,6 +81,7 @@
     }
   },
   "search": "搜索任务 / 工作空间 / 项目 / 布局",
+  "searchCount_one": "{{count}} 处",
   "searchCount_other": "{{count}} 处",
   "searchNoMatch": "没有匹配的任务",
   "newTask": "新任务",
