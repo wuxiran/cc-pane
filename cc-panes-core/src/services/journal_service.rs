@@ -296,8 +296,10 @@ impl JournalService {
 
     /// 添加会话摘要
     pub fn add_session(&self, project_path: &str, summary: SessionSummary) -> Result<u32, String> {
-        // 写入前把项目里的旧 journal（小目录）复制到机器缓存再删旧的；失败就留在原处继续兜底读。
-        // 之后 get_journal_dir 解析到新位置。
+        // 先确认有可用索引，避免正文已追加才发现无法更新索引。
+        if !Self::get_index_path(project_path).is_file() {
+            return Err("index.md does not exist".to_string());
+        }
         crate::utils::project_dirs::prepare_cache_subdir_for_write(
             Path::new(project_path),
             "journal",

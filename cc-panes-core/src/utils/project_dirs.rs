@@ -19,6 +19,10 @@
 //!
 //! Every writer goes through this module so no code path can quietly add a new entry.
 
+#[path = "project_cache_links.rs"]
+mod links;
+pub(crate) use links::check_cache_dirs;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -103,8 +107,10 @@ pub fn ensure_project_resident_subdir(project_path: &Path, name: &str) -> io::Re
         is_project_resident_entry(name),
         "{name} is not project-resident"
     );
-    ensure_ccpanes_dir(project_path)?;
+    check_cache_dirs(project_path)?;
     let dir = project_cache_dir(project_path).join(name);
+    links::check_dir(&dir)?;
+    ensure_ccpanes_dir(project_path)?;
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -112,6 +118,9 @@ pub fn ensure_project_resident_subdir(project_path: &Path, name: &str) -> io::Re
 /// Remove plain files in `dir` whose mtime is older than `max_age`. Best-effort; returns the
 /// number of files removed. Only looks at metadata, so it never materialises cloud placeholders.
 pub fn prune_stale_files(dir: &Path, max_age: Duration) -> usize {
+    if links::check_dir(dir).is_err() {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
@@ -268,8 +277,44 @@ pub fn prepare_cache_entry_for_write(project_path: &Path, name: &str) -> io::Res
 /// [`prepare_cache_entry_for_write`] for a folder entry: also creates the folder.
 pub fn prepare_cache_subdir_for_write(project_path: &Path, name: &str) -> io::Result<PathBuf> {
     let dir = prepare_cache_entry_for_write(project_path, name)?;
+    if name == "journal" && !dir.exists() {
+        if let Some(old) = existing_legacy_entry(project_path, name) {
+            seed_active_journal(&old, &dir)?;
+        }
+    }
     fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// 大目录不能整体迁移。仅复制索引和当前卷，成功后再让读端切换，旧目录保持原样。
+fn seed_active_journal(old: &Path, target: &Path) -> io::Result<()> {
+    let index = old.join("index.md");
+    if !index.try_exists()? {
+        return Ok(());
+    }
+    let mut files = vec![index];
+    let mut latest = None;
+    for entry in fs::read_dir(old)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(number) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("journal-"))
+            .and_then(|s| s.strip_suffix(".md"))
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if latest.as_ref().is_none_or(|(n, _)| *n < number) {
+            latest = Some((number, entry.path()));
+        }
+    }
+    if let Some((_, path)) = latest {
+        files.push(path);
+    }
+    let staging = tempfile::tempdir_in(target.parent().expect("machine cache entry"))?;
+    copy_files_into(&files, staging.path())?;
+    fs::rename(staging.path(), target)
 }
 
 /// Migrate `name` from its legacy location into `target` when `target` is missing and the
@@ -389,6 +434,7 @@ pub struct LegacyCacheCleanup {
 /// and skipped; sizes come from `symlink_metadata`, so placeholders are never downloaded and
 /// symlinks are removed, never followed.
 pub fn cleanup_legacy_project_cache(project_path: &Path) -> io::Result<LegacyCacheCleanup> {
+    check_cache_dirs(project_path)?;
     let cache = project_cache_dir(project_path);
     let mut report = LegacyCacheCleanup::default();
     match fs::symlink_metadata(&cache) {
@@ -420,7 +466,7 @@ fn remove_tree(path: &Path, report: &mut LegacyCacheCleanup) {
             return;
         }
     };
-    if meta.is_dir() {
+    if meta.is_dir() && !links::is_link(path, &meta) {
         match fs::read_dir(path) {
             Ok(entries) => {
                 for entry in entries {

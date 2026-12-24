@@ -67,3 +67,31 @@ fn blank_text_and_unknown_tasks_are_not_recorded() {
     assert!(svc.note_sent_prompt("no-such-task", None, "hi").is_err());
     assert_eq!(user_texts(&thread_of(&svc, "s1")), ["开始"]);
 }
+
+#[test]
+fn delayed_prompt_does_not_reopen_a_later_completion() {
+    use crate::models::workbench::{UpdateWorkbenchTaskRequest, WorkbenchLifecycle};
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    let before = Utc::now() - Duration::seconds(1);
+    let task = svc
+        .note_prompt_at("s1", Some("开始"), before)
+        .unwrap()
+        .unwrap();
+    svc.update_task(
+        &task,
+        UpdateWorkbenchTaskRequest {
+            lifecycle: Some(WorkbenchLifecycle::Done),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    svc.note_prompt_at("s1", Some("已提交的要求"), before)
+        .unwrap();
+    let thread = thread_of(&svc, "s1");
+    assert_eq!(thread.lifecycle, WorkbenchLifecycle::Done);
+    assert!(thread.done_at.is_some());
+    svc.note_prompt_at("s1", Some("新的要求"), Utc::now())
+        .unwrap();
+    assert_eq!(thread_of(&svc, "s1").lifecycle, WorkbenchLifecycle::Active);
+}

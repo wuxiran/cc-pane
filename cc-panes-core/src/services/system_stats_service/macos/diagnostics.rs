@@ -149,7 +149,7 @@ fn cpu_percent(
     // nanoseconds. Subtract before converting, and multiply as f64 so long-lived
     // process counters cannot overflow when the timebase is e.g. 125 / 3.
     let consumed_ns = consumed as f64 * f64::from(numer) / f64::from(denom);
-    (elapsed > 0.0).then(|| (consumed_ns / 1_000_000_000.0 / elapsed * 100.0) as f32)
+    (elapsed > 0.0).then_some((consumed_ns / 1_000_000_000.0 / elapsed * 100.0) as f32)
 }
 
 impl DiagnosticSampler {

@@ -76,6 +76,21 @@ describe("NewTaskDialog 机器与附件", () => {
     useLaunchProfilesStore.setState({ profiles: [{ id: "lp-1", name: "严格模式", targetTools: [] }] } as never);
   });
 
+  it("只建卡时禁用启动环境，未选完的供应商不阻止建卡", async () => {
+    const { onSubmit } = renderDialog();
+    const mode = screen.getByLabelText("Provider 模式");
+    expect(mode).toBeDisabled();
+    const prompt = screen.getByLabelText("第一句话（可选）");
+    fireEvent.change(prompt, { target: { value: "开始" } });
+    expect(mode).toBeEnabled();
+    fireEvent.change(mode, { target: { value: "explicit" } });
+    fireEvent.change(prompt, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("标题"), { target: { value: "稍后开始" } });
+    await userEvent.setup().click(screen.getByRole("button", { name: "创建" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0].launch.providerSelection).not.toBe("explicit");
+  });
+
   it("启动环境：默认跟随绑定，不改工作空间解析出的供应商", async () => {
     const user = userEvent.setup();
     const { onSubmit } = renderDialog();

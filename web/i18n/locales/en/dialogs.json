@@ -293,7 +293,7 @@
   "recentChangesTitle": "Recent Changes",
   "recentChangesAllWorktrees": "View all Worktree changes",
   "legacyCacheCleanupTitle": "Clean up old in-project cache",
-  "legacyCacheCleanupConfirm": "Local History and other machine caches now live in the CC-Panes data folder. Delete the old copy in this project's .ccpanes/.cache? Snapshots recorded before the upgrade will no longer be viewable. Files the CLI still reads (long prompts, handoff notes) are kept.",
+  "legacyCacheCleanupConfirm": "Local History and other machine caches now live in the CC-Panes data folder. Delete the old copy in this project's .ccpanes/.cache? Snapshots recorded before the upgrade will no longer be viewable. You may also be unable to restore labels created after the upgrade if they reference those snapshots. Files the CLI still reads (long prompts, handoff notes) are kept.",
   "legacyCacheCleanupDone": "Removed {{count}} files ({{size}})",
   "legacyCacheCleanupPartial": "Removed {{count}} files ({{size}}); {{failed}} could not be removed",
   "legacyCacheCleanupNothing": "No old in-project cache to clean up",

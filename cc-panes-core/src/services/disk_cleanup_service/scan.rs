@@ -1,7 +1,7 @@
 //! 只读扫描：找出可清理目录并归到所属项目，不计算大小（大小由前端逐个取，边算边显示）。
 use super::rules::{self, Match};
 use super::usage::modified_ms;
-use crate::models::disk_cleanup::DiskScanRoot;
+use crate::models::disk_cleanup::{DiskArtifactCategory, DiskScanRoot};
 use crate::services::WorktreeService;
 use crate::utils::{output_with_timeout, GIT_LOCAL_TIMEOUT};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -74,21 +74,26 @@ pub(super) fn scan(roots: &[DiskScanRoot]) -> ScanResult {
     }
 }
 
+/// 在 is_dir、canonicalize 或 git 枚举之前排除 UNC，避免唤醒 WSL。
+pub(super) fn is_local_path(path: &str) -> bool {
+    !(path.starts_with(r"\\") || cfg!(windows) && path.starts_with("//"))
+}
+
 /// 起点去重并补上 worktree。家目录及其上级不扫：太大，还会触发 macOS 的隐私弹窗。
 fn expand_roots(roots: &[DiskScanRoot]) -> BTreeMap<PathBuf, bool> {
     let mut expanded = BTreeMap::new();
     let mut add = |path: &str, registered: bool| {
-        // UNC（含 \\wsl$）逐文件访问极慢，而且会唤醒 WSL。
-        if path.starts_with(r"\\") {
-            return;
+        if !is_local_path(path) {
+            return false;
         }
         if let Some(path) = real_dir(Path::new(path)).filter(|path| !is_too_broad(path)) {
             *expanded.entry(path).or_default() |= registered;
+            return true;
         }
+        false
     };
     for root in roots {
-        add(&root.path, root.registered);
-        if root.registered && Path::new(&root.path).is_dir() {
+        if add(&root.path, root.registered) && root.registered {
             // 不是 git 仓库时没有 worktree，扫目录本身就够了。
             for worktree in WorktreeService::new()
                 .list_worktrees(&root.path)
@@ -299,4 +304,48 @@ pub(super) fn is_tracked(path: &Path) -> bool {
         Ok(output) => !output.status.success() || !output.stdout.is_empty(),
         Err(_) => true,
     }
+}
+
+pub(super) fn project_paths<'a>(paths: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
+    paths
+        .filter(|path| is_local_path(path))
+        .filter_map(|path| real_dir(Path::new(path)))
+        .collect()
+}
+
+pub(super) fn safe_tree(found: &Found, projects: &[PathBuf]) -> bool {
+    if projects
+        .iter()
+        .any(|project| project.starts_with(&found.path))
+    {
+        return false;
+    }
+    // 构建工具会在产物中自行检出仓库（如 SwiftPM .build/checkouts）。
+    // 仅对依赖目录递归检查独立仓库，跳过大体积构建产物和缓存。
+    if found.kind.category != DiskArtifactCategory::Dependencies {
+        return true;
+    }
+    let mut stack = vec![found.path.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { return false };
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(".git")
+            {
+                return false;
+            }
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            if kind.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    true
 }

@@ -42,6 +42,7 @@ impl WorkbenchService {
                 return Ok(false);
             }
             self.add_event(task_id, now, "step", "user", &short, None, session_id)?;
+            super::signals::reopen_done(&mut task);
             task.last_touched_at = now_string(now);
             task.updated_at = now_string(now);
             self.repo.upsert_task(&task)?;

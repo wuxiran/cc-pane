@@ -12,7 +12,15 @@ const LOOPBACK_PEER: &str = "127.0.0.1:50123";
 const LAN_PEER: &str = "192.168.1.20:50123";
 
 fn app() -> TestApp {
-    AppState::for_test(Arc::new(DirectiveTestBackend::default()))
+    let app = AppState::for_test(Arc::new(DirectiveTestBackend::default()));
+    set_guest_access(&app.state, true);
+    app
+}
+
+fn set_guest_access(state: &AppState, enabled: bool) {
+    let mut settings = state.settings_service.get_settings();
+    settings.orchestrator.allow_remote_callers = enabled;
+    state.settings_service.update_settings(settings).unwrap();
 }
 
 fn issue(state: &AppState, launch_id: &str) -> String {
@@ -252,4 +260,22 @@ async fn real_listener_supplies_the_peer_address() {
         .unwrap();
     assert_eq!(response.status().as_u16(), 200);
     server.abort();
+}
+
+#[tokio::test]
+async fn disabling_remote_callers_blocks_existing_grants_on_every_interface() {
+    let app = app();
+    let token = issue(&app.state, "previous-launch");
+    set_guest_access(&app.state, false);
+    let router = rest_router(app.state.clone());
+    for peer in [LAN_PEER, LOOPBACK_PEER] {
+        assert_eq!(
+            mcp_init(&router, "/mcp", Some(&token), Some(peer)).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        mcp_init(&router, "/mcp", Some(TEST_TOKEN), Some(LAN_PEER)).await,
+        StatusCode::OK
+    );
 }

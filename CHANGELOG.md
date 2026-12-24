@@ -4,6 +4,19 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.14.0 - Unreleased
+
+### Fixed
+- Disk cleanup protects registered projects in all folders and skips dependency folders with nested Git repositories or unreadable subfolders.
+- Turning off remote callers blocks existing guest grants even on all-interface listeners.
+- The new-task dialog makes clear that launch options apply only when starting a session.
+- Large legacy journals keep their session count and current volume when writing new entries.
+- Prompt expiry and old cache cleanup no longer follow linked cache directories.
+- A delayed prompt received before a task was completed no longer reopens it.
+- Cargo targets without a cache tag now report successful cleanup.
+- Disk scans skip UNC projects before probing for Git worktrees.
+- The old cache cleanup dialog warns about newer labels that still depend on old snapshots.
+
 ## 0.13.13 - 2026-12-24
 
 Main threads: **Claude Code on Windows and WSL** gains working hooks, shared MCP servers and worktree forks; a new **Disk cleanup** page; **Claude subscription usage** in the status bar; **CLI launch commands** per provider and launch profile; Workbench zones by layout and better search; reorganized Settings.

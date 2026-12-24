@@ -343,6 +343,7 @@
     "noWorkspaces": "No workspaces yet — add one in the sidebar first",
     "attachRemote": "SSH machines cannot read local files; attachments will not be sent",
     "attach": "Add files",
+    "environmentHint": "Enter a first message to choose a launch environment. Creating a task without starting it does not save these choices.",
     "environment": "Launch environment",
     "machine": "Machine",
     "machineLocal": "This computer"

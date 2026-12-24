@@ -748,6 +748,56 @@ fn done_and_reopen_record_timeline() {
     assert!(svc.get_thread(&task.id).unwrap().is_none());
 }
 
+fn mark_done(svc: &WorkbenchService, id: &str) {
+    svc.update_task(
+        id,
+        UpdateWorkbenchTaskRequest {
+            lifecycle: Some(WorkbenchLifecycle::Done),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_new_request_reopens_a_done_task() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    let id = svc.note_prompt("s1", Some("做个官网")).unwrap().unwrap();
+
+    mark_done(&svc, &id);
+    svc.note_prompt("s1", Some("再加个联系页")).unwrap();
+    env.status("s1", SessionStatus::Thinking);
+    let thread = thread_of(&svc, "s1");
+    assert_eq!(thread.state, WorkbenchState::Running);
+    assert!(thread.done_at.is_none());
+
+    // 从任务面板发的话也算，不等 CLI 回报。
+    mark_done(&svc, &id);
+    svc.note_sent_prompt(&id, Some("s1"), "改下配色").unwrap();
+    let thread = thread_of(&svc, "s1");
+    assert_eq!(thread.lifecycle, WorkbenchLifecycle::Active);
+    assert!(thread.done_at.is_none());
+}
+
+#[test]
+fn automatic_messages_leave_a_done_task_done() {
+    let (svc, env) = service();
+    env.agent("s1", "claude", "/repo/a");
+    let id = svc.note_prompt("s1", Some("做个官网")).unwrap().unwrap();
+    mark_done(&svc, &id);
+    for prompt in [
+        "<task-notification>build finished</task-notification>",
+        "[worker-report] id=b status=completed summary=ok",
+        "[worker-alert] id=b title=w",
+    ] {
+        svc.note_prompt("s1", Some(prompt)).unwrap();
+        let thread = thread_of(&svc, "s1");
+        assert_eq!(thread.state, WorkbenchState::Done, "{prompt}");
+        assert!(thread.done_at.is_some());
+    }
+}
+
 #[test]
 fn empty_title_is_rejected() {
     let (svc, _env) = service();
