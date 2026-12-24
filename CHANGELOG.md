@@ -4,6 +4,11 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.14.0 - Unreleased
+
+### Fixed
+- Disk cleanup skips nested Git repositories, registered projects and unreadable directory trees.
+
 ## 0.13.13 - 2026-12-24
 
 Main threads: **Claude Code on Windows and WSL** gains working hooks, shared MCP servers and worktree forks; a new **Disk cleanup** page; **Claude subscription usage** in the status bar; **CLI launch commands** per provider and launch profile; Workbench zones by layout and better search; reorganized Settings.

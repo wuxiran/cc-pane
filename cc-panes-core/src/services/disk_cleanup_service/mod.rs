@@ -44,7 +44,24 @@ impl DiskCleanupService {
         roots: &[DiskScanRoot],
         names: &HashMap<String, String>,
     ) -> DiskCleanupReport {
-        let result = scan::scan(roots);
+        self.scan_protected(roots, names, &[])
+    }
+
+    pub fn scan_protected(
+        &self,
+        roots: &[DiskScanRoot],
+        names: &HashMap<String, String>,
+        projects: &[String],
+    ) -> DiskCleanupReport {
+        let registered = roots
+            .iter()
+            .filter(|root| root.registered)
+            .map(|root| &root.path);
+        let protected = scan::project_paths(registered.chain(projects));
+        let mut result = scan::scan(roots);
+        result
+            .found
+            .retain(|path, _| scan::safe_tree(path, &protected));
         let volumes = volumes();
         let processes = ProcessSnapshot::take();
         let mut projects = BTreeMap::<PathBuf, DiskProject>::new();
@@ -116,11 +133,18 @@ impl DiskCleanupService {
     }
 
     pub fn clean(&self, path: &str) -> DiskCleanOutcome {
+        self.clean_protected(path, &[])
+    }
+
+    pub fn clean_protected(&self, path: &str, projects: &[String]) -> DiskCleanOutcome {
         let Some(found) = self.known(path).filter(still_cleanable) else {
             return DiskCleanOutcome::NotCleanable;
         };
         if let Some(process) = ProcessSnapshot::take().user_of(&found.path) {
             return DiskCleanOutcome::InUse { process };
+        }
+        if !scan::safe_tree(&found.path, &scan::project_paths(projects.iter())) {
+            return DiskCleanOutcome::NotCleanable;
         }
         match remove(&found) {
             Ok(()) => {

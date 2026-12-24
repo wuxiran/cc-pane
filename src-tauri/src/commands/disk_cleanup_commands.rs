@@ -1,5 +1,5 @@
 //! 磁盘清理命令。只在桌面端提供：会永久删除本机文件。
-use crate::services::{DiskCleanupService, WorkspaceService};
+use crate::services::{DiskCleanupService, ProjectService, WorkspaceService};
 use crate::utils::{AppError, AppResult};
 use cc_panes_core::models::disk_cleanup::{
     DiskArtifactUsage, DiskCleanOutcome, DiskCleanupReport, DiskScanRoot, DiskVolume,
@@ -21,11 +21,13 @@ async fn blocking<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) 
 #[tauri::command]
 pub async fn scan_disk_artifacts(
     extra_folders: Vec<String>,
+    projects: State<'_, Arc<ProjectService>>,
     service: State<'_, Arc<DiskCleanupService>>,
     workspaces: State<'_, Arc<WorkspaceService>>,
 ) -> AppResult<DiskCleanupReport> {
     let service = service.inner().clone();
     let workspaces = workspaces.inner().clone();
+    let projects = projects.inner().clone();
     blocking(move || {
         let mut names = HashMap::new();
         let mut roots = Vec::new();
@@ -47,7 +49,8 @@ pub async fn scan_disk_artifacts(
             path,
             registered: false,
         }));
-        Ok(service.scan(&roots, &names))
+        let protected = registered_projects(&projects)?;
+        Ok(service.scan_protected(&roots, &names, &protected))
     })
     .await?
 }
@@ -81,14 +84,35 @@ pub async fn estimate_disk_cleanup(
 pub async fn clean_disk_artifact(
     path: String,
     service: State<'_, Arc<DiskCleanupService>>,
+    projects: State<'_, Arc<ProjectService>>,
+    workspaces: State<'_, Arc<WorkspaceService>>,
 ) -> AppResult<DiskCleanOutcome> {
     let service = service.inner().clone();
+    let projects = projects.inner().clone();
+    let workspaces = workspaces.inner().clone();
     blocking(move || {
-        let outcome = service.clean(&path);
+        let mut protected = registered_projects(&projects)?;
+        protected.extend(
+            workspaces
+                .list_workspaces()?
+                .into_iter()
+                .flat_map(|workspace| workspace.projects)
+                .filter(|project| project.ssh.is_none())
+                .map(|project| project.path),
+        );
+        let outcome = service.clean_protected(&path, &protected);
         tracing::info!(path = %path, outcome = ?outcome, "cmd::clean_disk_artifact");
-        outcome
+        Ok(outcome)
     })
-    .await
+    .await?
+}
+
+fn registered_projects(projects: &ProjectService) -> AppResult<Vec<String>> {
+    Ok(projects
+        .list_projects()?
+        .into_iter()
+        .map(|project| project.path)
+        .collect())
 }
 
 #[tauri::command]

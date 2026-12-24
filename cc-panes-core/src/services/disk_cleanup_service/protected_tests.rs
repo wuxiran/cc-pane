@@ -1,0 +1,40 @@
+use super::*;
+
+#[test]
+fn nested_repositories_block_scan_and_removal() {
+    let sandbox = Sandbox::new();
+    sandbox.write("app/composer.json", "{}");
+    sandbox.write("app/vendor/pkg/src", "local");
+    let service = DiskCleanupService::new();
+    let vendor = sandbox.path("app/vendor");
+    assert_eq!(
+        paths(&sandbox.scan(&service, "app")),
+        std::slice::from_ref(&vendor)
+    );
+    sandbox.write("app/vendor/pkg/.git", "gitdir: elsewhere");
+    assert_eq!(service.clean(&vendor), DiskCleanOutcome::NotCleanable);
+    assert!(paths(&sandbox.scan(&service, "app")).is_empty());
+    fs::remove_file(sandbox.path("app/vendor/pkg/.git")).unwrap();
+    sandbox.git("app/vendor/pkg", &["init", "-q"]);
+    assert!(paths(&sandbox.scan(&service, "app")).is_empty());
+}
+
+#[test]
+fn newly_registered_project_blocks_removal() {
+    let sandbox = Sandbox::new();
+    sandbox.write("app/package.json", "{}");
+    sandbox.write("app/node_modules/pkg/src", "local");
+    let service = DiskCleanupService::new();
+    assert_eq!(paths(&sandbox.scan(&service, "app")).len(), 1);
+    let path = sandbox.path("app/node_modules");
+    let projects = [sandbox.path("app/node_modules/pkg")];
+    assert_eq!(
+        service.clean_protected(&path, &projects),
+        DiskCleanOutcome::NotCleanable
+    );
+    let root = DiskScanRoot {
+        path: sandbox.path("app"),
+        registered: true,
+    };
+    assert!(paths(&service.scan_protected(&[root], &HashMap::new(), &projects)).is_empty());
+}

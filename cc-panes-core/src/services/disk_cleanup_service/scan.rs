@@ -300,3 +300,40 @@ pub(super) fn is_tracked(path: &Path) -> bool {
         Err(_) => true,
     }
 }
+
+pub(super) fn project_paths<'a>(paths: impl Iterator<Item = &'a String>) -> Vec<PathBuf> {
+    paths
+        .filter(|path| !path.starts_with(r"\\"))
+        .filter_map(|path| real_dir(Path::new(path)))
+        .collect()
+}
+
+// 删除会覆盖整棵树，不能仅检查外层仓库索引。链接只删除自身，不跟随。
+pub(super) fn safe_tree(root: &Path, projects: &[PathBuf]) -> bool {
+    if projects.iter().any(|project| project.starts_with(root)) {
+        return false;
+    }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { return false };
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(".git")
+            {
+                return false;
+            }
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            if kind.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    true
+}
