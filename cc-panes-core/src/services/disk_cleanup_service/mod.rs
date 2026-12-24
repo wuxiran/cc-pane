@@ -202,7 +202,11 @@ fn remove(found: &Found) -> std::io::Result<()> {
     }
     // 有链接指过来、或里面还有别的东西时留下目录和 cargo 标记，下次照常使用、照常识别。
     if found.kind.tool == rules::CARGO && found.linked_from.is_none() && kept.is_empty() {
-        fs::remove_file(found.path.join(rules::CACHE_TAG))?;
+        // Cargo.toml 旁的 target 即使没有标记也能被识别。
+        match fs::remove_file(found.path.join(rules::CACHE_TAG)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
         // 只删空目录：核对之后又有东西写进来就留着。
         fs::remove_dir(&found.path)?;
     }

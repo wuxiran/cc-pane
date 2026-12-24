@@ -478,3 +478,19 @@ mod manual_tests;
 
 #[path = "protected_tests.rs"]
 mod protected_tests;
+
+#[test]
+fn cleaning_untagged_cargo_target_reports_success() {
+    let sandbox = Sandbox::new();
+    sandbox.write("app/Cargo.toml", "");
+    sandbox.write("app/target/debug/.fingerprint/app", "build");
+    let service = DiskCleanupService::new();
+    sandbox.scan(&service, "app");
+    let path = sandbox.path("app/target");
+    service.measure(&path).unwrap();
+    assert!(matches!(
+        service.clean(&path),
+        DiskCleanOutcome::Cleaned { .. }
+    ));
+    assert!(!Path::new(&path).exists());
+}
