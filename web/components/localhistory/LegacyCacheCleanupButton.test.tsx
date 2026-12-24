@@ -32,6 +32,7 @@ describe("LegacyCacheCleanupButton", () => {
     mockTauriInvoke({});
     fireEvent.click(renderButton());
     await waitFor(() => expect(confirmMock).toHaveBeenCalled());
+    expect(confirmMock.mock.calls[0][0]).toMatch(/升级后创建的标签.*无法恢复|unable to restore labels created after the upgrade/);
     expect(invoke).not.toHaveBeenCalledWith("cleanup_legacy_project_cache", expect.anything());
   });
 

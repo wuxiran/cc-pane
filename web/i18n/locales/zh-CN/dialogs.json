@@ -293,7 +293,7 @@
   "recentChangesTitle": "最近更改",
   "recentChangesAllWorktrees": "查看所有 Worktree 的变更",
   "legacyCacheCleanupTitle": "清理项目内旧缓存",
-  "legacyCacheCleanupConfirm": "本地历史等机器缓存已改存 CC-Panes 数据目录。要删除本项目 .ccpanes/.cache 里的旧副本吗？升级前记录的快照将无法再查看。CLI 仍会读取的文件（外置长 prompt、交接说明）会保留。",
+  "legacyCacheCleanupConfirm": "本地历史等机器缓存已改存 CC-Panes 数据目录。要删除本项目 .ccpanes/.cache 里的旧副本吗？升级前记录的快照将无法再查看。升级后创建的标签如果引用了这些快照，也可能无法恢复。CLI 仍会读取的文件（外置长 prompt、交接说明）会保留。",
   "legacyCacheCleanupDone": "已删除 {{count}} 个文件（{{size}}）",
   "legacyCacheCleanupPartial": "已删除 {{count}} 个文件（{{size}}），{{failed}} 个删除失败",
   "legacyCacheCleanupNothing": "项目内没有需要清理的旧缓存",
