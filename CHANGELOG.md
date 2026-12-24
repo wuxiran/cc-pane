@@ -8,6 +8,7 @@
 
 ### Fixed
 - Disk cleanup skips nested Git repositories, registered projects and unreadable directory trees.
+- Turning off remote callers blocks existing guest grants even on all-interface listeners.
 
 ## 0.13.13 - 2026-12-24
 

@@ -38,6 +38,16 @@ pub async fn mcp_auth_middleware(
         .into_iter()
         .flatten()
         .find_map(|token| state.guest_tokens.lookup(token));
+    // 监听所有网卡也不代表允许访客。两个宿主共用这道检查，旧授权不随重启复活。
+    if guest.is_some()
+        && !state
+            .settings_service
+            .get_settings()
+            .orchestrator
+            .allow_remote_callers
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
