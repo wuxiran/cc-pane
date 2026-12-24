@@ -4,7 +4,29 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
-## 0.13.13
+## 0.13.13 - 2026-12-24
+
+Main threads: **Claude Code on Windows and WSL** gains working hooks, shared MCP servers and worktree forks; a new **Disk cleanup** page; **Claude subscription usage** in the status bar; **CLI launch commands** per provider and launch profile; Workbench zones by layout and better search; reorganized Settings.
+
+### Added
+
+- **Disk cleanup** (Settings → Disk cleanup): lists the space build output, dependencies and caches take per project, so you can clear what you don't need. Sizes are what clearing really frees; shared data such as pnpm's `node_modules` isn't counted twice (hard links on Windows included). Nothing is preselected, and folders with Git-tracked files or in use by a process are never deleted. A card in the corner warns when a disk is nearly full and can be turned off.
+- **CLI launch commands**: providers and launch profiles can each set the command or path used to start Claude Code, Codex and others. Priority: launch profile > provider > global setting > default.
+- **Launch environment in the new-task dialog**: provider, account and launch profile; your last choice is remembered.
+- **Workbench zones by layout**, and double-clicking a card goes to the layout it lives in; an **auto-fit** toggle keeps the canvas filling the window; every context menu item has a single-key shortcut.
+- **Workbench search** also finds workspaces, layouts and zones, frames hits in pink with a count, and Enter steps through them.
+- **Remote sessions can message tabs on this machine** (off by default; turn on the setting that lets remote sessions call this machine's ccpanes tools): for directly paired devices. These sessions can control local terminals, so only enable it on a trusted network.
+- Projects on remote devices in the sidebar have a context menu for launching a CLI.
+- Pi works with providers that use a custom base URL (not yet inside WSL).
+- **Experimental ghostty terminal engine** (Settings → Terminal → Advanced): xterm stays the default, and only terminals opened afterwards are affected. Clickable paths and links and inline images are not supported yet; it falls back to xterm if it fails to load.
+- **Claude subscription usage** (5-hour and weekly windows) in the status bar. A status line you configured yourself keeps working.
+- Forking a Claude Code or Codex terminal that runs in WSL can now create a separate Git worktree, like local forks. Git inside the same distro creates it next to the project, uncommitted changes included, and the forked session starts there. Failures are explained in the dialog and undone. Comparing fork results is still local-only.
+
+### Changed
+
+- **Settings reorganized**: regrouped sidebar, plainer wording, and troubleshooting options moved under Advanced.
+- Mouse side buttons, ⌘[ / ⌘] and Alt+← / → only move between top-level pages, no longer between split panes.
+- **Machine-local caches moved out of the project**: Local History snapshots, the session journal, CLI hook state and plan archives of projects outside any workspace now live in CC-Panes' data folder (`~/.cc-panes/project-cache/<name>-<hash>/`) instead of `<project>/.ccpanes/.cache/`. Projects kept in Synology Drive, iCloud Drive, Dropbox, OneDrive or Google Drive no longer push tens of thousands of snapshot files through the sync client. Nothing is moved on upgrade (that would force-download every cloud placeholder): history recorded before the upgrade is still shown, read in place. Once you no longer need it, "Clean up old in-project cache" in the Local History panel deletes the old copy. Long prompts handed to the CLI and Cursor handoff notes stay in the project, since the CLI may only be able to read the project folder; old prompt files are now cleaned up after 7 days.
 
 ### Fixed
 
@@ -12,17 +34,10 @@
 - Commands you added to a hook group created by CC-Panes (Claude Code or Codex) are no longer removed when the hooks are updated, turned off or cleaned up.
 - **Windows crash logs can be resolved**: `crash.log` now records module + offset for each frame, and releases ship a matching symbols package.
 - **YOLO Codex workers** no longer stop at confirmation prompts of other MCP servers.
-- **Disk cleanup shows what clearing really frees**: data shared through APFS clones or hard links, such as pnpm's `node_modules`, is no longer counted as reclaimable.
 - Claude Code launched inside WSL now gets the same workspace / project and shared MCP servers as a native launch: remote servers keep their request headers and SSE transport, and stdio servers (such as `npx …` or a Windows `.exe`) run on Windows through WSL interop. Previously only HTTP servers got through, without headers. Requires WSL interop to be enabled; Codex and OpenCode in WSL are unchanged.
-
-### Added
-
-- **Claude subscription usage** (5-hour and weekly windows) in the status bar. A status line you configured yourself keeps working.
-- Forking a Claude Code or Codex terminal that runs in WSL can now create a separate Git worktree, like local forks. Git inside the same distro creates it next to the project, uncommitted changes included, and the forked session starts there. Failures are explained in the dialog and undone. Comparing fork results is still local-only.
-
-### Changed
-
-- **Machine-local caches moved out of the project**: Local History snapshots, the session journal, CLI hook state and plan archives of projects outside any workspace now live in CC-Panes' data folder (`~/.cc-panes/project-cache/<name>-<hash>/`) instead of `<project>/.ccpanes/.cache/`. Projects kept in Synology Drive, iCloud Drive, Dropbox, OneDrive or Google Drive no longer push tens of thousands of snapshot files through the sync client. Nothing is moved on upgrade (that would force-download every cloud placeholder): history recorded before the upgrade is still shown, read in place. Once you no longer need it, "Clean up old in-project cache" in the Local History panel deletes the old copy. Long prompts handed to the CLI and Cursor handoff notes stay in the project, since the CLI may only be able to read the project folder; old prompt files are now cleaned up after 7 days.
+- The last terminal line is no longer cut in half by the status bar.
+- Tasks started from a project without a recorded workspace now appear in the zone of the workspace that owns the project instead of a zone of their own.
+- Long content no longer pushes dialogs such as the cc-switch import out of their panel.
 
 ## 0.13.12 - 2026-12-20
 
