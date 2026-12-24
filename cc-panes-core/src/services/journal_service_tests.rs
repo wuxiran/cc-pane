@@ -43,13 +43,14 @@ fn get_recent_journal_returns_empty_when_no_file() {
 
 #[test]
 fn add_session_fails_without_index() {
-    // journal 目录会被创建，但 index.md 不存在时 update_index 必须显式报错
+    // 缺少索引时应先报错，不能留下半条记录。
     let dir = TempDir::new().expect("temp dir");
     let svc = JournalService::default();
     let err = svc
         .add_session(dir.path().to_str().unwrap(), summary("t", vec![]))
         .expect_err("no index.md");
     assert_eq!(err, "index.md does not exist");
+    assert!(!crate::utils::project_dirs::machine_cache_entry(dir.path(), "journal").exists());
 }
 
 #[test]
@@ -193,4 +194,33 @@ fn legacy_in_project_journal_is_read_then_migrated_on_write() {
     );
     let machine = crate::utils::project_dirs::machine_cache_entry(dir.path(), "journal");
     assert!(machine.join("index.md").is_file());
+}
+
+#[test]
+fn large_legacy_journal_continues_latest_volume_without_moving_archives() {
+    use crate::utils::project_dirs;
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().to_str().unwrap();
+    let [old, _] = project_dirs::legacy_entries(dir.path(), "journal");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("index.md"), "<!-- @@@auto:current-status -->\n- **Total Sessions**: 64\n<!-- @@@/auto:current-status -->").unwrap();
+    for i in 0..64 {
+        fs::write(old.join(format!("journal-{i}.md")), "prior entry\n").unwrap();
+    }
+    let svc = JournalService::default();
+    assert_eq!(
+        svc.add_session(project, summary("next", vec![])).unwrap(),
+        65
+    );
+    assert_eq!(svc.get_index(project).unwrap().total_sessions, 65);
+    let content = svc.get_recent_journal(project).unwrap();
+    assert!(content.starts_with("prior entry"));
+    assert!(content.contains("Session 65"));
+    assert_eq!(
+        fs::read_to_string(old.join("journal-63.md")).unwrap(),
+        "prior entry\n"
+    );
+    assert!(!project_dirs::machine_cache_entry(dir.path(), "journal")
+        .join("journal-0.md")
+        .exists());
 }
