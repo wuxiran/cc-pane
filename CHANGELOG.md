@@ -7,7 +7,7 @@
 ## 0.14.0 - Unreleased
 
 ### Fixed
-- Disk cleanup skips nested Git repositories, registered projects and unreadable directory trees.
+- Disk cleanup protects registered projects in all folders and skips dependency folders with nested Git repositories or unreadable subfolders.
 - Turning off remote callers blocks existing guest grants even on all-interface listeners.
 - The new-task dialog makes clear that launch options apply only when starting a session.
 - Large legacy journals keep their session count and current volume when writing new entries.

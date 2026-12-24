@@ -1,7 +1,7 @@
 //! 只读扫描：找出可清理目录并归到所属项目，不计算大小（大小由前端逐个取，边算边显示）。
 use super::rules::{self, Match};
 use super::usage::modified_ms;
-use crate::models::disk_cleanup::DiskScanRoot;
+use crate::models::disk_cleanup::{DiskArtifactCategory, DiskScanRoot};
 use crate::services::WorktreeService;
 use crate::utils::{output_with_timeout, GIT_LOCAL_TIMEOUT};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -313,12 +313,19 @@ pub(super) fn project_paths<'a>(paths: impl Iterator<Item = &'a String>) -> Vec<
         .collect()
 }
 
-// 删除会覆盖整棵树，不能仅检查外层仓库索引。链接只删除自身，不跟随。
-pub(super) fn safe_tree(root: &Path, projects: &[PathBuf]) -> bool {
-    if projects.iter().any(|project| project.starts_with(root)) {
+pub(super) fn safe_tree(found: &Found, projects: &[PathBuf]) -> bool {
+    if projects
+        .iter()
+        .any(|project| project.starts_with(&found.path))
+    {
         return false;
     }
-    let mut stack = vec![root.to_path_buf()];
+    // 构建工具会在产物中自行检出仓库（如 SwiftPM .build/checkouts）。
+    // 仅对依赖目录递归检查独立仓库，跳过大体积构建产物和缓存。
+    if found.kind.category != DiskArtifactCategory::Dependencies {
+        return true;
+    }
+    let mut stack = vec![found.path.clone()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(dir) else {
             return false;

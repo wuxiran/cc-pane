@@ -45,3 +45,31 @@ fn unc_roots_are_excluded_before_worktree_discovery() {
     assert!(!scan::is_local_path(r"\\server\share\repo"));
     assert!(scan::is_local_path(r"C:\code\repo"));
 }
+
+#[test]
+fn swift_build_checkouts_are_cleanable_unless_registered() {
+    let sandbox = Sandbox::new();
+    sandbox.write("app/Package.swift", "");
+    sandbox.write("app/.build/checkouts/x/.git/HEAD", "ref: refs/heads/main");
+    let service = DiskCleanupService::new();
+    let build = sandbox.path("app/.build");
+    let registered = [sandbox.path("app/.build/checkouts/x")];
+    let root = DiskScanRoot {
+        path: sandbox.path("app"),
+        registered: true,
+    };
+    assert!(paths(&service.scan_protected(&[root], &HashMap::new(), &registered)).is_empty());
+    assert_eq!(
+        paths(&sandbox.scan(&service, "app")),
+        std::slice::from_ref(&build)
+    );
+    assert_eq!(
+        service.clean_protected(&build, &registered),
+        DiskCleanOutcome::NotCleanable
+    );
+    assert!(matches!(
+        service.clean(&build),
+        DiskCleanOutcome::Cleaned { .. }
+    ));
+    assert!(!Path::new(&build).exists());
+}

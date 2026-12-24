@@ -61,7 +61,7 @@ impl DiskCleanupService {
         let mut result = scan::scan(roots);
         result
             .found
-            .retain(|path, _| scan::safe_tree(path, &protected));
+            .retain(|_, found| scan::safe_tree(found, &protected));
         let volumes = volumes();
         let processes = ProcessSnapshot::take();
         let mut projects = BTreeMap::<PathBuf, DiskProject>::new();
@@ -143,7 +143,7 @@ impl DiskCleanupService {
         if let Some(process) = ProcessSnapshot::take().user_of(&found.path) {
             return DiskCleanOutcome::InUse { process };
         }
-        if !scan::safe_tree(&found.path, &scan::project_paths(projects.iter())) {
+        if !scan::safe_tree(&found, &scan::project_paths(projects.iter())) {
             return DiskCleanOutcome::NotCleanable;
         }
         match remove(&found) {
