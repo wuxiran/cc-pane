@@ -161,10 +161,10 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
     providerAccountId: "providerAccountId" in patch ? patch.providerAccountId : prev.providerAccountId,
     launchProfileId: "launchProfileId" in patch ? patch.launchProfileId : prev.launchProfileId,
   })), []);
-  const canSubmit = title.trim().length > 0 && target !== null && !submitting && (!scheduleOn || scheduleValid) && !envIncomplete(env);
   const attachedPaths = attachments.flatMap((item) => (item.path ? [item.path] : []));
   const initialPrompt = promptWithAttachments(prompt, attachedPaths, target?.runtimeKind ?? "local");
   const hasPrompt = initialPrompt !== null;
+  const canSubmit = title.trim().length > 0 && target !== null && !submitting && (!scheduleOn || scheduleValid) && (!hasPrompt || !envIncomplete(env));
   // 远程机器读不到本机文件：路径不会发过去，直接说明而不是悄悄丢掉
   const remoteAttachments = target?.runtimeKind === "ssh" && attachedPaths.length > 0;
 
@@ -185,7 +185,7 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
           origin: "user",
         },
         initialPrompt,
-        launch: applyNewTaskEnv(target.launch, env),
+        launch: hasPrompt ? applyNewTaskEnv(target.launch, env) : target.launch,
         schedule: scheduleOn ? requestFromDraft(scheduleDraft) : null,
       });
       onOpenChange(false);
@@ -289,10 +289,11 @@ export function NewTaskDialog({ open, draft, onOpenChange, onSubmit }: NewTaskDi
               </Select>
             </div>
           </div>
-          <div className="flex flex-col gap-1.5" data-testid="workbench-new-task-env">
+          <fieldset disabled={!hasPrompt} className="flex min-w-0 flex-col gap-1.5" data-testid="workbench-new-task-env">
             <Label>{t("dialog.environment")}</Label>
             <LauncherProviderRow draft={envDraft} onChange={patchEnv} remote={target ? target.runtimeKind !== "local" : false} />
-          </div>
+            {!hasPrompt && <p className="text-xs text-muted-foreground">{t("dialog.environmentHint")}</p>}
+          </fieldset>
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="wb-new-prompt">{t("dialog.prompt")}</Label>
