@@ -117,3 +117,129 @@ fn without_a_configured_current_account_nothing_is_copied() {
     }
     assert!(!account_projects(home.path(), "new").join(PROJ).exists());
 }
+
+mod ensure_resume {
+    use super::*;
+
+    const ID: &str = "ea343acd-086c-403c-bf1c-ffe1f323e03e";
+
+    fn transcript(config: &Path, proj: &str) -> PathBuf {
+        config
+            .join("projects")
+            .join(proj)
+            .join(format!("{ID}.jsonl"))
+    }
+
+    fn age(path: &Path, secs_ago: u64) {
+        let time = SystemTime::now() - Duration::from_secs(secs_ago);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    /// 实测场景：会话是 `rec`（账号目录）建的，启动器换成读 `~/.claude` 的 `qlaude` 后 resume。
+    #[test]
+    fn copies_from_hint_when_target_lacks_it() {
+        let home = tempfile::tempdir().unwrap();
+        let rec = home.path().join(".rec/claude/accounts/org/config");
+        let source = transcript(&rec, PROJ);
+        write(&source, "{\"a\":1}\n");
+        write(&source.with_file_name(ID).join("subagents/x.jsonl"), "{}\n");
+        let target = home.path().join(".claude");
+
+        let out = ensure_resume_transcript(ID, &target, Some(&source), &[]);
+
+        assert_eq!(out.status, TranscriptMigrationStatus::Copied);
+        assert_eq!(
+            fs::read_to_string(transcript(&target, PROJ)).unwrap(),
+            "{\"a\":1}\n"
+        );
+        assert!(target
+            .join("projects")
+            .join(PROJ)
+            .join(ID)
+            .join("subagents/x.jsonl")
+            .is_file());
+        assert!(source.is_file(), "copy, never move");
+    }
+
+    #[test]
+    fn finds_source_in_lookup_roots_without_hint() {
+        let home = tempfile::tempdir().unwrap();
+        let other = home.path().join("other");
+        write(&transcript(&other, PROJ), "x\n");
+        let target = home.path().join(".claude");
+
+        let out = ensure_resume_transcript(ID, &target, None, &[other.join("projects")]);
+
+        assert_eq!(out.status, TranscriptMigrationStatus::Copied);
+        assert!(transcript(&target, PROJ).is_file());
+    }
+
+    #[test]
+    fn keeps_target_when_it_is_newest() {
+        let home = tempfile::tempdir().unwrap();
+        let other = home.path().join("other");
+        let source = transcript(&other, PROJ);
+        write(&source, "old\n");
+        age(&source, 3600);
+        let target = home.path().join(".claude");
+        write(&transcript(&target, PROJ), "new\n");
+
+        let out = ensure_resume_transcript(ID, &target, Some(&source), &[]);
+
+        assert_eq!(out.status, TranscriptMigrationStatus::AlreadyPresent);
+        assert_eq!(
+            fs::read_to_string(transcript(&target, PROJ)).unwrap(),
+            "new\n"
+        );
+    }
+
+    #[test]
+    fn refreshes_stale_target_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let other = home.path().join("other");
+        let source = transcript(&other, PROJ);
+        write(&source, "continued elsewhere\n");
+        let target = home.path().join(".claude");
+        let stale = transcript(&target, PROJ);
+        write(&stale, "stale\n");
+        age(&stale, 3600);
+
+        let out = ensure_resume_transcript(ID, &target, Some(&source), &[]);
+
+        assert_eq!(out.status, TranscriptMigrationStatus::Copied);
+        assert_eq!(fs::read_to_string(stale).unwrap(), "continued elsewhere\n");
+    }
+
+    #[test]
+    fn rejects_hint_with_wrong_shape() {
+        let home = tempfile::tempdir().unwrap();
+        // 文件名对得上，但不在 `projects/<项目>/` 下：不用。
+        let bogus = home.path().join("secrets").join(format!("{ID}.jsonl"));
+        write(&bogus, "x\n");
+        let target = home.path().join(".claude");
+
+        let out = ensure_resume_transcript(ID, &target, Some(&bogus), &[]);
+
+        assert_eq!(out.status, TranscriptMigrationStatus::NotFound);
+        assert!(!target.join("projects").exists());
+    }
+
+    #[test]
+    fn not_found_and_invalid_id() {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join(".claude");
+        assert_eq!(
+            ensure_resume_transcript(ID, &target, None, &[]).status,
+            TranscriptMigrationStatus::NotFound
+        );
+        assert_eq!(
+            ensure_resume_transcript("../etc", &target, None, &[]).status,
+            TranscriptMigrationStatus::InvalidId
+        );
+    }
+}

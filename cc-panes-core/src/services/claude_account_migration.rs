@@ -223,6 +223,122 @@ fn prepare_claude_relaunch_in(
     }
 }
 
+/// 所有 `projects/` 根下这个会话的 transcript（只扫一层项目目录），不含 `skip_root`。
+fn transcript_candidates(roots: &[PathBuf], resume_id: &str, skip_root: &Path) -> Vec<PathBuf> {
+    let file_name = format!("{resume_id}.jsonl");
+    roots
+        .iter()
+        .filter(|root| !super::cli_sessions::same_dir(root, skip_root))
+        .filter_map(|root| fs::read_dir(root).ok())
+        .flat_map(|entries| entries.flatten())
+        .map(|entry| entry.path().join(&file_name))
+        .filter(|candidate| candidate.is_file())
+        .collect()
+}
+
+/// 调用方给的 transcript 路径（来自会话索引）：必须形如 `<…>/projects/<项目目录>/<id>.jsonl`。
+/// 这个值经 adapter options 传进来，调用方不可信，形状不对一律不用。
+fn validated_hint(hint: &Path, resume_id: &str) -> Option<PathBuf> {
+    let file_ok = hint
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy() == format!("{resume_id}.jsonl"));
+    let under_projects = hint
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "projects");
+    (hint.is_absolute() && file_ok && under_projects && hint.is_file()).then(|| hint.to_path_buf())
+}
+
+/// `--resume` 前调用：保证 `target_config_dir`（这次启动的 Claude 真正读的配置目录）下有
+/// 这个会话最新的 transcript。
+///
+/// Claude 只在自己的配置目录里找会话，而同一个会话可能是别的启动器（`rec` / `qlaude` /
+/// 其它包装器各自用不同的 `CLAUDE_CONFIG_DIR`）建的；换了启动器之后直接 resume 就是
+/// `No conversation found`。这里在已知位置（`extra_roots` + 会话索引给的 `hint`）里找出最新
+/// 的一份，比目标里的新就复制过去。只复制不移动。
+pub fn ensure_resume_transcript(
+    resume_id: &str,
+    target_config_dir: &Path,
+    hint: Option<&Path>,
+    extra_roots: &[PathBuf],
+) -> TranscriptMigrationResult {
+    let resume_id = resume_id.trim().to_string();
+    let result = |status, source: Option<&Path>, error: Option<String>| TranscriptMigrationResult {
+        resume_id: resume_id.clone(),
+        status,
+        source: source.map(|p| p.display().to_string()),
+        error,
+    };
+    if !is_safe_component(&resume_id) {
+        return result(TranscriptMigrationStatus::InvalidId, None, None);
+    }
+    let target_projects = target_config_dir.join("projects");
+    let in_target = find_transcript(
+        std::slice::from_ref(&target_projects),
+        &resume_id,
+        Path::new(""),
+    );
+    let newest_source = hint
+        .and_then(|hint| validated_hint(hint, &resume_id))
+        .filter(|hint| {
+            !hint
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|root| super::cli_sessions::same_dir(root, &target_projects))
+        })
+        .into_iter()
+        .chain(transcript_candidates(
+            extra_roots,
+            &resume_id,
+            &target_projects,
+        ))
+        .max_by_key(|path| modified(path));
+    let Some(source) = newest_source else {
+        let status = if in_target.is_some() {
+            TranscriptMigrationStatus::AlreadyPresent
+        } else {
+            TranscriptMigrationStatus::NotFound
+        };
+        return result(status, None, None);
+    };
+    // 目标里那份不比任何来源旧：说明一直在这个目录里续写，什么都不用做。
+    if let Some(existing) = &in_target {
+        if modified(existing) >= modified(&source) {
+            return result(TranscriptMigrationStatus::AlreadyPresent, None, None);
+        }
+    }
+    match copy_transcript(&source, &target_projects) {
+        Ok(true) => result(TranscriptMigrationStatus::Copied, Some(&source), None),
+        Ok(false) => result(
+            TranscriptMigrationStatus::AlreadyPresent,
+            Some(&source),
+            None,
+        ),
+        Err(error) => result(
+            TranscriptMigrationStatus::Failed,
+            Some(&source),
+            Some(error.to_string()),
+        ),
+    }
+}
+
+/// 本机查找用的 `projects/` 根：进程环境、`~/.claude`、额外账号目录、登录账号。
+pub fn lookup_projects_roots() -> Vec<PathBuf> {
+    store("claude")
+        .map(|store| {
+            session_roots(
+                store,
+                &RootContext::from_process_with_accounts(),
+                RootPurpose::Lookup,
+            )
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|root| root.dir)
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "claude_account_migration_tests.rs"]
 mod tests;

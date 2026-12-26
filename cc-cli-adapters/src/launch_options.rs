@@ -48,6 +48,13 @@ pub const MANAGED_PROVIDER_CUSTOM_ENV_OPTION: &str = "__ccpanesProviderCustomEnv
 /// environment points at. Set only when the launch environment names one.
 pub const SESSION_HOME_OPTION: &str = "__ccpanesSessionHome";
 
+/// Internal adapter option: where the session index last saw the transcript of the Claude
+/// session being resumed (`<config>/projects/<project>/<id>.jsonl`). The launch copies it into
+/// the config dir this launch will actually read when that dir lacks it (the session may have
+/// been created by another launcher with its own `CLAUDE_CONFIG_DIR`). Caller-supplied: shape is
+/// validated before use, and it is never forwarded to the CLI.
+pub const RESUME_TRANSCRIPT_HINT_OPTION: &str = "__ccpanesResumeTranscriptHint";
+
 /// Internal adapter option: merged native Codex config leaves (provider ← profile fragments),
 /// a JSON array of `key=value` strings with TOML literal values. Each becomes one `-c` flag.
 /// Never contains secrets (fragments reject secret-like keys on save).

@@ -113,6 +113,52 @@ fn summarize_terminal_input(data: &str) -> serde_json::Value {
     serde_json::json!({ "charCount": data.chars().count(), "utf8Bytes": data.len() })
 }
 
+/// 本机 Claude resume：把会话索引记下的 transcript 位置随请求带给后端。
+///
+/// 后端（daemon）没有会话索引，只认识进程环境、`~/.claude` 与已登记的账号目录；会话若是
+/// 别的启动器建的（如 `rec` 的账号目录，索引靠 hook 学到），没有这个提示就找不到原件，
+/// 换启动器后 `--resume` 报 `No conversation found`。
+fn attach_resume_transcript_hint(
+    request: &mut CreateSessionRequest,
+    session_index: &cc_panes_core::services::SessionIndexService,
+) {
+    if request.ssh.is_some()
+        || request.wsl.is_some()
+        || request.effective_cli_tool() != cc_panes_core::models::CliTool::Claude
+    {
+        return;
+    }
+    let Some(resume_id) = request
+        .resume_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let file_path = match session_index.lookup_sessions(std::slice::from_ref(&resume_id)) {
+        Ok(entries) => entries
+            .into_iter()
+            .find(|entry| entry.session_id == resume_id && entry.cli_tool == "claude")
+            .map(|entry| entry.file_path)
+            .filter(|path| !path.trim().is_empty()),
+        Err(error) => {
+            debug!(%error, "resume transcript hint: session index lookup failed");
+            None
+        }
+    };
+    if let Some(file_path) = file_path {
+        request
+            .adapter_options
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                cc_cli_adapters::RESUME_TRANSCRIPT_HINT_OPTION.to_string(),
+                serde_json::Value::String(file_path),
+            );
+    }
+}
+
 /// 创建终端会话
 #[tauri::command]
 pub async fn create_terminal_session(
@@ -121,10 +167,12 @@ pub async fn create_terminal_session(
     launch_history_service: State<'_, Arc<LaunchHistoryService>>,
     history_watch_manager: State<'_, Arc<HistoryWatchManager>>,
     session_restore_service: State<'_, Arc<SessionRestoreService>>,
+    session_index_service: State<'_, Arc<cc_panes_core::services::SessionIndexService>>,
     request: Option<CreateSessionRequest>,
 ) -> AppResult<String> {
-    let request = request
+    let mut request = request
         .ok_or_else(|| AppError::from("create_terminal_session requires a non-null request"))?;
+    attach_resume_transcript_hint(&mut request, session_index_service.inner());
 
     debug!(
         project_path = %request.project_path,

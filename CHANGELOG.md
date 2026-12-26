@@ -7,6 +7,7 @@
 ## 0.14.0 - Unreleased
 
 ### Fixed
+- Resuming Claude tabs after switching launchers (for example rec to qlaude) no longer fails with "No conversation found": the conversation is copied from the old config directory into the one the current launcher reads.
 - Disk cleanup protects registered projects in all folders and skips dependency folders with nested Git repositories or unreadable subfolders.
 - Turning off remote callers blocks existing guest grants even on all-interface listeners.
 - The new-task dialog makes clear that launch options apply only when starting a session.
