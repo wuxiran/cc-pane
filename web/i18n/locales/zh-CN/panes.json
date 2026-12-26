@@ -585,6 +585,7 @@
   "resumeLaunchFailed": "会话恢复失败：resume 目标可能已失效（{{cli}}）。原对话未能接上，可在该标签重新启动或新建会话。",
   "resumeTargetMissing": "会话恢复失败：{{cli}} 的原对话已不存在，已撤销续接记录。重启该标签将新建会话。",
   "resumeTargetMissingRelaunched": "{{cli}} 的原对话已不存在，已在原标签新建会话。",
+  "resumeTranscriptCopied": "{{cli}} 的原对话存在另一个配置目录里（多半是换过启动器），已复制到当前启动器的目录，本次 resume 可以接上。",
   "resumeTargetMissingLoop": "原对话已不存在，自动新建后仍然失败，已停止重试。可以重试启动或移除这个终端。",
   "coldReplayNotResumedHeader": "以下是上次会话的旧输出：原对话未续接，将新建会话",
   "nativeCliMissing": "WSL 发行版 {{distro}} 内没有原生 Linux 版 {{cli}}，启动失败。请在该发行版内执行：{{fix}}",

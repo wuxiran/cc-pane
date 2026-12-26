@@ -591,6 +591,10 @@ impl TerminalService {
             let effective_prompt =
                 merge_session_prompts([launch_append_system_prompt.clone(), spec_prompt]);
             let mut local_adapter_options = adapter_options.clone();
+            // 会话索引给的 transcript 位置只给下面的 resume 对齐用，不交给适配器。
+            let resume_transcript_hint = local_adapter_options
+                .remove(cc_cli_adapters::RESUME_TRANSCRIPT_HINT_OPTION)
+                .and_then(|value| value.as_str().map(PathBuf::from));
             // 显式 launch cwd：从 cwd 读项目配置的 CLI 要把 MCP 文件写在这里
             // （CliAdapterContext::launch_dir；没有时退回工作空间 / 项目路径，与 local_cwd 同口径）。
             if let Some(cwd) = launch_cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
@@ -819,6 +823,18 @@ impl TerminalService {
             env_vars.extend(result.env_inject);
             // 用户填的环境变量（供应商 + 账号两层）优先于适配器自动注入的同名变量。
             env_vars.extend(provider_custom_vars.clone());
+            if cli_tool == CliTool::Claude {
+                if let Some(resume_id) = resume_id.map(str::trim).filter(|id| !id.is_empty()) {
+                    self.align_claude_resume_transcript(
+                        session_id,
+                        launch_id,
+                        resume_id,
+                        env_vars,
+                        &result.env_remove,
+                        resume_transcript_hint.as_deref(),
+                    );
+                }
+            }
             (result.command, result.args, result.env_remove)
         };
         Ok(LaunchCommand {

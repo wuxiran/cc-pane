@@ -113,6 +113,7 @@ mod osc_state_detect;
 mod output_archive;
 mod redact_gateway_launch;
 mod resume_capture;
+mod resume_transcript;
 #[cfg(test)]
 mod runtime_regression_tests;
 mod shell_integration;
