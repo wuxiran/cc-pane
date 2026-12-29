@@ -76,7 +76,10 @@ pub fn unreported_exit_summary(binding: &TaskBinding, attempts: usize, retryable
 }
 
 /// 注册「未上报退出」回调并启动卡住巡检；返回的任务在 orchestrator 停止时 abort。
-pub fn install(collab: CollabCtx) -> Vec<tokio::task::JoinHandle<()>> {
+pub fn install(
+    collab: CollabCtx,
+    history: Arc<LaunchHistoryService>,
+) -> Vec<tokio::task::JoinHandle<()>> {
     delivery::restore(&collab);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskBinding>();
     // 回调在 spawn_blocking 线程里同步执行，只做投递；重活在本 runtime 的任务里。
@@ -89,7 +92,11 @@ pub fn install(collab: CollabCtx) -> Vec<tokio::task::JoinHandle<()>> {
     let report_runtime = collab.clone();
     let exits = tokio::spawn(async move {
         while let Some(binding) = rx.recv().await {
-            report_unreported_exit(report_runtime.clone(), binding).await;
+            let reason = binding
+                .session_id
+                .as_deref()
+                .and_then(|session| resume_failure(&history, session));
+            report_exit(report_runtime.clone(), binding, reason).await;
         }
     });
     let stalls = tokio::spawn(run_stall_monitor(collab));
@@ -97,10 +104,35 @@ pub fn install(collab: CollabCtx) -> Vec<tokio::task::JoinHandle<()>> {
 }
 
 pub async fn report_unreported_exit(runtime: CollabCtx, binding: TaskBinding) {
+    report_exit(runtime, binding, None).await;
+}
+
+fn resume_failure(history: &LaunchHistoryService, session: &str) -> Option<String> {
+    match history.find_by_pty_session_id(session) {
+        Ok(Some(row)) if row.launch_status.as_deref() == Some("failed") => row
+            .failure_reason
+            .filter(|s| s.starts_with("resumeLaunchFailed:")),
+        Ok(_) => None,
+        Err(error) => {
+            warn!(%error,%session,"worker resume evidence unavailable");
+            None
+        }
+    }
+}
+
+// One delivery/revision only: the existing failure report carries the alert.
+async fn report_exit(runtime: CollabCtx, binding: TaskBinding, reason: Option<String>) {
     let attempts = task_attempts(&runtime.task_binding_service, &binding);
     let retryable = dispatch_envelope_from_binding(&binding).is_ok();
     let mut worker = binding;
-    worker.completion_summary = Some(unreported_exit_summary(&worker, attempts, retryable));
+    let summary = unreported_exit_summary(&worker, attempts, retryable);
+    worker.completion_summary = Some(match reason {
+        Some(reason) => format!(
+            "[worker-alert] {}。{summary}",
+            sanitize_pty_line(&reason, 200)
+        ),
+        None => summary,
+    });
     let result = send_worker_report_to_leader_with_attempt(runtime, worker.clone(), 0).await;
     info!(
         worker_id = %worker.id,

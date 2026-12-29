@@ -71,3 +71,24 @@ fn stall_alert_names_the_tool_and_next_steps() {
     assert!(text.starts_with("[worker-alert] id=w1 title=implement login 已 16 分钟"));
     assert!(text.contains("工具 Bash 运行中") && text.contains("retry_task"));
 }
+
+#[test]
+fn resume_alert_uses_only_matching_failed_pty() {
+    use cc_panes_core::repository::{Database, HistoryRepository};
+    let repo = Arc::new(HistoryRepository::new(Arc::new(
+        Database::new_in_memory().unwrap(),
+    )));
+    repo.add_with_pty_session(
+        "launch", "p", "/p", "pty", "claude", "local", None, None, None, None, None, None, None,
+        None, None, None,
+    )
+    .unwrap();
+    let history = LaunchHistoryService::new(repo);
+    assert!(resume_failure(&history, "pty").is_none());
+    let reason = "resumeLaunchFailed: resumeId=r, matchedPattern=cannot resume";
+    history
+        .mark_launch_failed_by_pty("pty", reason, None)
+        .unwrap();
+    assert_eq!(resume_failure(&history, "pty").as_deref(), Some(reason));
+    assert!(resume_failure(&history, "other").is_none());
+}

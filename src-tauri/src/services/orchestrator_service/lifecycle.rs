@@ -639,8 +639,10 @@ impl OrchestratorService {
                             },
                         )
                     });
-                    let supervision =
-                        worker_supervision::install(CollabCtx::from_app_state(&state));
+                    let supervision = worker_supervision::install(
+                        CollabCtx::from_app_state(&state),
+                        state.launch_history_service.clone(),
+                    );
                     // 四个桥子路由的 State 要 `AppHandle`：在组合根里构造，凭证与原来一样取自
                     // AppState 的两枚令牌（同一份 Arc，轮换可见）。
                     let bridge_creds = bridge_credentials(&state);
