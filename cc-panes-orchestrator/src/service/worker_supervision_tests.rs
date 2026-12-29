@@ -76,7 +76,7 @@ fn stall_alert_names_the_tool_and_next_steps() {
 fn resume_alert_uses_only_matching_failed_pty() {
     use cc_panes_core::repository::{Database, HistoryRepository};
     let repo = Arc::new(HistoryRepository::new(Arc::new(
-        Database::new_in_memory().unwrap(),
+        Database::new_fallback().unwrap(),
     )));
     repo.add_with_pty_session(
         "launch", "p", "/p", "pty", "claude", "local", None, None, None, None, None, None, None,
