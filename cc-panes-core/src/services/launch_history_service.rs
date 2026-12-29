@@ -45,6 +45,28 @@ impl LaunchHistoryService {
         Self { repo }
     }
 
+    /// 返回 hook 的 CLI 和是否还需学习本机 Claude 目录。
+    pub fn hook_source(&self, pty: &str) -> Result<Option<(String, bool)>, String> {
+        self.repo.hook_source(pty)
+    }
+
+    /// 索引器识别的是 projects 目录。恢复绑定保存其上一级，即 CLAUDE_CONFIG_DIR。
+    pub fn note_claude_transcript(&self, pty: &str, path: &str) -> Result<(), String> {
+        let path = std::path::Path::new(path);
+        let Some(("claude", projects)) = super::session_index_service::root_of_transcript(path)
+        else {
+            return Ok(());
+        };
+        let Some(root) = projects.parent().filter(|root| root.is_absolute()) else {
+            return Ok(());
+        };
+        let Some(resume) = path.file_stem().and_then(|name| name.to_str()) else {
+            return Ok(());
+        };
+        self.repo
+            .note_claude_root(pty, resume, &root.to_string_lossy())
+    }
+
     /// 添加启动记录，返回记录 ID
     #[allow(clippy::too_many_arguments)]
     pub fn add(

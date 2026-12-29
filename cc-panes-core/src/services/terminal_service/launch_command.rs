@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 /// 一次启动里已经解析好的只读输入，三种运行环境共用。
 #[derive(Clone, Copy)]
 pub(super) struct LaunchInputs<'a> {
+    pub(super) binding: &'a crate::repository::LauncherBinding,
     pub(super) scope: LaunchScope<'a>,
     pub(super) initial_prompt: Option<&'a str>,
     pub(super) session_id: &'a String,
@@ -631,8 +632,11 @@ impl TerminalService {
             local_adapter_options.remove(cc_cli_adapters::SESSION_HOME_OPTION);
             if let Some(home) = crate::models::provider::login_dir_env_var(cli_tool_id)
                 .and_then(|name| {
-                    provider_custom_vars
-                        .get(name)
+                    inputs
+                        .binding
+                        .root
+                        .as_ref()
+                        .or_else(|| provider_custom_vars.get(name))
                         .or_else(|| env_vars.get(name))
                 })
                 .filter(|home| !home.trim().is_empty())
@@ -725,15 +729,17 @@ impl TerminalService {
                 project_path: project_path.to_string(),
                 workspace_path: workspace_path.map(|s| s.to_string()),
                 provider: provider.clone(),
-                executable_override: super::launch_options::effective_executable_override(
-                    resolved_profile.as_ref(),
-                    provider_plan.provider.as_ref(),
-                    cli_tool_id,
-                    self.settings_service
-                        .get_settings()
-                        .cli_launchers
-                        .command_for(cli_tool_id),
-                ),
+                executable_override: inputs.binding.command.clone().or_else(|| {
+                    super::launch_options::effective_executable_override(
+                        resolved_profile.as_ref(),
+                        provider_plan.provider.as_ref(),
+                        cli_tool_id,
+                        self.settings_service
+                            .get_settings()
+                            .cli_launchers
+                            .command_for(cli_tool_id),
+                    )
+                }),
                 adapter_options: local_adapter_options,
                 resume_id: resume_id.map(|s| s.to_string()),
                 issued_session_id: issued_session_id.clone(),
@@ -819,6 +825,7 @@ impl TerminalService {
             env_vars.extend(result.env_inject);
             // 用户填的环境变量（供应商 + 账号两层）优先于适配器自动注入的同名变量。
             env_vars.extend(provider_custom_vars.clone());
+            resume_launcher::apply_root(inputs.binding, env_vars, &mut result.env_remove);
             (result.command, result.args, result.env_remove)
         };
         Ok(LaunchCommand {

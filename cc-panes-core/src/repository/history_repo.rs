@@ -1,7 +1,9 @@
+mod launcher;
 use crate::repository::{Database, TxOutcome};
 use crate::services::{should_replace_source, should_retain_incoming};
 use crate::utils::simplify_opt_path_str;
 use chrono::Utc;
+pub(crate) use launcher::LauncherBinding;
 use rusqlite::OptionalExtension;
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};

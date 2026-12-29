@@ -49,6 +49,7 @@ pub(super) struct Migration {
 /// V54 = workflow_tasks.launch_epoch / launch_started_at（在途启动 fencing，docs/123 §5.6 / S4）
 /// V55 = workbench_task_links（画布任务卡之间的流程 / 关联连线）
 /// V56 = workbench_schedules / workbench_schedule_runs（工作台卡片定时）
+/// V57 = launch_history.launcher_command / transcript_root（本机恢复绑定）
 pub(super) const MIGRATIONS: &[Migration] = &concat_groups();
 
 /// 各版本段，按版本升序；新迁移追加到最后一段的末尾。

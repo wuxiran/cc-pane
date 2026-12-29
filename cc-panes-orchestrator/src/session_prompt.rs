@@ -21,18 +21,25 @@ pub fn read_hook_turn(
     pty_session_id: &str,
     payload: &Value,
 ) -> HookInfo {
-    let cli_tool = match history.find_by_pty_session_id(pty_session_id) {
-        Ok(record) => record.map(|record| record.cli_tool),
+    let source = match history.hook_source(pty_session_id) {
+        Ok(source) => source,
         Err(error) => {
             tracing::debug!(pty_session_id, %error, "hook turn: cli lookup failed");
             None
         }
     };
-    cli_tool
-        .and_then(|cli_tool| registry.get(&cli_tool))
+    let turn = source
+        .as_ref()
+        .and_then(|(cli, _)| registry.get(cli))
         .or_else(|| registry.get("claude"))
         .map(|adapter| adapter.decode_hook(payload))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let (Some((_, true)), Some(path)) = (source, turn.transcript_path.as_deref()) {
+        if let Err(error) = history.note_claude_transcript(pty_session_id, path) {
+            tracing::warn!(pty_session_id, %error, "failed to bind transcript directory");
+        }
+    }
+    turn
 }
 
 /// 一眼就能认出是 CLI 注入的（后台任务通知等），不用等转录。

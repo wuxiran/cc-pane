@@ -506,7 +506,7 @@ fn migration_42_adds_launch_failure_columns_after_v41_privacy_cleanup() {
         .unwrap();
     assert_eq!(
         applied,
-        [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+        [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57]
     );
 }
 
@@ -863,4 +863,28 @@ fn migration_v23_strips_verbatim_prefix_and_is_idempotent() {
             "pass {pass}: unix path must not be rewritten"
         );
     }
+}
+
+#[test]
+fn migration_57_preserves_unbound_launches() {
+    let db = Database::new_in_memory().unwrap();
+    let conn = db.connection().unwrap();
+    conn.execute_batch(
+        "DELETE FROM schema_migrations WHERE version = 57;
+         ALTER TABLE launch_history DROP COLUMN launcher_command;
+         ALTER TABLE launch_history DROP COLUMN transcript_root;
+         INSERT INTO launch_history (project_id, project_name, project_path, launched_at, resume_session_id)
+         VALUES ('old', 'p', '/p', '2026-01-01', 'original');",
+    ).unwrap();
+    Database::run_migrations(&conn).unwrap();
+    Database::run_migrations(&conn).unwrap();
+    let original: String = conn
+        .query_row(
+            "SELECT resume_session_id FROM launch_history WHERE project_id='old'
+         AND launcher_command IS NULL AND transcript_root IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(original, "original");
 }

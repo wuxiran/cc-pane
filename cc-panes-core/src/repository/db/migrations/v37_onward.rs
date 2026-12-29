@@ -538,4 +538,12 @@ pub(super) const V37_ONWARD: &[Migration] = &[
                 ON workbench_schedule_runs(task_id);
         ",
     },
+    Migration {
+        version: 57,
+        description: "bind local sessions to the resolved launcher and transcript root",
+        up_sql: "
+            ALTER TABLE launch_history ADD COLUMN launcher_command TEXT;
+            ALTER TABLE launch_history ADD COLUMN transcript_root TEXT;
+        ",
+    },
 ];

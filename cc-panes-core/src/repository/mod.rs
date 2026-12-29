@@ -36,6 +36,7 @@ pub use db::{
 };
 pub use heavy_commands_repo::HeavyCommandsRepository;
 pub use history_file_repo::HistoryFileRepository;
+pub(crate) use history_repo::LauncherBinding;
 pub use history_repo::{HistoryRepository, LaunchRecord, SessionStartedUpsertResult};
 pub use layout_snapshot_repo::LayoutSnapshotRepository;
 pub use mcp_tool_call_stats_repo::McpToolCallStatsRepository;

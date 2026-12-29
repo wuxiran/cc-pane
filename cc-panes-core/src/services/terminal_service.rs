@@ -63,6 +63,7 @@ mod output;
 mod output_sink;
 mod pi_rpc_launch;
 mod resource_policy;
+mod resume_launcher;
 mod session_env;
 mod session_start;
 mod session_tables;

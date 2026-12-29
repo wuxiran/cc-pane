@@ -301,7 +301,12 @@ impl TerminalService {
         let is_local_launch = ssh.is_none() && wsl.is_none();
 
         // SSH 模式 vs 本地模式分支
+        let history = (runtime == LaunchRuntime::Local && cli_tool != CliTool::None)
+            .then(|| resume_launcher::history(&self.app_paths))
+            .flatten();
+        let binding = resume_launcher::resolve(history.as_ref(), &scope)?;
         let inputs = LaunchInputs {
+            binding: &binding,
             scope,
             initial_prompt,
             session_id: &session_id,
@@ -450,6 +455,7 @@ impl TerminalService {
             &command_for_log,
             &cwd_for_log,
         )?;
+        resume_launcher::record(history, &scope, &session_id, command_for_log);
         let mut pending_wsl_pi_state_cleanup =
             PendingWslManagedPiStateCleanup::new(managed_wsl_pi_state_cleanup.clone());
         if let Err(error) = self.ensure_launch_active(launch_id, "launch.pty.spawned") {
