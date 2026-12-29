@@ -82,6 +82,8 @@ impl McpToolHandler {
                             "projectName": r.project_name,
                             "projectPath": r.project_path,
                             "launchedAt": r.launched_at,
+                            "snapshot": self.state.launch_history_service.launch_snapshot(&r.project_id)
+                                .unwrap_or_else(|error|{warn!(%error,"launch snapshot unavailable");None}),
                             "resumeSessionId": r.resume_session_id,
                             "cliTool": r.cli_tool,
                             "runtimeKind": r.runtime_kind,

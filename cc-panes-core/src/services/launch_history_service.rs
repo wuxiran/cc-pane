@@ -45,6 +45,10 @@ impl LaunchHistoryService {
         Self { repo }
     }
 
+    pub fn launch_snapshot(&self, launch: &str) -> Result<Option<serde_json::Value>, String> {
+        self.repo.launch_snapshot(launch)
+    }
+
     /// 返回 hook 的 CLI 和是否还需学习本机 Claude 目录。
     pub fn hook_source(&self, pty: &str) -> Result<Option<(String, bool)>, String> {
         self.repo.hook_source(pty)

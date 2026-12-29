@@ -25,6 +25,9 @@ pub(super) fn resolve(
     repo: Option<&HistoryRepository>,
     scope: &LaunchScope<'_>,
 ) -> Result<LauncherBinding> {
+    if scope.runtime != LaunchRuntime::Local {
+        return Ok(LauncherBinding::default());
+    }
     let (Some(repo), Some(id)) = (repo, scope.resume_id) else {
         return Ok(LauncherBinding::default());
     };
@@ -127,6 +130,7 @@ pub(super) fn record(
     scope: &LaunchScope<'_>,
     pty: &str,
     command: String,
+    snapshot: String,
 ) {
     let (Some(repo), Some(launch)) = (repo, scope.launch_id) else {
         return;
@@ -144,12 +148,24 @@ pub(super) fn record(
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or(command)
     };
+    let local = scope.runtime == LaunchRuntime::Local;
     let cli = scope.cli_tool;
     let launch = launch.to_owned();
     let session = pty.to_owned();
     let resume = scope.resume_id.map(str::to_owned);
     after_history_insert(pty, move || {
-        repo.record_local_launcher(&launch, &session, cli.as_id(), &command, resume.as_deref())
+        if local
+            && !repo.record_local_launcher(
+                &launch,
+                &session,
+                cli.as_id(),
+                &command,
+                resume.as_deref(),
+            )?
+        {
+            return Ok(false);
+        }
+        repo.record_snapshot(&launch, &session, &snapshot)
     });
 }
 

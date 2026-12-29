@@ -562,4 +562,9 @@ pub(super) const V37_ONWARD: &[Migration] = &[
             CREATE INDEX IF NOT EXISTS idx_delivery_target ON orchestration_deliveries(target,kind,state);
         ",
     },
+    Migration {
+        version: 59,
+        description: "immutable effective launch configuration fingerprint",
+        up_sql: "ALTER TABLE launch_history ADD COLUMN launch_snapshot TEXT;",
+    },
 ];

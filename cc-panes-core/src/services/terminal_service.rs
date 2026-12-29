@@ -58,6 +58,7 @@ mod launch_command;
 mod launch_lifecycle;
 mod launch_options;
 mod launch_resolve;
+mod launch_snapshot;
 mod osc_progress;
 mod output;
 mod output_sink;

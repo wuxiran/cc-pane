@@ -8,6 +8,55 @@ pub(crate) struct LauncherBinding {
 }
 
 impl HistoryRepository {
+    fn supports_snapshot(&self) -> bool {
+        self.db
+            .follower_status()
+            .is_none_or(|status| status.schema_version >= 59)
+    }
+
+    pub(crate) fn record_snapshot(
+        &self,
+        launch: &str,
+        pty: &str,
+        snapshot: &str,
+    ) -> Result<bool, String> {
+        if !self.supports_snapshot() {
+            return Ok(true);
+        }
+        self.db.write(|db| {
+            db.execute(
+                "UPDATE launch_history SET launch_snapshot=COALESCE(launch_snapshot,?3)
+             WHERE project_id=?1 AND (pty_session_id=?2 OR pty_session_id IS NULL)",
+                [launch, pty, snapshot],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn launch_snapshot(
+        &self,
+        launch: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
+        if !self.supports_snapshot() {
+            return Ok(None);
+        }
+        self.db.read(|db| {
+            let value = db
+                .query_row(
+                    "SELECT launch_snapshot FROM launch_history WHERE project_id=?1",
+                    [launch],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .flatten();
+            value
+                .map(|raw| serde_json::from_str(&raw).map_err(|e| e.to_string()))
+                .transpose()
+        })
+    }
+
     /// UI 可能已插入同一 resume id 的空行。只取已有绑定，且不让一次失败覆盖源会话。
     pub(crate) fn local_launcher(
         &self,
