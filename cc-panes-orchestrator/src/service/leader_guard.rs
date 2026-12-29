@@ -85,10 +85,15 @@ pub(super) fn check_mcp(
     name: &str,
     args: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Result<(), String> {
-    if coordination(name) || caller_launch_id_from_extensions(ext).is_none() {
+    if coordination(name) {
         return Ok(());
     }
-    let session = resolve_caller_session_id_for(state, ext, name)?;
+    let Some(launch) = caller_launch_id_from_extensions(ext) else {
+        return Ok(());
+    };
+    let Some(session) = lookup_caller_session(state, &launch)? else {
+        return Ok(());
+    };
     let Some(id) = state.task_binding_service.read_only_leader(&session)? else {
         return Ok(());
     };
