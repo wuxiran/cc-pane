@@ -229,3 +229,21 @@ fn session_leader_reuses_the_session_binding_or_registers_one_leader() {
         .find_or_register_session_leader(session_leader("  "))
         .is_err());
 }
+
+#[test]
+fn read_only_leader_is_explicit_scoped_and_released_on_completion() {
+    let svc = service();
+    let mut req = request("leader");
+    let ordinary = svc.register_plan_leader(req.clone()).unwrap();
+    assert!(svc.read_only_leader("leader").unwrap().is_none());
+    req.metadata = Some(json!({"readOnly":true}));
+    let leader = svc.register_plan_leader(req).unwrap();
+    assert_eq!(ordinary.id, leader.id);
+    assert_eq!(
+        svc.read_only_leader("leader").unwrap(),
+        Some(leader.id.clone())
+    );
+    assert!(svc.read_only_leader("other").unwrap().is_none());
+    set_outcome(&svc, &leader.id, TaskBindingStatus::Completed);
+    assert!(svc.read_only_leader("leader").unwrap().is_none());
+}

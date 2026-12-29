@@ -31,6 +31,16 @@ impl ServerHandler for McpToolHandler {
             host_surface::ToolPreflight::Reject(result) => return Ok(result),
             host_surface::ToolPreflight::Proceed { forward, guard } => (forward, guard),
         };
+        if let Err(error) = leader_guard::check_mcp(
+            &self.state,
+            &context.extensions,
+            &request.name,
+            request.arguments.as_ref(),
+        ) {
+            return Ok(rmcp::model::CallToolResult::error(vec![
+                rmcp::model::Content::text(error),
+            ]));
+        }
         if forward {
             let invocation = host_surface::UiToolInvocation::from_parts(
                 &request.name,

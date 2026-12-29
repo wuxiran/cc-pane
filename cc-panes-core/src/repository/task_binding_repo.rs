@@ -110,6 +110,15 @@ impl TaskBindingRepository {
             .map_err(|e| e.to_string())
     }
 
+    /// 不能只看该 PTY 最后更新的一条绑定，否则新建普通任务会绕过只读约束。
+    pub(crate) fn read_only_leader(&self, session: &str) -> Result<Option<String>, String> {
+        self.db.read(|db|db.query_row(
+            "SELECT id FROM task_bindings WHERE session_id=?1 AND role='leader'
+             AND status IN ('running','waiting','pending')
+             AND json_type(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.readOnly')='true'
+             ORDER BY updated_at DESC LIMIT 1",[session],|r|r.get(0)).optional().map_err(|e|e.to_string()))
+    }
+
     /// 根据 session_id 查找 TaskBinding
     pub fn find_by_session_id(&self, session_id: &str) -> Result<Option<TaskBinding>, String> {
         self.db

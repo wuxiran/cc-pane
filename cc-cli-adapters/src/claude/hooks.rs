@@ -175,7 +175,8 @@ impl ClaudeAdapter {
             "type": "command",
             "command": invocation.command,
             "timeout": def.timeout,
-            "async": def.event != "PermissionRequest"
+            // PreToolUse 的拒绝必须同步返回，异步输出不会阻止写操作。
+            "async": !matches!(def.event, "PermissionRequest" | "PreToolUse")
         });
         if let Some(args) = invocation.args {
             hook["args"] = args.into();

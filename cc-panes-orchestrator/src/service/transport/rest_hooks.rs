@@ -281,6 +281,15 @@ pub async fn handle_hook_event(
         }
     };
 
+    if matches!(event, cc_cli_adapters::CcPaneEvent::ToolBefore(_))
+        && leader_guard::native_denied(&state, &req.pty_session_id, &req.payload)
+    {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({"denyReadOnlyLeader":true})),
+        );
+    }
+
     // 重负载命令台账（docs/107 P2b）：Bash 的 ToolBefore/ToolAfter 在状态机之前入队。
     // 微秒级 try_send，不等 SQLite；recorder 未起（极早期）时直接跳过。
     if let Some(recorder) = state.late_services.heavy_command_recorder.get() {
