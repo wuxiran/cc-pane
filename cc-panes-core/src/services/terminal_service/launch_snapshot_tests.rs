@@ -36,3 +36,25 @@ fn launch_snapshot_is_first_writer_only_and_cannot_cross_pty() {
         "original"
     );
 }
+
+#[test]
+fn account_digest_tracks_config_changes_but_ignores_credentials() {
+    use crate::models::provider::{ProviderAccount, ProviderEnvVar};
+    let mut account = ProviderAccount {
+        id: "user".into(),
+        secret: Some("key-a".into()),
+        env: vec![ProviderEnvVar {
+            name: "TOKEN".into(),
+            sensitive: true,
+            value: Some("a".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let original = account_hash(&account);
+    account.secret = Some("key-b".into());
+    account.env[0].value = Some("b".into());
+    assert_eq!(account_hash(&account), original);
+    account.config_dir = Some("/new/home".into());
+    assert_ne!(account_hash(&account), original);
+}

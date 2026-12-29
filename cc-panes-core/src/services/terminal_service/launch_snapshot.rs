@@ -18,9 +18,37 @@ fn remote(specs: &std::collections::BTreeMap<String, cc_cli_adapters::RemoteMcpS
     )
 }
 
+// Include the resolved login directory and non-sensitive overrides in the
+// fingerprint, never key material or the values of secret environment variables.
+fn account_hash(account: &crate::models::provider::ProviderAccount) -> String {
+    let env = account
+        .env
+        .iter()
+        .map(|entry| {
+            let value = if entry.sensitive {
+                None
+            } else {
+                entry.value.as_deref()
+            };
+            json!([entry.name, entry.sensitive, value])
+        })
+        .collect::<Vec<_>>();
+    digest(json!([
+        account.id,
+        account.kind,
+        account.cli_tool,
+        account.config_dir,
+        env
+    ]))
+}
+
 pub(super) fn capture(input: &LaunchInputs<'_>, command: &str) -> String {
     let profile = input.scope.resolved_profile.as_ref();
     let plan = input.provider_plan;
+    let account = plan
+        .provider
+        .as_ref()
+        .and_then(|p| p.resolve_account(plan.account_id.as_deref(), input.scope.cli_tool.as_id()));
     let mut allowed = input.allowed_mcp_server_ids.clone();
     allowed.sort();
     let mcp = json!({
@@ -37,7 +65,7 @@ pub(super) fn capture(input: &LaunchInputs<'_>, command: &str) -> String {
         "version":1,"cliTool":input.scope.cli_tool.as_id(),"runtimeKind":input.scope.runtime_kind,
         "profileId":profile.map(|p|&p.id),"profileHash":profile.map(|p|digest(json!(p))),
         "providerId":plan.provider.as_ref().map(|p|&p.id),
-        "accountId":plan.account_id,"modelId":plan.model_id,"yolo":input.effective_yolo_mode,
+        "accountId":plan.account_id,"accountHash":account.as_deref().map(account_hash),"modelId":plan.model_id,"yolo":input.effective_yolo_mode,
         "launcherHash":digest(json!(command)),"mcpHash":digest(mcp)
     })
     .to_string()
