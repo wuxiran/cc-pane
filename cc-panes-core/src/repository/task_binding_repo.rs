@@ -5,8 +5,11 @@ use rusqlite::{params, OptionalExtension};
 use std::sync::Arc;
 use tracing::{error, warn};
 
+#[path = "delivery_store.rs"]
+mod delivery_store;
 #[path = "task_binding_query_snapshot.rs"]
 mod query_snapshot;
+pub use delivery_store::{DeliveryRow, DeliveryStore};
 
 #[path = "task_completion_repo.rs"]
 mod completion;

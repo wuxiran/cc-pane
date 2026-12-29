@@ -120,6 +120,7 @@ fn log_tab_message_event(directive: &PendingDirective, event_type: &str, reason:
 
 fn record_discarded_directives(runtime: &CollabCtx, discarded: Vec<DiscardedDirective>) {
     for discarded in discarded {
+        delivery::finish(runtime, &discarded.directive.id);
         emit_pipe_event(
             &runtime.pipe_event_service,
             PipeEventSpec::new(
@@ -355,12 +356,33 @@ async fn dispatch_directive_locked(
                     .pending_directives
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                enqueue_pending_directive(
-                    &mut map,
+                let mut staged = PendingDirectiveMap::new();
+                let target = &directive.worker_session_id;
+                if let Some(queue) = map.get(target) {
+                    staged.insert(target.clone(), queue.clone());
+                }
+                let result = enqueue_pending_directive(
+                    &mut staged,
                     &directive.worker_session_id,
                     directive.clone(),
                     std::time::Instant::now(),
-                )
+                );
+                let removed = result
+                    .discarded
+                    .iter()
+                    .map(|drop| drop.directive.id.as_str())
+                    .collect::<Vec<_>>();
+                if let Err(error) = runtime.task_binding_service.deliveries().put(
+                    &directive.id,
+                    target,
+                    "directive",
+                    &directive,
+                    &removed,
+                ) {
+                    return DirectiveAttempt::Failed(format!("指令排队落库失败: {error}"));
+                }
+                map.extend(staged);
+                result
             };
             record_discarded_directives(&runtime, enqueue_result.discarded);
             emit(PipeEventPhase::Queued, "directive queued", None);
@@ -462,6 +484,7 @@ async fn flush_pending_directives_locked(runtime: CollabCtx, target_session_id: 
     };
     record_discarded_directives(&runtime, batch.discarded);
     for directive in batch.directives {
+        let id = directive.id.clone();
         let is_tab_message = directive.kind == DirectiveKind::TabMessage;
         let retained = is_tab_message.then(|| directive.clone());
         let attempt = dispatch_directive_locked(
@@ -470,6 +493,16 @@ async fn flush_pending_directives_locked(runtime: CollabCtx, target_session_id: 
             DirectiveDeliverySource::Redelivery,
         )
         .await;
+        match &attempt {
+            DirectiveAttempt::Delivered => delivery::finish(&runtime, &id),
+            DirectiveAttempt::Failed(_) => {
+                // 取出批次后状态也可能变化。保留本条和余下批次，等用户决定。
+                if delivery::pause(&runtime, &target_session_id, "directive") {
+                    break;
+                }
+            }
+            DirectiveAttempt::Queued => {}
+        }
         // leader 指令的失败已记进 directiveEvents；tab 消息没有记账处，补投失败
         // 必须交给补救流程（转投新会话 / 回执发送方），不能静默丢弃。
         if let (DirectiveAttempt::Failed(reason), Some(directive)) = (attempt, retained) {
@@ -488,6 +521,21 @@ pub fn discard_target_directives(
             .pending_directives
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if map.contains_key(target_session_id)
+            && delivery::pause(runtime, target_session_id, "directive")
+        {
+            let paused = map.remove(target_session_id).unwrap_or_default();
+            drop(map);
+            for item in paused.into_iter().filter(|item| item.tab_route.is_some()) {
+                tab_message_recovery::spawn_tab_message_recovery(
+                    runtime,
+                    item,
+                    "目标不可用，投递已暂停，等待用户决定".to_owned(),
+                    false,
+                );
+            }
+            return;
+        }
         clear_pending_directives(&mut map, target_session_id)
     };
     record_discarded_directives(

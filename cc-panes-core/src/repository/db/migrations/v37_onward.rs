@@ -546,4 +546,20 @@ pub(super) const V37_ONWARD: &[Migration] = &[
             ALTER TABLE launch_history ADD COLUMN transcript_root TEXT;
         ",
     },
+    Migration {
+        version: 58,
+        description: "durable orchestration deliveries and passive inbox",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS orchestration_deliveries (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                target TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_delivery_target ON orchestration_deliveries(target,kind,state);
+        ",
+    },
 ];

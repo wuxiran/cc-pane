@@ -53,6 +53,10 @@ pub struct TaskBindingService {
 pub type TerminalObserver = Arc<dyn Fn(&TaskBinding) + Send + Sync>;
 
 impl TaskBindingService {
+    pub fn deliveries(&self) -> crate::repository::DeliveryStore<'_> {
+        self.repo.deliveries()
+    }
+
     pub fn writer(&self) -> &crate::repository::OrchestrationWriter {
         &self.repo.writer
     }

@@ -61,7 +61,7 @@ async fn adoption_snapshot(runtime: &CollabCtx) -> Option<TerminalAdoptionSnapsh
 }
 
 /// 按 tabId 找该 tab 现在的会话（排除刚失败的那个）。
-async fn reroute_session(
+pub(super) async fn reroute_session(
     runtime: &CollabCtx,
     tab_id: &str,
     failed_session_id: &str,

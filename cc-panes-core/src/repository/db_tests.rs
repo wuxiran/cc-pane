@@ -506,7 +506,7 @@ fn migration_42_adds_launch_failure_columns_after_v41_privacy_cleanup() {
         .unwrap();
     assert_eq!(
         applied,
-        [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57]
+        [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58]
     );
 }
 
@@ -870,7 +870,7 @@ fn migration_57_preserves_unbound_launches() {
     let db = Database::new_in_memory().unwrap();
     let conn = db.connection().unwrap();
     conn.execute_batch(
-        "DELETE FROM schema_migrations WHERE version = 57;
+        "DELETE FROM schema_migrations WHERE version >= 57;
          ALTER TABLE launch_history DROP COLUMN launcher_command;
          ALTER TABLE launch_history DROP COLUMN transcript_root;
          INSERT INTO launch_history (project_id, project_name, project_path, launched_at, resume_session_id)

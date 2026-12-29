@@ -29,6 +29,8 @@ pub mod context;
 pub mod create_worktree;
 #[path = "service/admin/cursor_bridge_tools.rs"]
 pub mod cursor_bridge_tools;
+#[path = "service/collaboration/delivery.rs"]
+pub mod delivery;
 #[path = "service/collaboration/directives.rs"]
 pub mod directives;
 #[path = "service/dispatch/dispatch.rs"]

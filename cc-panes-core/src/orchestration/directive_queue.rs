@@ -18,7 +18,7 @@ pub struct DirectiveTarget {
 
 /// 补投队列里一条消息的来源类别。两类共用同一条「忙时排队、空闲补投」引擎，
 /// 只在投递文本前缀与 leader 元数据记账上有区别。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DirectiveKind {
     /// send_to_worker：leader → 已登记 worker，文本带 `[leader-directive]` 前缀，
     /// 事件记进 leader TaskBinding 的 `directiveEvents`。
@@ -30,7 +30,7 @@ pub enum DirectiveKind {
 
 /// TabMessage 的寻址与回执信息：目标会话终止/不存在时按 `tab_id` 重新解析转投，
 /// 仍投不了就给发送方 tab 回投一条「未送达」说明（见 `tab_message_recovery`）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TabMessageRoute {
     /// 目标标签（跨重启稳定）
     pub tab_id: String,
@@ -44,7 +44,7 @@ pub struct TabMessageRoute {
     pub notice: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingDirective {
     pub id: String,
     pub kind: DirectiveKind,
@@ -55,6 +55,7 @@ pub struct PendingDirective {
     pub message: String,
     pub submit: bool,
     pub attempt: u32,
+    #[serde(with = "super::queue_time")]
     pub queued_at: std::time::Instant,
     /// 仅 TabMessage 有值
     pub tab_route: Option<TabMessageRoute>,
