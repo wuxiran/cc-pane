@@ -1,5 +1,6 @@
 pub(crate) mod host_stdio;
 pub(crate) mod machines;
+pub(crate) mod review;
 pub(crate) mod run;
 pub(crate) mod send;
 

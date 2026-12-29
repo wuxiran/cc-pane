@@ -567,4 +567,19 @@ pub(super) const V37_ONWARD: &[Migration] = &[
         description: "immutable effective launch configuration fingerprint",
         up_sql: "ALTER TABLE launch_history ADD COLUMN launch_snapshot TEXT;",
     },
+    Migration {
+        version: 60,
+        description: "review decisions pinned to Git objects and binding revision",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS code_reviews (
+                binding_id TEXT NOT NULL REFERENCES task_bindings(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,
+                session_id TEXT NOT NULL,
+                commit_id TEXT NOT NULL,
+                tree_id TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                PRIMARY KEY(binding_id,revision)
+            );
+        ",
+    },
 ];

@@ -10,7 +10,7 @@ use super::*;
 impl ServerHandler for McpToolHandler {
     async fn call_tool(
         &self,
-        request: rmcp::model::CallToolRequestParams,
+        mut request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
         // 单一拦截点：只记工具名，不碰参数/内容。fire-and-forget，
@@ -31,6 +31,39 @@ impl ServerHandler for McpToolHandler {
             host_surface::ToolPreflight::Reject(result) => return Ok(result),
             host_surface::ToolPreflight::Proceed { forward, guard } => (forward, guard),
         };
+        if request.name == "update_task_binding"
+            && request.arguments.as_ref().is_some_and(|a| {
+                a.get("metadata")
+                    .and_then(|m| m.get("codeReview"))
+                    .is_some()
+            })
+        {
+            let args = request.arguments.as_mut().expect("validated arguments");
+            let caller = resolve_caller_session_id(&self.state, &context.extensions).ok();
+            let reviewer = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .and_then(|id| self.state.task_binding_service.get(id).ok().flatten());
+            if caller.is_none()
+                || reviewer.as_ref().and_then(|r| r.session_id.as_ref()) != caller.as_ref()
+                || ["sessionId", "role", "parentId"]
+                    .iter()
+                    .any(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+            {
+                return Ok(rmcp::model::CallToolResult::error(vec![
+                    rmcp::model::Content::text("只有已绑定的 reviewer 会话可以提交代码评审"),
+                ]));
+            }
+            // Recheck this identity inside the binding transaction if the worker
+            // gets rebound while the MCP request is being dispatched.
+            if let Some(review) = args
+                .get_mut("metadata")
+                .and_then(|m| m.get_mut("codeReview"))
+                .and_then(|v| v.as_object_mut())
+            {
+                review.insert("sessionId".into(), serde_json::json!(caller));
+            }
+        }
         if let Err(error) = leader_guard::check_mcp(
             &self.state,
             &context.extensions,
