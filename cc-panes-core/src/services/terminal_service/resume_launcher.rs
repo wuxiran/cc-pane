@@ -32,7 +32,15 @@ pub(super) fn resolve(
         .local_launcher(scope.cli_tool.as_id(), id)
         .map_err(anyhow::Error::msg)?
         .unwrap_or_default();
-    prepare(binding, scope.cli_tool, id)
+    prepare(binding, scope.cli_tool, id).inspect_err(|_| {
+        let launch = scope
+            .launch_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        if let Err(error) = repo.record_preflight_failure(&launch, scope.project_path, id) {
+            warn!(%launch, %error, "could not persist failed resume preflight");
+        }
+    })
 }
 
 // 准备后的 command 是优先使用的启动器，root 仅在回退时覆盖 Claude 的配置目录。

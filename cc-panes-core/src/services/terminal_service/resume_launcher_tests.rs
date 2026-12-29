@@ -103,3 +103,30 @@ fn missing_transcript_names_id_root_and_original_launcher() {
         LauncherBinding::default()
     );
 }
+
+#[test]
+fn preflight_failure_is_scoped_to_the_new_attempt() {
+    let db = Arc::new(Database::new_in_memory().unwrap());
+    let repo = HistoryRepository::new(db);
+    repo.add_with_pty_session(
+        "source", "p", "/p", "p1", "claude", "local", None, None, None, None, None, None, None,
+        None, None, None,
+    )
+    .unwrap();
+    repo.add(
+        "existing", "p", "/p", "claude", "local", None, None, None, None, None, None, None, None,
+        None, None,
+    )
+    .unwrap();
+    for launch in ["source", "existing", "background"] {
+        repo.record_preflight_failure(launch, "/p", "r1").unwrap();
+        let row = repo.find_by_launch_id(launch).unwrap().unwrap();
+        if launch == "source" {
+            assert_eq!(row.launch_status, None);
+        } else {
+            assert_eq!(row.launch_status.as_deref(), Some("failed"));
+            assert_eq!(row.resume_session_id.as_deref(), Some("r1"));
+            assert!(row.failure_reason.unwrap().contains("transcript-missing"));
+        }
+    }
+}

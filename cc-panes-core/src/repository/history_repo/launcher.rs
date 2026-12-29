@@ -90,4 +90,32 @@ impl HistoryRepository {
             ).map(|_| ()).map_err(|e| e.to_string())
         })
     }
+
+    /// 预检被拒时根本没有 PTY，后台恢复和编排可能还没建行。不能标坏源会话。
+    pub(crate) fn record_preflight_failure(
+        &self,
+        launch: &str,
+        project: &str,
+        resume: &str,
+    ) -> Result<(), String> {
+        let name = std::path::Path::new(project)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(project);
+        let reason =
+            format!("resumeLaunchFailed: resumeId={resume}, matchedPattern=transcript-missing");
+        self.db.write(|db| {
+            db.execute(
+                "INSERT INTO launch_history (project_id, project_name, project_path, launched_at,
+                   cli_tool, runtime_kind, resume_session_id, launch_status, failure_reason)
+                 VALUES (?1, ?2, ?3, ?4, 'claude', 'local', ?5, ?6, ?7)
+                 ON CONFLICT(project_id) DO UPDATE SET launch_status = excluded.launch_status,
+                    failure_reason = excluded.failure_reason,
+                    resume_session_id = COALESCE(launch_history.resume_session_id, excluded.resume_session_id)
+                 WHERE launch_history.pty_session_id IS NULL AND launch_history.cli_tool = 'claude'
+                    AND launch_history.runtime_kind = 'local'",
+                rusqlite::params![launch, name, project, Utc::now().to_rfc3339(), resume, LAUNCH_STATUS_FAILED, reason],
+            ).map(|_| ()).map_err(|e| e.to_string())
+        })
+    }
 }
