@@ -496,8 +496,12 @@ async fn flush_pending_directives_locked(runtime: CollabCtx, target_session_id: 
         match &attempt {
             DirectiveAttempt::Delivered => delivery::finish(&runtime, &id),
             DirectiveAttempt::Failed(_) => {
-                // 取出批次后状态也可能变化。保留本条和余下批次，等用户决定。
-                if delivery::pause(&runtime, &target_session_id, "directive") {
+                // 终态保留本条和余下批次。活目标的写入失败继续走原来的转投与回执。
+                let live = matches!(query_directive_session_status(&runtime,&target_session_id).await,
+                    Ok(Some(status)) if !status.is_terminal());
+                if live && is_tab_message {
+                    delivery::finish(&runtime, &id);
+                } else if delivery::pause(&runtime, &target_session_id, "directive") {
                     break;
                 }
             }
