@@ -91,7 +91,10 @@ final class TerminalSocket: TerminalChannel, @unchecked Sendable {
         session.finishTasksAndInvalidate()
     }
 
-    private func send(_ payload: [String: Any]) {
+    private func send(_ command: [String: Any]) {
+        var payload = command
+        payload["version"] = 1
+        payload["requestId"] = UUID().uuidString
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let text = String(data: data, encoding: .utf8) else { return }
         task.send(.string(text)) { _ in }

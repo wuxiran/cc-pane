@@ -56,7 +56,11 @@ class TerminalSocket(request: Request) {
     fun close() = connection.close()
 
     private fun send(payload: JsonObject) {
-        connection.send(payload.toString())
+        connection.send(buildJsonObject {
+            put("version", 1)
+            put("requestId", java.util.UUID.randomUUID().toString())
+            payload.forEach { (name, value) -> put(name, value) }
+        }.toString())
     }
 
     companion object {
