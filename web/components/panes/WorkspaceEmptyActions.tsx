@@ -197,6 +197,7 @@ export default function WorkspaceEmptyActions({
       )}
 
       <NewTabStartSection
+        compact={compact}
         boundProfileId={targetProject.launchProfileId ?? workspace.launchProfileId}
         onLaunchCli={(cliTool, launchProfileId) => launchFixed(cliTool as CliTool, launchProfileId)}
         onTerminal={() => launchFixed("none")}

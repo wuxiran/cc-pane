@@ -10,7 +10,6 @@ import { listCliTools } from "@/services/cliToolService";
 import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
 import { useStartProfileChoiceStore } from "@/stores/useStartProfileChoiceStore";
 import { historyService, type LaunchRecord } from "@/services";
-import { agentChatService } from "@/services/agentChatService";
 import NewTabStartSection, { defaultProfileYolo, startProfiles } from "./NewTabStartSection";
 import { resetLaunchUsageCacheForTests } from "./newTabStartOrder";
 
@@ -26,7 +25,6 @@ beforeEach(async () => {
   useStartProfileChoiceStore.setState({ choices: {} });
   vi.restoreAllMocks();
   vi.spyOn(historyService, "list").mockResolvedValue([]);
-  vi.spyOn(agentChatService, "listHistory").mockResolvedValue([]);
   vi.mocked(listCliTools).mockResolvedValue([
     { id: "claude", installed: true }, { id: "codex", installed: true },
   ] as Awaited<ReturnType<typeof listCliTools>>);
@@ -113,7 +111,7 @@ describe("NewTabStartSection", () => {
     expect(startProfiles(profiles, "codex", "claude-bound").current?.id).toBe("codex-default");
   });
 
-  it("orders the start buttons by launch frequency and keeps More last", async () => {
+  it("orders the start buttons by launch frequency and keeps Agent Chat in its own group", async () => {
     const now = new Date().toISOString();
     vi.mocked(historyService.list).mockResolvedValue([
       { cliTool: "codex", launchedAt: now, projectPath: "/p" },
@@ -124,7 +122,7 @@ describe("NewTabStartSection", () => {
     await screen.findByRole("button", { name: /Codex/ });
     await vi.waitFor(() => {
       const labels = screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-      expect(labels).toEqual(["Codex CLI", "Terminal", "Claude Code", "Agent Chat", "More launch options"]);
+      expect(labels).toEqual(["Codex CLI", "Terminal", "Claude Code", "More launch options", "Agent Chat"]);
     });
   });
 });

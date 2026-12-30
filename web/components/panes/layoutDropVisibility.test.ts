@@ -47,6 +47,26 @@ function route(input: CollisionArgs, collisionDetection = detectPaneDropCollisio
   );
 }
 
+describe("terminal reference drop area", () => {
+  const area = () => target("pane-reference-pane-2", rect(0, 800, 140, 600), undefined,
+    { type: "pane-reference", paneId: "pane-2", tabId: "chat" });
+
+  it("takes the drop only while the pointer is inside it", () => {
+    const dragged = rect(100, 120, 130, 40);
+    expect(route(args([area()], dragged, { x: 150, y: 160 })))
+      .toEqual({ kind: "reference-terminal", tabId: "tab-1", toPaneId: "pane-2", toTabId: "chat" });
+    // 标签矩形已碰到内容区，但指针还在标签栏上
+    expect(route(args([area()], dragged, { x: 150, y: 135 }))).toBeNull();
+  });
+
+  it("gives way to the split strip at the pane edge", () => {
+    const edge = target("pane-edge-pane-2-right", rect(768, 32, 100, 640), undefined,
+      { type: "pane-edge", paneId: "pane-2", edge: "right" });
+    expect(route(args([area(), edge], rect(700, 120, 300, 40), { x: 780, y: 320 })))
+      .toMatchObject({ kind: "split-move-tab", edge: "right" });
+  });
+});
+
 describe("layout scroll viewport drop visibility", () => {
   it("does not move a terminal into a hidden card behind the fixed right tools", () => {
     const strip = viewport();

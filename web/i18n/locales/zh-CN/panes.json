@@ -801,6 +801,12 @@
   "promptBubbleFailed": "出错了",
   "promptBubbleOthers": "另有 {{count}} 个会话需要留意",
   "promptBubbleDismiss": "收起气泡（悬停标签可再看）",
+  "terminalReference": {
+    "drop": "松手，在输入框里引用这个终端",
+    "unavailable": "这个终端或目标会话已不可用",
+    "shell": "[终端「{{title}}」sessionId={{sessionId}}，可用 ccpanes 的 get_session_output 读输出、submit_to_session 发命令]",
+    "agent": "[会话「{{title}}」tabId={{tabId}} sessionId={{sessionId}}，可用 ccpanes 的 get_session_output 读输出、message_tab 发消息]"
+  },
   "sessionPointer": {
     "openElsewhere": "此会话正在 {{layout}} / {{tab}} 中打开",
     "hint": "同一个终端会话只在一个分屏里显示；那边关闭后这里会自动接管。",
