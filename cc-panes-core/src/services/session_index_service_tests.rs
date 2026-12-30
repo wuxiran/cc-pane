@@ -124,6 +124,53 @@ fn second_scan_of_unchanged_file_reads_zero_transcript_bytes() {
     assert_eq!(second.bytes_read, 0);
 }
 
+/// 子任务记录不是能续接的会话：混进列表后点它必然启动失败。
+#[test]
+fn subagent_transcripts_are_not_listed_as_sessions() {
+    let dir = tempdir().expect("temp dir");
+    let projects = dir.path().join("projects");
+    let project = projects.join("-workspace-alpha");
+    let subagents = project.join("main-session").join("subagents");
+    fs::create_dir_all(&subagents).expect("dirs");
+    for path in [
+        project.join("main-session.jsonl"),
+        project.join("agent-old.jsonl"),
+        subagents.join("agent-new.jsonl"),
+    ] {
+        fs::write(
+            &path,
+            include_str!("../../tests/fixtures/session_index/claude.jsonl"),
+        )
+        .expect("write fixture");
+    }
+    let db = Arc::new(Database::new_in_memory().expect("db"));
+    let service = SessionIndexService::new(
+        Arc::new(SessionIndexRepository::new(db.clone())),
+        Arc::new(LaunchHistoryService::new(Arc::new(HistoryRepository::new(
+            db,
+        )))),
+        Arc::new(WorkspaceService::new(dir.path().join("workspaces"))),
+    );
+    let report = service
+        .scan_roots(vec![ScanRoot {
+            cli_tool: "claude",
+            path: projects,
+            source: "local",
+            wsl_distro: None,
+            wsl_default_distro: false,
+        }])
+        .expect("scan");
+    assert_eq!(report.files_seen, 1);
+    let ids: Vec<_> = service
+        .repo
+        .get_sessions_by_ids(&["main-session", "agent-old", "agent-new"].map(String::from))
+        .expect("lookup")
+        .into_iter()
+        .map(|entry| entry.session_id)
+        .collect();
+    assert_eq!(ids, ["main-session"]);
+}
+
 /// 登录账号目录里的会话也被扫到，列出来的条目能看出属于哪个账号；
 /// 默认目录里的会话不带账号归属。
 #[test]

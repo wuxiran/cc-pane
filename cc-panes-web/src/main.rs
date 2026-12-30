@@ -583,8 +583,12 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     let shutdown_backend = backend_state.backend.clone();
     let owns_sessions = backend_state.owns_sessions;
 
+    let acp_host = Arc::new(routes::acp::AcpHost::from_data_dir(
+        app_paths.data_dir().to_path_buf(),
+    ));
     push::init(
-        app_paths.data_dir(),
+        app_paths.clone(),
+        acp_host.clone(),
         backend_state.backend.clone(),
         launch_history_service.clone(),
         device_tokens.clone(),
@@ -635,9 +639,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         )),
         default_cwd: cwd_str.clone(),
         output_mode: backend_state.output_mode,
-        acp_host: Arc::new(routes::acp::AcpHost::from_data_dir(
-            app_paths.data_dir().to_path_buf(),
-        )),
+        acp_host,
         db_access,
         data_db_guard: data_db_guard::DataDbGuard::new(app_paths.data_dir()),
     };

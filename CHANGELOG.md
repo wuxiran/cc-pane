@@ -12,6 +12,7 @@
 - When a CLI has more than one launch profile, its Start button on the new tab page and in empty panes shows which one it uses, and the "⋯" on the button changes it. The choice is remembered and leaves the global default alone.
 - Open a project on another computer with the Claude on this one. In the Spaces sidebar, switch to the device, then choose "Open with Claude on this computer" from a project's + or right-click menu and pick a launch profile, or a provider and account. Claude keeps this computer's login; file changes and commands happen on the other computer over SSH, which does not need Claude installed. If CC-Panes is not running there, type the folder instead. Requires a saved SSH host for that computer.
 - Drag a terminal tab onto an Agent Chat or a running CLI to put a reference to that terminal in its input box. Nothing is sent until you do. Add what you want done, and the agent can read that terminal or run commands in it.
+- Phone: you now get an alert when an Agent Chat stops for an approval or a question, and tapping it opens that chat.
 - Right-click a Claude terminal tab and choose "Switch launch profile" to move the same conversation to another launcher or account. It reopens in place and resumes where it was.
 - Agent Chat accepts messages while the agent is working. Enter queues a message for the next turn; ⌘↵ (Ctrl+Enter on Windows) sends it into the current one. Queued messages are listed above the input box, where you can edit, remove or send them right away. Codex takes the message without stopping; Claude drops the command it is running and carries on in the same turn; for other engines the current turn is stopped and your message is sent next. If you stop the agent or a turn fails, the queue pauses until you resume it.
 
@@ -19,9 +20,13 @@
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
 - On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
 - The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
+- Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed
 - Frequent launches in empty panes now show the launch profile name and launch with that profile, instead of silently switching back to the default.
+- Phone: reading back in a chat no longer jumps to the bottom when new text arrives, unsent text and attachments are kept when you leave or the app is closed, chats with history no longer sometimes open blank, and one slow computer no longer holds up the others.
+- Phone: the session list no longer fills up with internal subagent records, which could not be started. The desktop session list is cleaned up too.
+- Agent Chat, automations and bots with Claude now use the Claude command set in Settings, like terminals do. Before, they ran the stock Claude and could fail with "Authentication required".
 
 ## 0.14.0 - 2026-12-30
 

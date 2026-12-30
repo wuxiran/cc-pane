@@ -16,7 +16,7 @@ final class NotificationTapUITests: XCTestCase {
     private var pushDir: String? { ProcessInfo.processInfo.environment["PUSH_DIR"] }
 
     func testTapWhileForeground() throws {
-        let app = launch(alertDelay: 6)
+        let app = launch(alertDelay: 16) // 要晚于首次授权框的等待
         // 先待在别的 tab（工作区），通知点开后必须切到终端 tab 打开会话
         app.tabBars.buttons["工作区"].firstMatch.tapIfExists()
         try deliver()
@@ -43,12 +43,22 @@ final class NotificationTapUITests: XCTestCase {
 
     // MARK: -
 
-    private func launch(alertDelay: Int) -> XCUIApplication {
+    /// Agent 对话的提醒：点开进对话页，不是终端页。
+    func testTapChatAlertOpensChat() throws {
+        try XCTSkipIf(pushDir != nil, "只测本地提醒")
+        let app = launch(alertDelay: 12, extra: ["-debugAlertSession", "demo-chat-review", "-debugAlertChatEngine", "codex"])
+        tapNotification()
+        let input = app.descendants(matching: .any)["消息"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 20), "点通知后没有打开对话页")
+        XCTAssertFalse(app.descendants(matching: .any)["terminal-input"].exists)
+    }
+
+    private func launch(alertDelay: Int, extra: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         var args = ["-demoMode", "YES", "-enableSessionAlerts", "YES", "-initialTab", "workspace", "-appearance", "dark"]
         if pushDir == nil { args += ["-debugAlertSession", session, "-debugAlertDelay", "\(alertDelay)"] }
-        app.launchArguments = args
+        app.launchArguments = args + extra
         app.launch()
         allowNotificationsIfAsked()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15), "没进首页")
@@ -58,7 +68,7 @@ final class NotificationTapUITests: XCTestCase {
     /// 首次启动的系统授权框（「允许」）。
     private func allowNotificationsIfAsked() {
         let alert = springboard.alerts.firstMatch
-        guard alert.waitForExistence(timeout: 3) else { return }
+        guard alert.waitForExistence(timeout: 10) else { return }
         for label in ["允许", "Allow"] where alert.buttons[label].exists {
             alert.buttons[label].tap()
             return

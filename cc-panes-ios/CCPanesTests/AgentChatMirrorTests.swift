@@ -76,7 +76,7 @@ final class AgentChatMirrorTests: XCTestCase {
         XCTAssertEqual(a.cliTool, "codex", "活对话的引擎以服务端为准")
         XCTAssertEqual(a.displayTitle, "补测试", "默认标题换成会话标题")
         XCTAssertEqual(a.phase, .waiting, "待审批 = 等待处理")
-        XCTAssertEqual(a.chat?.capsuleText, "2 待审批")
+        XCTAssertEqual(a.chat?.capsuleText, "2 待处理")
         XCTAssertEqual(a.projectName, "cc-pane")
 
         let b = cards[2]

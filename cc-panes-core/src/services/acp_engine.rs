@@ -241,6 +241,45 @@ pub fn engine_spec(app_paths: &AppPaths, engine_id: &str) -> AppResult<ResolvedE
         })
 }
 
+/// claude-agent-acp 认的「用哪个 Claude 程序」变量；不给就用它自带的原版。
+const CLAUDE_EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
+
+/// 用户自定义的 Claude 启动命令 → 适配器的环境变量。解析不到、或 Windows 上不是能直接
+/// spawn 的 `.exe`（npm 的 `.cmd` shim）时返回 None，适配器照旧用自带的程序。
+pub(crate) fn claude_executable_env(command: &str) -> Option<(String, String)> {
+    let path = match resolve_executable(command) {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(error = %error, "custom Claude command not found; Agent Chat uses the bundled one");
+            return None;
+        }
+    };
+    let spawnable = !cfg!(windows)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    spawnable.then(|| {
+        (
+            CLAUDE_EXECUTABLE_ENV.to_string(),
+            path.to_string_lossy().into_owned(),
+        )
+    })
+}
+
+/// 设置里的「CLI 启动命令 · Claude」（`[cliLaunchers.overrides.claude]`），与终端启动同一项。
+/// 直接读设置文件：自动化 / Bot / daemon 的启动路径手里都没有 SettingsService。
+fn configured_claude_command() -> Option<String> {
+    if cfg!(test) {
+        return None; // 单测不读开发机上的真实设置
+    }
+    let raw = std::fs::read_to_string(crate::utils::app_config_dir().join("config.toml")).ok()?;
+    let settings: crate::models::settings::AppSettings = toml::from_str(&raw).ok()?;
+    settings
+        .cli_launchers
+        .command_for("claude")
+        .map(str::to_string)
+}
+
 pub fn resolve_engine_launch(engine: &ResolvedEngine, cwd: &str) -> AppResult<AcpLaunchSpec> {
     let executable = match resolve_executable(&engine.executable) {
         Ok(executable) => executable,
@@ -257,6 +296,10 @@ pub fn resolve_engine_launch(engine: &ResolvedEngine, cwd: &str) -> AppResult<Ac
             ))
         }
     };
+    let mut env = engine.env.clone();
+    if engine.id == "claude" && !env.iter().any(|(key, _)| key == CLAUDE_EXECUTABLE_ENV) {
+        env.extend(configured_claude_command().and_then(|command| claude_executable_env(&command)));
+    }
     let args = engine.args.clone();
     let (command, args) = rewrite_windows_npm_shim(executable.to_string_lossy().into_owned(), args);
     Ok(AcpLaunchSpec {
@@ -270,7 +313,7 @@ pub fn resolve_engine_launch(engine: &ResolvedEngine, cwd: &str) -> AppResult<Ac
         fork_acp_session_id: None,
         auto_approve_kinds: Vec::new(),
         remote: None,
-        env: engine.env.clone(),
+        env,
         env_remove: Vec::new(),
         launch_profile_id: None,
         transport_fallback: None,

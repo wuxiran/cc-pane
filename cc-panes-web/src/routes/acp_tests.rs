@@ -457,3 +457,32 @@ async fn acp_body_limit_matches_orchestrator_and_answers_json_413() {
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body_json(response).await["code"], "ACP_PROMPT_TOO_LARGE");
 }
+
+#[tokio::test]
+async fn get_json_reads_upstream_and_reports_every_failure() {
+    let (base, _) = spawn_upstream().await;
+    let timeout = std::time::Duration::from_secs(2);
+    let get = |host: AcpHost, path: &'static str| async move {
+        host.get_json::<serde_json::Value>(path, timeout).await
+    };
+    let rows = get(AcpHost::fixed(base.clone(), TOKEN), "/acp/chats")
+        .await
+        .unwrap();
+    assert_eq!(rows[0]["chatId"], "mobile-1");
+    // 没在运行 / 令牌陈旧 / 旧版没有该路由
+    assert!(get(AcpHost::unavailable(), "/acp/chats").await.is_err());
+    assert!(get(AcpHost::fixed(base.clone(), "old"), "/acp/chats")
+        .await
+        .is_err());
+    assert!(get(AcpHost::fixed(base, TOKEN), "/acp/missing")
+        .await
+        .is_err());
+
+    // 上游接了连接却不应答：到点放弃
+    let stuck = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = AcpHost::fixed(format!("http://{}", stuck.local_addr().unwrap()), TOKEN);
+    assert!(host
+        .get_json::<serde_json::Value>("/acp/chats", std::time::Duration::from_millis(100))
+        .await
+        .is_err());
+}

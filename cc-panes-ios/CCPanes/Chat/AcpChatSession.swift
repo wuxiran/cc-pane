@@ -36,15 +36,26 @@ final class AcpChatSession {
     @ObservationIgnored private var retryAttempt = 0
     @ObservationIgnored private let flushInterval: Duration
     @ObservationIgnored private let handoffs: ChatHandoffStore
+    /// 正在显示上次的画面时，从电脑端完整重放的内容先攒在这里，同步完成才整体换上（nil = 直接进 `state`）。
+    /// 不拿旧画面接着续传：电脑端重启后事件序号从头计，接上去会缺一段或重复一段。
+    @ObservationIgnored private var rebuilding: AcpChatState?
+    @ObservationIgnored private let cache: ChatStateCache?
+    @ObservationIgnored private let cacheKey: String
 
     init(chatId: String, service: any AcpService, canWrite: Bool, flushInterval: Duration = .milliseconds(16),
-         handoffs: ChatHandoffStore? = nil) {
+         handoffs: ChatHandoffStore? = nil, cache: ChatStateCache? = nil, cacheKey: String? = nil) {
         self.chatId = chatId
         self.service = service
         self.readOnly = !canWrite
         self.flushInterval = flushInterval
         self.handoffs = handoffs ?? .shared
         self.pendingHandoff = self.handoffs.pending(chatId)
+        self.cache = cache
+        self.cacheKey = cacheKey ?? chatId
+        if let saved = cache?.state(self.cacheKey) {
+            state = saved
+            rebuilding = AcpChatState()
+        }
     }
 
     var isGenerating: Bool { state.phase == .generating }
@@ -77,13 +88,17 @@ final class AcpChatSession {
         let gen = generation
         teardown()
         link = retryAttempt == 0 ? .connecting : .reconnecting
-        let afterSeq = state.lastSeq
+        let afterSeq = (rebuilding ?? state).lastSeq
         let service = self.service
         let chatId = self.chatId
         streamTask = Task { [weak self] in
             if afterSeq == 0, let (snapshot, _) = try? await service.detail(chatId: chatId) {
                 guard let self, self.generation == gen else { return }
-                if self.state.snapshot == nil { self.state.snapshot = snapshot }
+                if self.rebuilding != nil {
+                    if self.rebuilding?.snapshot == nil { self.rebuilding?.snapshot = snapshot }
+                } else if self.state.snapshot == nil {
+                    self.state.snapshot = snapshot
+                }
             }
             let frames = await service.openStream(chatId: chatId, afterSeq: afterSeq)
             for await frame in frames {
@@ -100,6 +115,7 @@ final class AcpChatSession {
         generation += 1
         teardown()
         flushNow()
+        remember()
         link = .suspended
     }
 
@@ -119,6 +135,13 @@ final class AcpChatSession {
     func detach() {
         generation += 1
         teardown()
+        flushNow()
+        remember()
+    }
+
+    /// 留住当前画面给下次打开（还没同步完的旧画面不重复存）。
+    private func remember() {
+        if rebuilding == nil { cache?.store(state, for: cacheKey) }
     }
 
     // MARK: - Frames
@@ -127,7 +150,7 @@ final class AcpChatSession {
         switch frame {
         case .closed(let status):
             flushNow()
-            state.apply(frame)
+            if rebuilding == nil { state.apply(frame) } else { rebuilding?.apply(frame) }
             if status == 503 { link = .hostUnavailable }
             if status == 403 { readOnly = true }
             if status == 401 { link = .failed(APIError.tokenRejected.localizedDescription) }
@@ -136,6 +159,12 @@ final class AcpChatSession {
                 generation += 1
                 teardown()
                 chatNotFound = true
+                cache?.remove(cacheKey)
+                // 只有上次的画面、电脑端已经没有这个对话：不留着旧内容，换成说明页
+                if rebuilding != nil {
+                    state = AcpChatState(snapshot: state.snapshot)
+                    rebuilding = AcpChatState()
+                }
                 link = .failed("对话已不存在（电脑端可能已重启）")
                 return
             }
@@ -169,9 +198,16 @@ final class AcpChatSession {
         flushTask?.cancel()
         flushTask = nil
         guard !pending.isEmpty else { return }
-        var next = state
+        var next = rebuilding ?? state
         for frame in pending { next.apply(frame) }
         pending.removeAll()
+        if rebuilding != nil {
+            guard next.synchronized else {
+                rebuilding = next
+                return
+            }
+            rebuilding = nil
+        }
         #if DEBUG
         let known = Set(state.pendingPermissions.map(\.requestKey))
         let fresh = next.pendingPermissions.map(\.requestKey).filter { !known.contains($0) }

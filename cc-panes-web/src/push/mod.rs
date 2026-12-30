@@ -2,6 +2,7 @@
 //!
 //! - `store`：`<data_dir>/push/registrations.json`，登记绑在已配对设备令牌上；
 //! - `watcher`：拉 `get_all_status()` 快照比对相位，产出「做完 / 等输入 / 退出」事件；
+//! - `chats`：拉桌面 app 的 Agent 对话列表，产出「等审批 / 等回答 / 做完 / 退出」；
 //! - `policy`：按手机上报的关注范围筛选（编排 worker 冒泡到 master），每台手机限流合并；
 //! - `apns`：HTTP/2 + ES256 JWT 发送器，配置见 `apns.rs` 模块文档。
 //!
@@ -9,11 +10,11 @@
 //! 启动日志里写明原因。
 
 pub mod apns;
+pub mod chats;
 pub mod policy;
 pub mod store;
 pub mod watcher;
 
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -21,11 +22,14 @@ use cc_panes_core::models::task_binding::TaskBindingQuery;
 use cc_panes_core::services::{
     DeviceTokenService, LaunchHistoryService, TaskBindingService, TerminalBackend,
 };
+use cc_panes_core::utils::AppPaths;
 
 use self::apns::{ApnsClient, ConfigError, Notification, SendOutcome};
+use self::chats::ChatTracker;
 use self::policy::{Candidate, CandidateKind, Coalescer, Outgoing, SessionGraph};
 use self::store::{PushRegistration, PushStore};
 use self::watcher::{PushEvent, TransitionTracker};
+use crate::routes::acp::AcpHost;
 
 pub const PUSH_DIR: &str = "push";
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -49,13 +53,14 @@ impl PushHub {
 
 /// 启动时调用：建登记存储、读 APNs 配置；配置齐全时起监视任务。须在 tokio 运行时内调用。
 pub fn init(
-    data_dir: &Path,
+    app_paths: Arc<AppPaths>,
+    acp_host: Arc<AcpHost>,
     backend: Arc<dyn TerminalBackend>,
     launch_history: Arc<LaunchHistoryService>,
     device_tokens: Arc<DeviceTokenService>,
     task_bindings: Arc<TaskBindingService>,
 ) {
-    let push_dir = data_dir.join(PUSH_DIR);
+    let push_dir = app_paths.data_dir().join(PUSH_DIR);
     let store = PushStore::in_dir(&push_dir);
     let apns = match apns::load_config(&push_dir, |name| std::env::var(name).ok()) {
         Ok(config) => match ApnsClient::new(&config) {
@@ -87,6 +92,8 @@ pub fn init(
     if hub.apns.is_some() {
         tokio::spawn(run_watcher(Services {
             hub,
+            app_paths,
+            acp_host,
             backend,
             launch_history,
             device_tokens,
@@ -97,6 +104,8 @@ pub fn init(
 
 struct Services {
     hub: Arc<PushHub>,
+    app_paths: Arc<AppPaths>,
+    acp_host: Arc<AcpHost>,
     backend: Arc<dyn TerminalBackend>,
     launch_history: Arc<LaunchHistoryService>,
     device_tokens: Arc<DeviceTokenService>,
@@ -105,24 +114,26 @@ struct Services {
 
 async fn run_watcher(services: Services) {
     let mut tracker = TransitionTracker::new();
+    let mut chat_tracker = ChatTracker::default();
+    let mut chat_lists = chats::spawn_poller(services.hub.clone(), services.acp_host.clone());
     let mut coalescer = Coalescer::new();
     let mut interval = tokio::time::interval(POLL_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
         let poll_backend = services.backend.clone();
-        let statuses =
-            match tokio::task::spawn_blocking(move || poll_backend.get_all_status()).await {
-                Ok(Ok(statuses)) => statuses,
-                Ok(Err(error)) => {
-                    tracing::debug!(%error, "push watcher: status poll failed");
-                    continue;
-                }
-                Err(_) => continue,
-            };
+        let statuses = tokio::task::spawn_blocking(move || poll_backend.get_all_status()).await;
         let now = Instant::now();
         let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
-        let events = tracker.observe(now, now_ms, &statuses);
+        // 终端后端这轮没应答：只跳过终端事件，对话事件与攒着的推送照常处理
+        let events = match statuses {
+            Ok(Ok(statuses)) => tracker.observe(now, now_ms, &statuses),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "push watcher: status poll failed");
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        };
         let registrations = services.hub.store.list();
         if !events.is_empty() && !registrations.is_empty() {
             let graph = build_graph(&services, &events).await;
@@ -132,6 +143,21 @@ async fn run_watcher(services: Services) {
                 };
                 for registration in &registrations {
                     if policy::wants(registration.watch.as_ref(), &candidate, &graph) {
+                        coalescer.offer(&registration.device_token, candidate.clone());
+                    }
+                }
+            }
+        }
+        while let Ok((seen_at, rows)) = chat_lists.try_recv() {
+            for (row, kind) in chat_tracker.observe(seen_at, &rows) {
+                let label = chats::engine_label(&services.app_paths, &row.engine_id);
+                let candidate = chats::candidate(row, kind, &label);
+                for registration in &registrations {
+                    if policy::wants(
+                        registration.watch.as_ref(),
+                        &candidate,
+                        &SessionGraph::default(),
+                    ) {
                         coalescer.offer(&registration.device_token, candidate.clone());
                     }
                 }
@@ -227,6 +253,9 @@ async fn describe(services: &Services, outgoing: &Outgoing) -> Notification {
         Outgoing::Single(candidate) => (candidate, 1),
         Outgoing::Summary { lead, sessions } => (lead, *sessions),
     };
+    if let Some(chat) = &lead.chat {
+        return compose(lead, sessions, &chat.title, instance_id);
+    }
     let launch_history = services.launch_history.clone();
     let session_id = lead.session_id.clone();
     let record = tokio::task::spawn_blocking(move || {
@@ -242,7 +271,18 @@ async fn describe(services: &Services, outgoing: &Outgoing) -> Notification {
         record.as_ref().map(|r| r.project_name.as_str()),
         record.as_ref().map(|r| r.cli_tool.as_str()),
     );
-    let (title, body, category) = candidate_text(lead, &name);
+    compose(lead, sessions, &name, instance_id)
+}
+
+/// 组成通知：`name` = 最急那条的标题，`sessions` > 1 时是汇总。Agent 对话在负载顶层多带
+/// `type: "chat"` / `chatId` / `engineId`（`sessionId` 也是 chatId）。
+fn compose(
+    lead: &Candidate,
+    sessions: usize,
+    name: &str,
+    computer_instance_id: Option<String>,
+) -> Notification {
+    let (title, body, category) = candidate_text(lead, name);
     let (title, body) = if sessions > 1 {
         (
             format!("{sessions} 个会话有更新"),
@@ -256,8 +296,14 @@ async fn describe(services: &Services, outgoing: &Outgoing) -> Notification {
         body,
         session_id: lead.session_id.clone(),
         category: category.to_string(),
-        computer_instance_id: instance_id,
-        extra: None,
+        computer_instance_id,
+        extra: lead.chat.as_ref().map(|chat| {
+            let mut extra = serde_json::Map::new();
+            extra.insert("type".into(), "chat".into());
+            extra.insert("chatId".into(), lead.session_id.clone().into());
+            extra.insert("engineId".into(), chat.engine_id.clone().into());
+            extra
+        }),
         content_available: false,
     }
 }

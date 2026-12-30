@@ -105,6 +105,27 @@ impl AcpHost {
             cc_panes_core::utils::orchestrator_manifest::read_active_bridge_endpoint(dir)?;
         Some((format!("http://127.0.0.1:{port}"), token))
     }
+
+    /// 本进程自己读上游 JSON（推送监视用）；`timeout` 覆盖整个请求。
+    pub(crate) async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<T, String> {
+        let (base, token) = self
+            .endpoint()
+            .ok_or("CC-Panes desktop app is not running")?;
+        let response = self
+            .client
+            .get(format!("{base}{path}"))
+            .bearer_auth(token)
+            .timeout(timeout)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| error.to_string())?;
+        response.json().await.map_err(|error| error.to_string())
+    }
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {

@@ -168,7 +168,7 @@ extension SidebarTree {
         // iPad / 手机新建、不在桌面布局里的 Agent 对话（Bot 对话在通讯录里）
         for chat in chats where !chat.isBot && seen.insert(chat.chatId).inserted {
             let mirror = MirrorChat(chatId: chat.chatId, engineId: chat.engineId, liveness: .live, status: chat.status,
-                                    pendingPermissions: chat.pendingPermissions ?? 0)
+                                    pendingPermissions: chat.pendingTotal)
             let route = ChatRoute(chatId: chat.chatId, title: chat.displayTitle, engineId: chat.engineId,
                                   computerId: computerId)
             let item = DeckItem(chat: route)

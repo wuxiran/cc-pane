@@ -67,7 +67,10 @@ pub struct AcpLiveChat {
     pub status: AcpChatPhase,
     pub last_seq: u64,
     pub origin: ChatOrigin,
+    /// 等待审批的权限请求数（不含提问）。
     pub pending_permissions: usize,
+    /// 等待回答的提问数（elicitation），与 `pending_permissions` 不重叠。
+    pub pending_questions: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
     pub updated_at: i64,
@@ -76,7 +79,8 @@ pub struct AcpLiveChat {
 struct LiveRow {
     snapshot: AcpChatSnapshot,
     cwd: PathBuf,
-    pending: usize,
+    pending_permissions: usize,
+    pending_questions: usize,
 }
 
 impl AcpChatService {
@@ -90,10 +94,12 @@ impl AcpChatService {
             .cloned()
             .collect();
         for session in native {
+            let (pending_permissions, pending_questions) = session.pending_counts().await;
             rows.push(LiveRow {
                 snapshot: session.snapshot().await,
                 cwd: session.cwd().to_path_buf(),
-                pending: session.pending_approvals().await,
+                pending_permissions,
+                pending_questions,
             });
         }
         let acp: Vec<_> = self.sessions.read().await.values().cloned().collect();
@@ -101,7 +107,8 @@ impl AcpChatService {
             rows.push(LiveRow {
                 snapshot: session.snapshot().await,
                 cwd: session.cwd.clone(),
-                pending: session.pending_permissions.pending_count().await,
+                pending_permissions: session.pending_permissions.pending_count().await,
+                pending_questions: session.pending_elicitations.pending_count().await,
             });
         }
         let mut chats: Vec<AcpLiveChat> = rows.into_iter().map(|row| self.live_row(row)).collect();
@@ -113,7 +120,8 @@ impl AcpChatService {
         let LiveRow {
             snapshot,
             cwd,
-            pending,
+            pending_permissions,
+            pending_questions,
         } = row;
         let info = self.event_tap.hub().info(&snapshot.chat_id);
         let title = snapshot
@@ -137,7 +145,8 @@ impl AcpChatService {
             bot_id,
             last_seq: info.map_or(0, |info| info.last_seq),
             updated_at: info.map_or(0, |info| info.updated_at),
-            pending_permissions: pending,
+            pending_permissions,
+            pending_questions,
             cwd: cwd.to_string_lossy().into_owned(),
             title,
             acp_session_id: snapshot.acp_session_id,

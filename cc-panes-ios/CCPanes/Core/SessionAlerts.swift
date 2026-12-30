@@ -29,6 +29,8 @@ struct SessionAlert: Equatable, Sendable {
     var workersFailed = false
     /// 冷却期内攒了多个会话、合成一条时的会话数。
     var summaryCount: Int? = nil
+    /// 非 nil = Agent 对话（sessionId 是 chatId，点开进对话页）。
+    var chat: SessionAlertChat? = nil
 
     /// 通知标题（worker 冒泡：「编排 · master」；合并：「N 个会话有更新」）。
     var displayTitle: String {
@@ -47,13 +49,20 @@ struct SessionAlert: Equatable, Sendable {
     var body: String {
         switch kind {
         case .finished: "做完了"
-        case .waiting: "需要你输入"
+        case .waiting: chat.map { $0.questionsOnly ? "有问题等你回答" : "需要你审批" } ?? "需要你输入"
         case .exited: exitCode.map { "已退出（\($0)）" } ?? "已退出"
         }
     }
 
     /// 通知请求 id = 电脑端 `apns-collapse-id`（`会话:种类`）：同一事件的本地 / 远程通知互相覆盖，不重复。
     var identifier: String { "\(sessionId):\(kind.rawValue)" }
+}
+
+/// 提醒所属的 Agent 对话。
+struct SessionAlertChat: Equatable, Sendable {
+    var engineId: String
+    /// 等的全是提问（没有审批）。
+    var questionsOnly = false
 }
 
 /// 设置：总开关 + 每种提醒的开关（UserDefaults）。
@@ -83,6 +92,9 @@ struct SessionObservation: Equatable, Sendable {
     var exitCode: Int?
     /// 最后一次输出（电脑端 `lastOutputAt`）；nil = 不知道（当旧会话）。
     var lastOutputAt: Date? = nil
+    /// 等你处理的条数（Agent 对话；终端恒为 0）：已经在等、又多来一条也要提醒。
+    var pending = 0
+    var chat: SessionAlertChat? = nil
 }
 
 /// 手机端状态轮询的跃迁检测（纯逻辑）：口径与电脑端 `push/watcher.rs` 一致——
@@ -105,6 +117,7 @@ struct SessionAlertTracker: Sendable {
         var phase: SessionPhase
         var runningSince: Date?
         var lastAlert: Date?
+        var pending = 0
     }
 
     private var sessions: [String: Tracked] = [:]
@@ -124,11 +137,14 @@ struct SessionAlertTracker: Sendable {
             let key = computerId + "|" + obs.sessionId
             seen.insert(key)
             guard var tracked = sessions[key] else {
-                sessions[key] = Tracked(phase: obs.phase, runningSince: obs.phase == .running ? now : nil)
+                sessions[key] = Tracked(phase: obs.phase, runningSince: obs.phase == .running ? now : nil,
+                                        pending: obs.pending)
                 continue
             }
             defer { sessions[key] = tracked }
-            guard tracked.phase != obs.phase else { continue }
+            let morePending = obs.phase == .waiting && obs.pending > tracked.pending
+            tracked.pending = obs.pending
+            guard tracked.phase != obs.phase || morePending else { continue }
             let previous = tracked.phase
             let runningSince = tracked.runningSince
             tracked.phase = obs.phase
@@ -145,16 +161,19 @@ struct SessionAlertTracker: Sendable {
                       now.timeIntervalSince(since) >= Self.minTurn else { continue }
                 kind = .finished
             case .waiting:
-                if previous == .idle, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.flapWindow { continue }
+                if obs.chat == nil, previous == .idle, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.flapWindow { continue }
                 kind = .waiting
             case .exited:
                 kind = .exited
             }
-            if kind != .exited, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.repeatWindow { continue }
+            // 对话的每个审批 / 提问都要人处理，不套「一分钟一次」（刷屏由 `LocalAlertPolicy` 的冷却合并兜住）
+            let blockedChat = obs.chat != nil && kind == .waiting
+            if kind != .exited, !blockedChat, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.repeatWindow { continue }
             guard prefs.allows(kind), !viewing.contains(obs.sessionId) else { continue }
             tracked.lastAlert = now
             alerts.append(SessionAlert(computerId: computerId, sessionId: obs.sessionId, title: obs.title,
-                                       kind: kind, exitCode: kind == .exited ? obs.exitCode : nil))
+                                       kind: kind, exitCode: kind == .exited ? obs.exitCode : nil,
+                                       chat: obs.chat))
         }
         sessions = sessions.filter { !$0.key.hasPrefix(prefix) || seen.contains($0.key) }
         return alerts
@@ -162,7 +181,26 @@ struct SessionAlertTracker: Sendable {
 }
 
 extension SessionObservation {
-    /// 镜像状态里的终端卡（不含 Agent 对话卡：对话有自己的待审批角标）。
+    /// 活的 Agent 对话（来自 `/api/acp/chats`，含不在桌面布局里的手机 / Bot 对话）。
+    static func from(_ chats: [AcpChatSummary], now: Date) -> [SessionObservation] {
+        chats.map { chat in
+            let phase: SessionPhase
+            switch AcpChatPhase(chat.status) {
+            case .exited, .failed: phase = .exited
+            case _ where chat.pendingTotal > 0: phase = .waiting
+            case .starting, .generating: phase = .running
+            case .ready, .other: phase = .idle
+            }
+            let updated = chat.updatedAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0) / 1000) : nil }
+            let folder = chat.cwd.map(pathBasename)
+            return SessionObservation(sessionId: chat.chatId, title: alertTitle(project: folder, title: chat.displayTitle),
+                                      phase: phase, lastOutputAt: updated ?? now, pending: chat.pendingTotal,
+                                      chat: SessionAlertChat(engineId: chat.engineId,
+                                                             questionsOnly: (chat.pendingPermissions ?? 0) == 0))
+        }
+    }
+
+    /// 镜像状态里的终端卡（Agent 对话卡不在这里取：另从活对话列表来，免得同一个对话算两次）。
     static func from(_ state: MirrorState) -> [SessionObservation] {
         var seen = Set<String>()
         var out: [SessionObservation] = []
@@ -196,24 +234,34 @@ struct SessionAlertTarget: Equatable, Sendable {
     var computerId: String?
     var computerInstanceId: String?
     var title: String?
+    /// 非 nil = Agent 对话的引擎 id（sessionId 是 chatId）。
+    var chatEngineId: String?
 
-    init(sessionId: String, computerId: String? = nil, computerInstanceId: String? = nil, title: String? = nil) {
+    init(sessionId: String, computerId: String? = nil, computerInstanceId: String? = nil, title: String? = nil,
+         chatEngineId: String? = nil) {
         self.sessionId = sessionId
         self.computerId = computerId
         self.computerInstanceId = computerInstanceId
         self.title = title
+        self.chatEngineId = chatEngineId
     }
 
     init?(userInfo: [AnyHashable: Any], title: String? = nil) {
         guard let session = userInfo["sessionId"] as? String, !session.isEmpty else { return nil }
         self.init(sessionId: session, computerId: userInfo["computerId"] as? String,
-                  computerInstanceId: userInfo["computerInstanceId"] as? String, title: title)
+                  computerInstanceId: userInfo["computerInstanceId"] as? String, title: title,
+                  chatEngineId: userInfo["type"] as? String == "chat" ? userInfo["engineId"] as? String ?? "" : nil)
     }
 
     var userInfo: [String: String] {
         var info = ["sessionId": sessionId]
         if let computerId { info["computerId"] = computerId }
         if let computerInstanceId { info["computerInstanceId"] = computerInstanceId }
+        if let chatEngineId {
+            info["type"] = "chat"
+            info["chatId"] = sessionId
+            info["engineId"] = chatEngineId
+        }
         return info
     }
 

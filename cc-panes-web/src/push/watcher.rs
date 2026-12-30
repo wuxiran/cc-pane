@@ -37,6 +37,10 @@ pub const MAX_GAP: Duration = Duration::from_secs(60);
 pub enum PushEventKind {
     TurnFinished,
     NeedsInput,
+    /// Agent 对话在等审批。
+    NeedsApproval,
+    /// Agent 对话在等用户回答提问（没有待审批）。
+    NeedsAnswer,
     Exited(Option<i32>),
     Failed,
 }
@@ -47,6 +51,8 @@ impl PushEventKind {
         match self {
             PushEventKind::TurnFinished => "做完了".to_string(),
             PushEventKind::NeedsInput => "需要你输入".to_string(),
+            PushEventKind::NeedsApproval => "需要你审批".to_string(),
+            PushEventKind::NeedsAnswer => "有问题等你回答".to_string(),
             PushEventKind::Exited(Some(code)) => format!("已退出（{code}）"),
             PushEventKind::Exited(None) => "已退出".to_string(),
             PushEventKind::Failed => "出错了".to_string(),
@@ -57,9 +63,16 @@ impl PushEventKind {
     pub fn category(&self) -> &'static str {
         match self {
             PushEventKind::TurnFinished => "finished",
-            PushEventKind::NeedsInput => "waiting",
+            PushEventKind::NeedsInput
+            | PushEventKind::NeedsApproval
+            | PushEventKind::NeedsAnswer => "waiting",
             PushEventKind::Exited(_) | PushEventKind::Failed => "exited",
         }
+    }
+
+    /// 在等用户处理（输入 / 审批 / 回答）。
+    pub fn waiting(&self) -> bool {
+        self.category() == "waiting"
     }
 
     fn terminal(&self) -> bool {
