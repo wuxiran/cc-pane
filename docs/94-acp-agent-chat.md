@@ -154,6 +154,34 @@ Orca 架构的必要之恶，不是我们的（docs/55 H6 数量竞赛不追的�
   - 超时、断线等说不准是否送达的情况报错，消息放回队列并暂停，**不自动重发**。
 - 用户停止、回合非 `end_turn` 结束、会话退出或发送失败都会暂停队列；为插话而打断的那条（`next`）不受影响。
 
+### 5.0.1 从这里编辑（退回）
+
+`chatRewind.ts` → `rewind_acp_chat` → `AcpChatService::rewind`，返回 `ready` / `rewound` / `unsupported`。
+
+- 原生 Codex 用 `thread/revert`：线程 id 不变，可以退到第一轮之前。界面消息不带原生回合 id，所以从末尾往前逐条比对内容，有一条对不上（插话、`/goal` 开的回合、旧存储格式的线程）就返回 `unsupported`。
+- `unsupported`（含所有 ACP 引擎，claude-agent-acp 0.70.0 没有对应方法）改走重开会话：同引擎、同设置，附上之前对话的摘录。失败时续接原会话。
+- 顺序是先确认退得回去，再恢复文件，最后退回对话。文件按「这一轮到最新一轮」整段恢复（`turn_checkpoint_service/range.rs`），两轮之间被别处改过的文件会让恢复被拒绝。
+- 目标激活时算忙，不能退回。
+
+### 5.0.2 `/goal`
+
+- 原生 Codex：`thread/goal/*`。目标激活时 Codex 约 30ms 后自己开下一轮，`native/goal.rs` 在 `turn/started` 接管成正式回合（检查点、运行记录、审批、停止照常）。用户停止先暂停目标再打断；续接和分叉时先暂停，不自动开工。
+- claude-agent-acp：initialize 声明 `_meta.goal` 才支持，设定就是一轮普通回合，回合中清除走 `_session/goal`，没有暂停。
+- 其他引擎返回 `unsupported`，内容不会当普通消息发出去；引擎自己广告了 `/goal` 命令的除外，照普通命令发。
+
+### 5.0.3 用量上限与自动继续
+
+`turn_ended.usageLimit = {"resetsAt": 毫秒 | null}` 由 `usage_limit.rs` 识别，只认等到重置就能继续的订阅额度；瞬时 429、过载、余额和消费上限都不算。
+用户点了「重置后继续」才会到点发送，每次开启最多自动发 3 条，只存内存。目标因额度停下时恢复目标，而不是发一条普通消息。
+
+### 5.0.4 侧边对话
+
+`/side`、`/btw` 或选中文字打开。能原生分叉就分叉；生成途中分叉只对实测过的 `claude`、`codex`、`codex-app-server` 开放（`fork_gate.rs`），其他引擎等回合结束。不能分叉的引擎和 SSH 会话另开新会话并附摘录。与主对话的关联只存内存。
+
+### 5.0.5 内嵌预览
+
+`visual/` 渲染 `html-preview`、`svg-preview` 和 Mermaid。HTML / SVG 放在没有 same-origin 的沙箱 iframe 里，CSP 禁网、只放行我们自己那段脚本的 hash（`tauri.conf.json` 里同一个 hash，改脚本要一起改）。
+
 ## 5.1 输入框里的 `@Bot` / `@引擎`（委托给联系人）
 
 - `@` 补全先列 Bot 联系人（头像 + 名字 + 引擎），再列可用引擎（「默认 Bot」），最后列文件。

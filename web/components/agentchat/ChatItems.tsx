@@ -97,7 +97,7 @@ export function ItemView({ item, onPlanToTodo, onOpenAttachment }: ItemViewProps
               </div>
             ) : null}
             {item.text ? (
-              <div className="agent-chat-user-message max-w-[85%] rounded-3xl px-5 py-3 whitespace-pre-wrap break-words">
+              <div data-chat-find-id={item.id} className="agent-chat-user-message max-w-[85%] rounded-3xl px-5 py-3 whitespace-pre-wrap break-words">
                 {item.text}
               </div>
             ) : null}
@@ -135,6 +135,7 @@ export function ItemView({ item, onPlanToTodo, onOpenAttachment }: ItemViewProps
                   {entry.status === "completed" ? "✓" : entry.status === "in_progress" ? "▸" : "○"}
                 </span>
                 <span
+                  data-chat-find-id={item.id}
                   className={
                     entry.status === "completed"
                       ? "line-through text-[var(--app-icon-inactive)]"
@@ -158,13 +159,13 @@ export function ItemView({ item, onPlanToTodo, onOpenAttachment }: ItemViewProps
             className="flex items-center gap-3 text-[length:var(--text-caption)] text-[var(--app-icon-inactive)]"
           >
             <span className="h-px flex-1 bg-[var(--app-border)]" aria-hidden="true" />
-            <span className="shrink-0">{item.text}</span>
+            <span data-chat-find-id={item.id} className="shrink-0">{item.text}</span>
             <span className="h-px flex-1 bg-[var(--app-border)]" aria-hidden="true" />
           </div>
         );
       }
       return (
-        <div className="text-center text-[length:var(--text-caption)] text-[var(--app-icon-inactive)] break-all">
+        <div data-chat-find-id={item.id} className="text-center text-[length:var(--text-caption)] text-[var(--app-icon-inactive)] break-all">
           {item.text}
         </div>
       );

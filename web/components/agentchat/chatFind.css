@@ -1,0 +1,13 @@
+::highlight(agent-chat-find) {
+  background-color: color-mix(in srgb, var(--app-status-warning) 35%, transparent);
+}
+::highlight(agent-chat-find-active) {
+  background-color: var(--app-status-warning);
+  color: #000;
+}
+/* 不支持 Custom Highlight API 的旧 WebView。 */
+[data-chat-find-active] {
+  outline: 2px solid var(--app-status-warning);
+  outline-offset: 2px;
+  border-radius: 4px;
+}

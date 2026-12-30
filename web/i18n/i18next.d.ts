@@ -8,7 +8,13 @@ import type workbenchTabs from "./locales/zh-CN/workbenchTabs.json";
 import type newTabPage from "./locales/zh-CN/newTabPage.json";
 import type sessionBind from "./locales/zh-CN/sessionBind.json";
 import type tabContextMenu from "./locales/zh-CN/tabContextMenu.json";
+import type chatRewind from "./locales/zh-CN/chatRewind.json";
 import type codexIntegration from "./locales/zh-CN/codexIntegration.json";
+import type chatVisual from "./locales/zh-CN/chatVisual.json";
+import type chatLimit from "./locales/zh-CN/chatLimit.json";
+import type chatFindStash from "./locales/zh-CN/chatFindStash.json";
+import type sideChat from "./locales/zh-CN/sideChat.json";
+import type chatGoal from "./locales/zh-CN/chatGoal.json";
 
 type BaseResources = (typeof resources)["zh-CN"];
 
@@ -23,6 +29,12 @@ declare module "i18next" {
       workbenchTabs: typeof workbenchTabs;
       browserAnnotations: typeof browserAnnotations;
       codexIntegration: typeof codexIntegration;
+      chatVisual: typeof chatVisual;
+      chatLimit: typeof chatLimit;
+      chatFindStash: typeof chatFindStash;
+      sideChat: typeof sideChat;
+      chatGoal: typeof chatGoal;
+      chatRewind: typeof chatRewind;
     };
   }
 }

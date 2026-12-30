@@ -95,12 +95,14 @@ async fn handle_notification(session: &Arc<AcpChatSession>, method: &str, params
         sync_mode_update_into_snapshot(session, &params).await;
         sync_config_options_into_snapshot(session, &params).await;
         remember_tool_kind(session, &params);
+        session.rate_limits().observe(&params);
         session
             .edits
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remember(&params);
         sync_agent_title_into_meta(session, &params).await;
+        goal::sync_into_snapshot(session, &params).await;
         session.emit("update", params);
     } else {
         // Unknown notifications stay visible for protocol drift.

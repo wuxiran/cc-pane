@@ -70,3 +70,30 @@ fn cleanup_screenshots_in_dir_keeps_png_files_when_retention_is_zero() {
 
     assert!(png.exists());
 }
+
+#[test]
+fn pasted_text_is_saved_verbatim_and_expires_with_the_screenshots() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let text = "第一行\r\nline two\n".repeat(4_000);
+
+    let path = ScreenshotService::save_text_to_dir(&text, temp.path(), 0).expect("save");
+    let path = std::path::Path::new(&path);
+    let note = temp.path().join("note.txt");
+    std::fs::write(&note, b"mine").expect("note");
+    assert_eq!(std::fs::read_to_string(path).expect("read"), text);
+
+    let cutoff = SystemTime::now() + Duration::from_secs(60);
+    ScreenshotService::cleanup_screenshots_before(temp.path(), cutoff).expect("cleanup");
+
+    assert!(!path.exists());
+    assert!(note.exists());
+}
+
+#[test]
+fn pasted_text_reports_an_unwritable_directory() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let blocked = temp.path().join("file");
+    std::fs::write(&blocked, b"x").expect("file");
+
+    assert!(ScreenshotService::save_text_to_dir("text", &blocked, 0).is_err());
+}

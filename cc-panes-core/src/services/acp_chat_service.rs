@@ -19,6 +19,8 @@ mod elicitation;
 pub mod event_log;
 mod event_tap;
 mod fork;
+mod goal;
+pub use goal::{ChatGoal, GoalAction, GoalOutcome};
 mod handoff;
 mod handshake;
 mod history_meta;
@@ -33,8 +35,10 @@ mod prompt;
 pub use ownership::chat_is_owned;
 use ownership::Ownership;
 pub mod remote;
+mod rewind;
 mod runtime;
 mod service;
+pub use rewind::{RewindOutcome, RewindRequest};
 mod session;
 mod session_settings;
 mod shutdown;
@@ -92,6 +96,7 @@ use process::AcpProcess;
 mod replay;
 #[path = "acp_chat_service/turn.rs"]
 mod turn;
+mod usage_limit;
 
 /// Also used by ACP lifecycle hooks. The permit stays with the blocking worker
 /// if its caller is cancelled, so abandoned requests cannot bypass the bound.
@@ -184,6 +189,12 @@ pub struct AcpChatSnapshot {
     /// （`unsupported` / `startFailed` / `remote`）；界面据此显示一行提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport_fallback: Option<String>,
+    /// 当前目标（`/goal`，见 `goal.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<ChatGoal>,
+    /// 引擎支持的目标动作（set / clear / pause / resume），空 = 不支持。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goal_actions: Vec<String>,
 }
 
 /// Event envelope emitted to the WebView. `payload` stays close to the wire:
@@ -254,6 +265,8 @@ struct AcpChatSession {
     next_request_id: AtomicU64,
     /// agent 在 initialize 里声明了 `_meta.steering.supported`（见 `steer.rs`）。
     steering: std::sync::atomic::AtomicBool,
+    /// 最近一次 `_claude/rateLimit`，回合失败时判断是不是额度用尽。
+    rate_limit: std::sync::Mutex<usage_limit::ClaudeRateLimit>,
     /// Incoming `session/request_permission` request ids awaiting the user.
     /// On cancel we MUST answer them all with the `cancelled` outcome.
     pending_permissions: PendingPermissions,

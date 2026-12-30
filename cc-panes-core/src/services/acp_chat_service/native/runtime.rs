@@ -9,6 +9,10 @@ impl Session {
         protocol::input(&blocks)?;
         let _control = self.control.lock().await;
         if self.snapshot.read().await.phase != AcpChatPhase::Ready {
+            if let Some(receiver) = self.join_goal_turn(&mut blocks, &mut admission).await? {
+                admission.commit();
+                return Ok(receiver);
+            }
             return Err(AppError::coded(
                 "ACP_TURN_IN_PROGRESS",
                 "Codex is not ready for another turn",
@@ -26,12 +30,13 @@ impl Session {
             self.emit_live(&announce.kind, announce.payload);
         }
         admission.commit();
+        self.goal_control.user_turn();
         self.accept_started_turn(self.client.request("turn/start", params).await)
             .await;
         Ok(receiver)
     }
 
-    async fn begin_run(
+    pub(super) async fn begin_run(
         &self,
         thread: &str,
         blocks: &[Value],
@@ -54,8 +59,10 @@ impl Session {
             checkpoint_id: checkpoint.id,
             turn_id: None,
             cancelled: false,
-            done: Some(done),
+            done: vec![done],
+            by_codex: false,
             auto_approve_override,
+            usage_limit: None,
         });
         self.stream
             .lock()
@@ -84,7 +91,7 @@ impl Session {
         }
     }
 
-    async fn turn_params(&self, thread: &str, input: Vec<Value>) -> AppResult<Value> {
+    pub(super) async fn turn_params(&self, thread: &str, input: Vec<Value>) -> AppResult<Value> {
         let options = self.selections.read().await;
         let mut params = json!({
             "threadId": thread, "input": input, "cwd": self.cwd,
@@ -183,6 +190,7 @@ impl Session {
     pub(in crate::services::acp_chat_service) async fn cancel(&self) -> AppResult<()> {
         let _control = self.control.lock().await;
         let thread = self.thread_id().await?;
+        self.halt_goal(&thread).await;
         let turn = {
             let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
             let Some(active) = active.as_mut() else {
@@ -295,7 +303,8 @@ impl Session {
             "cancelled" | "interrupted" => "cancelled",
             _ => "error",
         };
-        let payload = json!({"stopReason":stop_reason,"error":error});
+        let limit = active.usage_limit.filter(|_| stop_reason == "error");
+        let payload = usage_limit::attach(json!({"stopReason":stop_reason,"error":error}), limit);
         self.journal.event(&active.run_id, "turn_ended", &payload);
         if let Err(cause) = self
             .journal
@@ -309,7 +318,7 @@ impl Session {
         }
         self.emit("turn_ended", payload);
         self.emit_state().await;
-        if !self.chat_id.starts_with("auto-") {
+        if !self.chat_id.starts_with("auto-") && !self.goal_continues(&status).await {
             if let Some(notifier) = self
                 .notifier
                 .read()
@@ -324,9 +333,9 @@ impl Session {
                 });
             }
         }
-        if let Some(done) = active.done {
-            let _ = done.send(match error {
-                Some(error) => Err(AppError::from(error)),
+        for done in active.done {
+            let _ = done.send(match &error {
+                Some(error) => Err(AppError::from(error.clone())),
                 None => Ok(stop_reason.into()),
             });
         }
@@ -338,6 +347,13 @@ impl Session {
             self.snapshot.read().await.phase,
             AcpChatPhase::Exited | AcpChatPhase::Failed
         ) {
+            return Ok(());
+        }
+        if method == "turn/started" {
+            let thread = self.thread_id().await.ok();
+            if thread.is_some() && params["threadId"].as_str() == thread.as_deref() {
+                self.adopt_turn(&params).await;
+            }
             return Ok(());
         }
         if method.starts_with("item/") || method.starts_with("turn/") {
@@ -370,6 +386,9 @@ impl Session {
     }
 
     async fn dispatch_notification(&self, method: &str, params: &Value, thread: Option<String>) {
+        if method == "account/rateLimits/updated" {
+            self.rate_limits().observe(params);
+        }
         match method {
             "turn/completed" => self.complete_notification(params).await,
             "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
@@ -383,6 +402,8 @@ impl Session {
             }
             "item/commandExecution/outputDelta" => self.command_output_delta(params),
             "turn/plan/updated" => self.plan_notification(params).await,
+            "thread/goal/updated" => self.goal_notification(&params["goal"]).await,
+            "thread/goal/cleared" => self.goal_notification(&Value::Null).await,
             "thread/name/updated" => self.name_notification(thread, params).await,
             "serverRequest/resolved" => self.resolve_server_request(&params["requestId"]).await,
             _ => self.emit(
@@ -407,7 +428,41 @@ impl Session {
         } else {
             error
         };
+        if status == "failed" && usage_limit::is_codex_usage_limit(params) {
+            let limit = self.usage_limit().await;
+            if let Some(active) = self
+                .active
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_mut()
+            {
+                active.usage_limit = limit;
+            }
+        }
         self.finish_turn(status, error, false).await;
+    }
+
+    fn rate_limits(&self) -> std::sync::MutexGuard<'_, usage_limit::CodexRateLimits> {
+        self.rate_limits.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 向同一个 App Server 要最新额度；要不到就用它先前推送过的。
+    async fn usage_limit(&self) -> Option<Value> {
+        // 带上线程，读到的才是这个会话所用账号的额度。
+        let thread = self.thread_id().await.ok();
+        let read = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.client.request(
+                "account/rateLimits/read",
+                json!({"threadId":thread,"excludeResetCreditDetails":true}),
+            ),
+        )
+        .await;
+        let mut limits = self.rate_limits();
+        if let Ok(Ok(response)) = read {
+            limits.replace(&response);
+        }
+        limits.classify()
     }
 
     async fn text_delta(&self, method: &str, params: &Value) {

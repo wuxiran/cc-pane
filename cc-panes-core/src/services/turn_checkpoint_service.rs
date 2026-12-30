@@ -1,5 +1,6 @@
 //! Durable before/after working-tree checkpoints, independent of agent tool diffs.
 mod cli;
+mod range;
 mod review;
 mod storage;
 

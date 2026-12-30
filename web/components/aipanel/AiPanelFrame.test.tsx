@@ -1,9 +1,13 @@
 import "@/i18n";
+// @ts-expect-error 测试运行在 Node；前端 tsconfig 刻意不引入 @types/node。
+import { createHash } from "node:crypto";
+// @ts-expect-error 测试运行在 Node；前端 tsconfig 刻意不引入 @types/node。
+import { readFileSync } from "node:fs";
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { aiPanelService } from "@/services/aiPanelService";
 import type { AiPanel } from "@/types/aiPanel";
-import AiPanelFrame from "./AiPanelFrame";
+import AiPanelFrame, { AI_PANEL_BRIDGE, AI_PANEL_BRIDGE_HASH, buildAiPanelSrcDoc } from "./AiPanelFrame";
 
 vi.mock("@/services/aiPanelService", () => ({
   aiPanelService: {
@@ -53,7 +57,7 @@ describe("AiPanelFrame", () => {
     render(<AiPanelFrame panel={panel()} />);
     const iframe = screen.getByTitle("Progress") as HTMLIFrameElement;
     const srcDoc = iframe.getAttribute("srcdoc") ?? "";
-    const bridgeId = srcDoc.match(/const bridgeId = "([^"]+)"/)?.[1];
+    const bridgeId = srcDoc.match(/data-bridge-id="([^"]+)"/)?.[1];
     expect(bridgeId).toBeTruthy();
 
     window.dispatchEvent(new MessageEvent("message", {
@@ -85,5 +89,17 @@ describe("AiPanelFrame", () => {
       },
     }));
     expect(aiPanelService.recordEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("release content policy", () => {
+  it("allows the fixed bridge script and inline styles inside the inherited CSP", () => {
+    const hash = `'sha256-${createHash("sha256").update(AI_PANEL_BRIDGE).digest("base64")}'`;
+    expect(AI_PANEL_BRIDGE_HASH).toBe(hash);
+    const { security } = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).app;
+    expect(security.csp).toContain(hash);
+    // Tauri 否则会给 style-src 加 nonce，'unsafe-inline' 随之失效。
+    expect(security.dangerousDisableAssetCspModification).toEqual(["style-src"]);
+    expect(buildAiPanelSrcDoc("<p>x</p>", "b1")).toContain('<html data-bridge-id="b1">');
   });
 });

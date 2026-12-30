@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Brain, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { AgentChatItem } from "@/types/agentChat";
+import { useFindExpansion } from "./chatFindExpansion";
 
 type ThoughtItem = Extract<AgentChatItem, { type: "thought" }>;
 
@@ -22,6 +23,7 @@ export default function ThoughtBlock({ item, streaming }: ThoughtBlockProps) {
   const { t } = useTranslation("panes");
   // null = 用户没碰过，跟随流式状态（流式中展开、收口后折叠）。
   const [userChoice, setUserChoice] = useState<boolean | null>(null);
+  useFindExpansion(item.id, () => setUserChoice(true));
   const expanded = userChoice ?? streaming;
   const seconds = thoughtSeconds(item);
 
@@ -52,7 +54,7 @@ export default function ThoughtBlock({ item, streaming }: ThoughtBlockProps) {
         </span>
       </button>
       {expanded ? (
-        <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-l border-[var(--app-border)] px-3 py-2 italic leading-relaxed text-[var(--app-text-tertiary)]">
+        <div data-chat-find-id={item.id} className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-l border-[var(--app-border)] px-3 py-2 italic leading-relaxed text-[var(--app-text-tertiary)]">
           {item.text}
         </div>
       ) : null}

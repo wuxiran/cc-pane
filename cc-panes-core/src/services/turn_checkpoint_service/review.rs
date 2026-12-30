@@ -20,6 +20,26 @@ impl TurnCheckpointService {
     pub fn restore(&self, id: &str, revision: &str) -> AppResult<RestoreTurnCheckpointResult> {
         let active = self.lock()?;
         let (review, current) = self.build_review(self.load(id)?, &active)?;
+        let (restored_paths, recovery_id) = self.publish(&review, current, revision)?;
+        let mut record = review.record;
+        record.restored_at = Some(now());
+        // Files have committed at this point. A metadata failure is a warning,
+        // never a failed-operation response that could encourage a blind retry.
+        let warning = self.save(&record).err().map(|error| error.to_string());
+        Ok(RestoreTurnCheckpointResult {
+            restored_paths,
+            recovery_id,
+            warning,
+        })
+    }
+
+    /// All restore safety checks plus the write itself; shared with range restore.
+    pub(super) fn publish(
+        &self,
+        review: &TurnCheckpointReview,
+        current: Option<RepositorySnapshot>,
+        revision: &str,
+    ) -> AppResult<(Vec<String>, String)> {
         if revision.is_empty() || review.revision != revision {
             return Err(AppError::coded(
                 "CHECKPOINT_CHANGED",
@@ -29,7 +49,7 @@ impl TurnCheckpointService {
         if !review.can_restore {
             return Err(AppError::coded(
                 "CHECKPOINT_RESTORE_BLOCKED",
-                review.blocked_reason.unwrap_or_default(),
+                review.blocked_reason.clone().unwrap_or_default(),
             ));
         }
         let current = current.ok_or("Current checkpoint snapshot is unavailable")?;
@@ -60,7 +80,7 @@ impl TurnCheckpointService {
                 "Files changed while preparing restore; reload the checkpoint",
             ));
         }
-        let recovery_id = self.recovery(id, &current)?;
+        let recovery_id = self.recovery(&review.record.id, &current)?;
         let restored_paths =
             publish::publish_guarded(Path::new(&current.repository_root), &changes, || {
                 self.snapshots.ensure_current_head(&current)
@@ -68,22 +88,23 @@ impl TurnCheckpointService {
             .map_err(|error| {
                 AppError::from(format!("{error}; recovery snapshot: {recovery_id}"))
             })?;
-        let mut record = review.record;
-        record.restored_at = Some(now());
-        // Files have committed at this point. A metadata failure is a warning,
-        // never a failed-operation response that could encourage a blind retry.
-        let warning = self.save(&record).err().map(|error| error.to_string());
-        Ok(RestoreTurnCheckpointResult {
-            restored_paths,
-            recovery_id,
-            warning,
-        })
+        Ok((restored_paths, recovery_id))
     }
 
     fn build_review(
         &self,
+        record: TurnCheckpointRecord,
+        active: &HashMap<String, PathBuf>,
+    ) -> AppResult<(TurnCheckpointReview, Option<RepositorySnapshot>)> {
+        self.build_scoped_review(record, active, None)
+    }
+
+    /// `scope` limits the review to paths the recorded turns actually changed.
+    pub(super) fn build_scoped_review(
+        &self,
         mut record: TurnCheckpointRecord,
         active: &HashMap<String, PathBuf>,
+        scope: Option<&std::collections::BTreeSet<String>>,
     ) -> AppResult<(TurnCheckpointReview, Option<RepositorySnapshot>)> {
         let Some(before) = record.before.as_ref() else {
             return Ok((unavailable(record, "Before snapshot is unavailable"), None));
@@ -107,7 +128,10 @@ impl TurnCheckpointService {
             Ok(snapshot) => (Some(snapshot), None),
             Err(error) => (None, Some(error.to_string())),
         };
-        let files = self.changed_files(before, after, current.as_ref())?;
+        let mut files = self.changed_files(before, after, current.as_ref())?;
+        if let Some(scope) = scope {
+            files.retain(|file| scope.contains(&file.path));
+        }
         let root = canonical_or_original(Path::new(&record.cwd));
         let busy = active
             .values()
@@ -219,7 +243,10 @@ impl TurnCheckpointService {
         Ok(files)
     }
 
-    fn entries(&self, snapshot: &RepositorySnapshot) -> AppResult<BTreeMap<String, SnapshotEntry>> {
+    pub(super) fn entries(
+        &self,
+        snapshot: &RepositorySnapshot,
+    ) -> AppResult<BTreeMap<String, SnapshotEntry>> {
         Ok(self
             .snapshots
             .list_files(snapshot)?

@@ -10,6 +10,7 @@ import { skillService } from "@/services/skillService";
 import { handleErrorSilent } from "@/utils/errorHandler";
 import { useBotAskStore, type BotMention } from "@/stores/useBotAskStore";
 import { ensureBotDirectory } from "./botAskActions";
+import { isSideCommand, sideSuggestions } from "./sideCommand";
 import { matchBots, matchEngines, mentionToken } from "./botMentions";
 
 export type SuggestionKind = "command" | "file" | "skill" | "bot" | "engine";
@@ -55,6 +56,7 @@ export function skillCandidates(skills: readonly SkillEntry[], commands: readonl
   return [...local, ...advertised];
 }
 
+const NO_COMMANDS: readonly AcpAvailableCommand[] = [];
 const MAX_ITEMS = 8;
 const FILE_SEARCH_DEBOUNCE_MS = 120;
 
@@ -71,11 +73,14 @@ export function useComposerSuggestions({
   draft,
   cwd,
   availableCommands,
+  extraCommands = NO_COMMANDS,
 }: {
   chatId?: string;
   draft: string;
   cwd: string;
   availableCommands: AcpAvailableCommand[];
+  /** 界面自己的命令（`/goal`），排在 agent 的前面，不进 `$` 菜单。 */
+  extraCommands?: readonly AcpAvailableCommand[];
 }) {
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -149,16 +154,17 @@ export function useComposerSuggestions({
     if (dismissed) return [];
     if (slashQuery !== null) {
       const query = slashQuery.toLowerCase();
-      return availableCommands
-        .filter((command) => command.name.toLowerCase().startsWith(query))
-        .slice(0, MAX_ITEMS)
-        .map((command) => ({
+      const side = sideSuggestions(query);
+      return [...[...extraCommands, ...availableCommands]
+        .filter((command) => command.name.toLowerCase().startsWith(query) && !isSideCommand(`/${command.name}`))
+        .slice(0, MAX_ITEMS - side.length)
+        .map<ComposerSuggestion>((command) => ({
           key: `command:${command.name}`,
           kind: "command",
           label: `/${command.name}`,
           detail: command.description,
           nextDraft: `/${command.name} `,
-        }));
+        })), ...side];
     }
     if (mentionQuery !== null) {
       const insert = (token: string) => replaceTail(draft, mentionQuery, "@", `@${token} `);
@@ -216,7 +222,7 @@ export function useComposerSuggestions({
         }));
     }
     return [];
-  }, [dismissed, slashQuery, mentionQuery, skillQuery, availableCommands, files, skills, draft, bots, engines, chatId]);
+  }, [dismissed, slashQuery, mentionQuery, skillQuery, availableCommands, extraCommands, files, skills, draft, bots, engines, chatId]);
 
   const move = useCallback(
     (delta: 1 | -1) => setIndex((previous) => (previous + delta + items.length) % Math.max(items.length, 1)),
