@@ -1,70 +1,51 @@
 // 远程数据始终留在设备快照里，不参与本机的路径匹配、分组、拖放和归档。
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Loader2, Monitor, RefreshCw, Server } from "lucide-react";
+import { ChevronDown, Loader2, RefreshCw } from "lucide-react";
 import { deviceStatus, joinSessions, visibleCliTools } from "@/components/devices/devicesModel";
 import { RemoteProjectRow, RemoteSessionButton, useDeviceSessionActions } from "@/components/devices/RemoteWorkspaceRows";
-import { toast } from "@/components/ui/toast";
-import { isTauriRuntime } from "@/services/runtime";
 import { useDevicesStore } from "@/stores/useDevicesStore";
+import { useExplorerSectionsStore } from "@/stores/useExplorerSectionsStore";
 import type { DeviceSnapshot, DeviceSummary } from "@/types/device";
-import { getErrorMessage } from "@/utils";
 import { startVisibleInterval } from "@/utils/visibleInterval";
-import { sidebarSectionHeaderClass, sidebarSectionTitleClass } from "./sidebarStyles";
+import { sidebarSectionHeaderClass } from "./sidebarStyles";
+import WorkspaceDeviceSwitcher from "./WorkspaceDeviceSwitcher";
 import WorkspaceGroupHeader from "./WorkspaceGroupHeader";
 
-export default function RemoteWorkspaceSections({ active }: { active: boolean }) {
-  const devices = useDevicesStore((s) => s.devices);
-  const load = useDevicesStore((s) => s.load);
-  const desktop = isTauriRuntime();
-  useEffect(() => {
-    if (!desktop || !active || useDevicesStore.getState().loaded) return;
-    void load().catch((error) => toast.error(getErrorMessage(error)));
-  }, [active, desktop, load]);
-
-  if (!desktop) return null;
-  return devices.map((device) => (
-    <DeviceSection key={device.id} device={device} active={active} />
-  ));
-}
-
-function DeviceSection({ device, active }: { device: DeviceSummary; active: boolean }) {
+/** 选中某台设备时，替代本机工作空间树显示在侧栏里。 */
+export default function RemoteWorkspaceSection({ device, active }: { device: DeviceSummary; active: boolean }) {
   const { t } = useTranslation("sidebar");
-  const [expanded, setExpanded] = useState(false);
+  const collapsed = useExplorerSectionsStore((s) => s.workspacesCollapsed);
+  const toggleCollapsed = useExplorerSectionsStore((s) => s.toggleWorkspacesCollapsed);
   const snapshot = useDevicesStore((s) => s.snapshots[device.id]);
   const refreshing = useDevicesStore((s) => s.refreshing[device.id]);
   const refresh = useDevicesStore((s) => s.refresh);
   const status = deviceStatus(snapshot);
-  const Icon = device.connection.kind === "ssh" ? Server : Monitor;
 
   useEffect(() => {
-    if (!expanded || !active) return;
+    if (collapsed || !active) return;
     const update = () => void refresh(device.id);
     if (document.visibilityState !== "hidden") update();
     return startVisibleInterval(update, 10_000);
-  }, [active, device.id, expanded, refresh]);
+  }, [active, collapsed, device.id, refresh]);
 
   return (
     <section aria-label={device.name}>
       <div className={sidebarSectionHeaderClass}>
-        <button type="button" aria-expanded={expanded} title={device.targetLabel}
-          onClick={() => setExpanded(!expanded)}
-          className={`${sidebarSectionTitleClass} flex min-w-0 flex-1 items-center gap-1.5 hover:text-[var(--app-text-primary)]`}>
-          <Icon className="size-3.5 shrink-0" />
-          <span className="truncate">{device.name}</span>
-          {snapshot && <span className="size-1.5 shrink-0 rounded-full" title={t(`devices.status.${status}`)}
-            style={{ background: snapshot.online ? "var(--app-status-success)" : "var(--app-status-warning)" }} />}
-          <ChevronDown className={`size-3 shrink-0 ${expanded ? "" : "-rotate-90"}`} />
-        </button>
-        {expanded && (
+        <WorkspaceDeviceSwitcher device={device} />
+        <div className="flex shrink-0 items-center gap-0.5">
           <button type="button" disabled={refreshing} aria-label={t("devices.refresh")} title={t("devices.refresh")}
             onClick={() => void refresh(device.id)}
-            className="rounded p-1 text-[var(--app-text-tertiary)] hover:bg-[var(--app-hover)]">
-            {refreshing ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+            className="flex size-5 items-center justify-center rounded text-[var(--app-text-tertiary)] hover:text-[var(--app-text-primary)]">
+            {refreshing ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
           </button>
-        )}
+          <button type="button" aria-label={t("workspaces")} aria-expanded={!collapsed} onClick={toggleCollapsed}
+            className="-mr-4 flex size-5 items-center justify-center rounded text-[var(--app-text-tertiary)] hover:text-[var(--app-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]">
+            <ChevronDown className={`size-3.5 transition-transform ${collapsed ? "-rotate-90" : ""}`} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
       </div>
-      {expanded && (snapshot?.online
+      {!collapsed && (snapshot?.online
         ? <RemoteTree device={device} snapshot={snapshot} />
         : <p role="status" title={snapshot?.error ?? undefined} className="px-2 py-1 text-xs text-[var(--app-text-tertiary)]">{t(`devices.status.${status}`)}</p>)}
     </section>

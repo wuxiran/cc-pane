@@ -1,5 +1,5 @@
 import "@/i18n";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDevicesStore } from "@/stores/useDevicesStore";
@@ -7,7 +7,9 @@ import { getDeviceSnapshot, listDevices } from "@/services/deviceService";
 import { isTauriRuntime } from "@/services/runtime";
 import { openRemoteSession, startRemoteSession } from "@/components/devices/openRemoteSession";
 import type { DeviceSnapshot, DeviceSummary } from "@/types/device";
-import RemoteWorkspaceSections from "./RemoteWorkspaceSections";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useExplorerSectionsStore } from "@/stores/useExplorerSectionsStore";
+import ExplorerView from "./ExplorerView";
 
 vi.mock("@/services/runtime", async (original) => ({
   ...await original<typeof import("@/services/runtime")>(),
@@ -18,6 +20,20 @@ vi.mock("@/components/devices/openRemoteSession", () => ({
   openRemoteSession: vi.fn(async () => "attached"),
   startRemoteSession: vi.fn(async () => "new"),
 }));
+
+vi.mock("./WorkspaceTree", async () => {
+  const { default: Switcher } = await import("./WorkspaceDeviceSwitcher");
+  return { default: () => <div><Switcher device={null} />local-tree</div> };
+});
+vi.mock("./RecentSessionsSection", () => ({ default: () => null }));
+vi.mock("./TaskBoardView", () => ({ default: () => null }));
+
+const view = () => <TooltipProvider><ExplorerView onOpenTerminal={vi.fn()} /></TooltipProvider>;
+async function pick(user: ReturnType<typeof userEvent.setup>, from: RegExp, to: RegExp) {
+  await user.click(screen.getByRole("button", { name: from }));
+  await user.click(await screen.findByRole("menuitemradio", { name: to }));
+}
+const LOCAL = /本机工作空间|Local workspaces/;
 
 const win: DeviceSummary = {
   id: "win", name: "Windows 5090", hasToken: true, createdAt: "",
@@ -44,6 +60,7 @@ describe("remote workspaces in Explorer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useDevicesStore.setState({ devices: [], loaded: false, snapshots: {}, refreshing: {} });
+    useExplorerSectionsStore.setState({ explorerMode: "workspaces", workspacesCollapsed: false, workspaceDeviceId: win.id });
     vi.mocked(isTauriRuntime).mockReturnValue(true);
     vi.mocked(listDevices).mockResolvedValue([win]);
     vi.mocked(getDeviceSnapshot).mockResolvedValue(online);
@@ -52,8 +69,7 @@ describe("remote workspaces in Explorer", () => {
 
   it("uses the target's CLI list, real workspace name and exact Windows paths", async () => {
     const user = userEvent.setup();
-    render(<RemoteWorkspaceSections active />);
-    await user.click(await screen.findByText(win.name));
+    render(view());
     await user.click(await screen.findByText("ERP Team"));
     const row = screen.getByTitle(project);
     expect(within(row).getByText("server")).toBeVisible();
@@ -70,8 +86,7 @@ describe("remote workspaces in Explorer", () => {
 
   it("launches a remote project from the right-click menu like a local one", async () => {
     const user = userEvent.setup();
-    render(<RemoteWorkspaceSections active />);
-    await user.click(await screen.findByText(win.name));
+    render(view());
     await user.click(await screen.findByText("ERP Team"));
     fireEvent.contextMenu(screen.getByTitle(project));
     await user.click(await screen.findByRole("menuitem", { name: "Claude Code" }));
@@ -79,25 +94,49 @@ describe("remote workspaces in Explorer", () => {
       { name: "erp", path: root }, "claude");
   });
 
-  it("keeps duplicate names on different devices separate and hides stale projects when offline", async () => {
+  it("switches between this computer and devices, showing one at a time", async () => {
     const user = userEvent.setup();
     const other = { ...win, name: "Second", id: "other" };
+    useExplorerSectionsStore.setState({ workspaceDeviceId: null, workspacesCollapsed: true });
     vi.mocked(listDevices).mockResolvedValue([win, other]);
     vi.mocked(getDeviceSnapshot).mockImplementation(async (id) => ({ ...online, deviceId: id }));
-    render(<RemoteWorkspaceSections active />);
-    await user.click(await screen.findByText(win.name));
-    await user.click(screen.getByText(other.name));
-    const second = within(screen.getByRole("region", { name: other.name }));
-    await user.click(second.getByText("ERP Team"));
-    expect(screen.getAllByTitle(project)).toHaveLength(1);
-    await user.click(second.getByText("idle"));
+    render(view());
+    await waitFor(() => expect(useDevicesStore.getState().loaded).toBe(true));
+    expect(screen.getByText("local-tree")).toBeVisible();
+    expect(screen.queryByText(win.name)).toBeNull();
+    expect(getDeviceSnapshot).not.toHaveBeenCalled();
+
+    // 收起状态下切换也会展开
+    await pick(user, LOCAL, /Second/);
+    expect(useExplorerSectionsStore.getState()).toMatchObject({ workspaceDeviceId: "other", workspacesCollapsed: false });
+    expect(screen.getByText("local-tree")).not.toBeVisible();
+    await user.click(await screen.findByText("ERP Team"));
+    await user.click(screen.getByText("idle"));
     expect(openRemoteSession).toHaveBeenCalledWith(other, "s1", expect.anything());
-    act(() => useDevicesStore.setState((state) => ({ snapshots: { ...state.snapshots,
-      other: { ...online, deviceId: other.id, online: false, errorKind: "unauthorized" },
-    } })));
-    expect(second.queryByTitle(project)).toBeNull();
-    expect(second.getByRole("status")).toHaveTextContent(/令牌|token/i);
-    expect(screen.getAllByText("ERP Team")).toHaveLength(1);
+
+    await pick(user, /Second/, /Windows 5090/);
+    expect(screen.getByRole("region", { name: win.name })).toBeVisible();
+    expect(screen.queryByRole("region", { name: other.name })).toBeNull();
+    expect(screen.queryByTitle(project)).toBeNull();
+
+    await pick(user, /Windows 5090/, /^(本机|This computer)$/);
+    expect(screen.getByText("local-tree")).toBeVisible();
+    expect(screen.queryByRole("region", { name: win.name })).toBeNull();
+  });
+
+  it("hides stale projects when offline and falls back to local when the device is removed", async () => {
+    const user = userEvent.setup();
+    render(view());
+    await user.click(await screen.findByText("ERP Team"));
+    expect(screen.getByTitle(project)).toBeVisible();
+    act(() => useDevicesStore.setState({ snapshots: {
+      win: { ...online, online: false, errorKind: "unauthorized" },
+    } }));
+    expect(screen.queryByTitle(project)).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(/令牌|token/i);
+    act(() => useDevicesStore.setState({ devices: [] }));
+    expect(screen.queryByRole("region", { name: win.name })).toBeNull();
+    expect(screen.getByText("local-tree")).toBeVisible();
   });
 
   it("skips archived entries and empty system workspaces, and allows shell without a remote CLI", async () => {
@@ -114,8 +153,7 @@ describe("remote workspaces in Explorer", () => {
         ] },
       ],
     });
-    render(<RemoteWorkspaceSections active />);
-    await user.click(await screen.findByText(win.name));
+    render(view());
     await user.click(await screen.findByText("erp"));
     expect(screen.queryByText(/^(default|agent-chat|other|old)$/)).toBeNull();
     expect(screen.getByText("Server alias")).toBeVisible();
@@ -125,39 +163,42 @@ describe("remote workspaces in Explorer", () => {
       { name: "erp", path: root }, "none");
   });
 
-  it("polls only expanded devices in the active workspace view and stops on unmount", async () => {
+  it("polls only the selected device while its list is visible", async () => {
     vi.useFakeTimers();
-    useDevicesStore.setState({ devices: [win], loaded: true });
-    const view = render(<RemoteWorkspaceSections active />);
-    const toggle = () => fireEvent.click(screen.getByText(win.name));
+    useDevicesStore.setState({ devices: [win, { ...win, id: "other", name: "Second" }], loaded: true });
+    useExplorerSectionsStore.setState({ workspaceDeviceId: null });
+    const rendered = render(view());
     const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    const update = (state: Partial<ReturnType<typeof useExplorerSectionsStore.getState>>) =>
+      act(async () => useExplorerSectionsStore.setState(state));
     await tick();
     expect(getDeviceSnapshot).not.toHaveBeenCalled();
-    toggle();
+    await update({ workspaceDeviceId: win.id });
     await tick();
     expect(getDeviceSnapshot).toHaveBeenCalledTimes(2);
-    view.rerender(<RemoteWorkspaceSections active={false} />);
+    await update({ explorerMode: "tasks" });
     await tick();
     expect(getDeviceSnapshot).toHaveBeenCalledTimes(2);
-    view.rerender(<RemoteWorkspaceSections active />);
-    toggle();
+    await update({ explorerMode: "workspaces" });
+    expect(getDeviceSnapshot).toHaveBeenCalledTimes(3);
+    await update({ workspacesCollapsed: true });
     await tick();
     expect(getDeviceSnapshot).toHaveBeenCalledTimes(3);
-    toggle();
-    view.unmount();
+    await update({ workspacesCollapsed: false });
+    expect(getDeviceSnapshot).toHaveBeenCalledTimes(4);
+    rendered.unmount();
     await tick();
     expect(getDeviceSnapshot).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(getDeviceSnapshot).mock.calls.every(([id]) => id === win.id)).toBe(true);
   });
 
-  it("does not fetch devices in web mode or add an empty group on an unpaired desktop", async () => {
+  it("shows only the local tree in web mode", async () => {
     vi.mocked(isTauriRuntime).mockReturnValue(false);
-    const view = render(<RemoteWorkspaceSections active />);
+    useDevicesStore.setState({ devices: [win] });
+    await act(async () => { render(view()); });
     expect(listDevices).not.toHaveBeenCalled();
-    vi.mocked(isTauriRuntime).mockReturnValue(true);
-    vi.mocked(listDevices).mockResolvedValue([]);
-    await act(async () => view.rerender(<RemoteWorkspaceSections active />));
-    expect(listDevices).toHaveBeenCalledOnce();
-    expect(view.container).toBeEmptyDOMElement();
     expect(getDeviceSnapshot).not.toHaveBeenCalled();
+    expect(screen.getByText("local-tree")).toBeVisible();
+    expect(screen.queryByRole("region", { name: win.name })).toBeNull();
   });
 });
