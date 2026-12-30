@@ -84,6 +84,8 @@ pub(super) fn detach(app: &AppHandle, id: &str) {
     app.state::<AcpSubscriptions>().0.lock().remove(id);
 }
 
+pub(super) const ACTION_UNSUPPORTED: &str = "ACP_ACTION_UNSUPPORTED";
+
 impl Client {
     pub(crate) async fn send(&self, id: &str, action: DesktopAction) -> AppResult<Value> {
         let path = format!(
@@ -106,6 +108,13 @@ impl Client {
             .await
             .map_err(|e| AppError::coded("ACP_HOST_UNAVAILABLE", e.to_string()))?;
         let status = reply.status();
+        // 应用更新后旧 daemon 可能还在跑，不认识新动作（axum 对未知 op 回 422 纯文本）。
+        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+            return Err(AppError::coded(
+                ACTION_UNSUPPORTED,
+                "The running chat host does not support this action",
+            ));
+        }
         let body = reply.json::<Value>().await.map_err(|_| {
             AppError::coded(
                 "ACP_HOST_UNAVAILABLE",

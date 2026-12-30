@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useChatQueueStore } from "@/stores/useChatQueueStore";
 import { useAgentChatStore } from "@/stores/useAgentChatStore";
 import ChatComposer from "./ChatComposer";
 vi.mock("./ChatVoiceButton", () => ({ default: () => null }));
@@ -40,7 +41,10 @@ describe("per-chat prompt submission ownership", () => {
     expect(screen.getByRole("button", { name: "重试上一轮" })).toBeDisabled();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "new draft" } });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
-    expect(calls()).toHaveLength(1); expect(screen.getByRole("textbox")).toHaveValue("new draft");
+    // 提交途中的新消息进队列，不会并发提交第二条。
+    expect(calls()).toHaveLength(1); expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(useChatQueueStore.getState().queues[CHAT].messages.map((item) => item.prompt.text)).toEqual(["new draft"]);
+    useChatQueueStore.getState().drop(CHAT);
     await act(async () => submissions[0].resolve());
     expect(useAgentChatStore.getState().chats[CHAT].pendingPrompt).toBeNull();
     expect(useAgentChatStore.getState().chats[CHAT].snapshot?.phase).toBe("generating");
