@@ -154,7 +154,8 @@ final class APIClient: Sendable {
     /// resumeId 非空时恢复该 CLI 历史对话。
     /// projectPath = 会话 cwd（工作空间启动时是工作空间路径）；workspacePath 与桌面一样带上工作空间根。
     func createSession(projectPath: String, workspaceName: String?, workspacePath: String? = nil, cliTool: CliTool,
-                       resumeId: String? = nil, cols: Int, rows: Int) async throws -> CreatedSession {
+                       resumeId: String? = nil, launchProfileId: String? = nil,
+                       cols: Int, rows: Int) async throws -> CreatedSession {
         struct Body: Encodable {
             let projectPath: String; let workspaceName: String?; let workspacePath: String?
             let cliTool: String; let launchClaude: Bool
@@ -162,14 +163,16 @@ final class APIClient: Sendable {
             let cols: Int; let rows: Int
             /// 启动记录 id：服务端据此落 launch_history（会话 → CLI / resume id），电脑端启动历史据此恢复会话。
             let launchId: String
+            let launchProfileId: String?
         }
         let launchId = "ios-\(UUID().uuidString.lowercased())"
         // 与桌面同序：先登记启动记录再建会话，服务端建完即可把 PTY 绑上这一行（不走 1s 重试兜底）。
         await addLaunchRecord(launchId: launchId, projectPath: projectPath,
-                              workspaceName: workspaceName, cliTool: cliTool)
+                              workspaceName: workspaceName, cliTool: cliTool, launchProfileId: launchProfileId)
         let body = Body(projectPath: projectPath, workspaceName: workspaceName, workspacePath: workspacePath,
                         cliTool: cliTool.rawValue, launchClaude: cliTool != .none,
-                        resumeId: resumeId, cols: cols, rows: rows, launchId: launchId)
+                        resumeId: resumeId, cols: cols, rows: rows, launchId: launchId,
+                        launchProfileId: launchProfileId)
         return try await send("POST", "/api/sessions", body: body)
     }
 

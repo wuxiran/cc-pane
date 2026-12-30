@@ -21,6 +21,7 @@ struct NewChatSheet: View {
     @State private var localProviderId = ""
     @State private var localModelId = ""
     @State private var managingLocal = false
+    @State private var profiles: [LaunchProfileOption] = []
     private let local = LocalEnvironment.shared
     private var isLocal: Bool { computerId == LocalChatListItem.computerId }
 
@@ -73,6 +74,7 @@ struct NewChatSheet: View {
                     return
                 }
                 engineId = nil
+                profiles = []
                 if preset?.computerId != computerId || workspaceId != preset?.workspace.id {
                     workspaceId = nil
                     projectId = nil
@@ -80,6 +82,7 @@ struct NewChatSheet: View {
                 if let model, model.engines.isEmpty { await model.reload() }
                 if engineId == nil { engineId = sortedEngines.first(where: \.available)?.id }
                 if let workspaces, workspaces.workspaces.isEmpty { await workspaces.reload() }
+                profiles = (try? await link?.api?.launchProfiles()) ?? []
             }
             .onChange(of: managingLocal) { _, open in if !open { selectDefaultLocal() } }
         }
@@ -102,6 +105,9 @@ struct NewChatSheet: View {
                 Section("引擎") {
                     if model?.engines.isEmpty ?? true { Text("加载中…").foregroundStyle(.secondary) }
                     ForEach(sortedEngines) { engine in engineRow(engine) }
+                    if let cli = engineId.flatMap(LaunchProfileChoice.cli(forEngine:)) {
+                        LaunchProfilePicker(title: "运行配置", cli: cli, computerId: computerId, surface: .chat, profiles: profiles)
+                    }
                 }
                 locationSection
     }
@@ -183,6 +189,13 @@ struct NewChatSheet: View {
         .disabled(!engine.available)
     }
 
+    /// 上次选的配置；电脑上已经没有的不带。
+    private func chosenProfile(_ engineId: String) -> String? {
+        guard let cli = LaunchProfileChoice.cli(forEngine: engineId),
+              let id = LaunchProfileChoice.get(computerId, cli, .chat) else { return nil }
+        return profiles.contains { $0.id == id && $0.matches(cli) } ? id : nil
+    }
+
     private func create() async {
         if isLocal {
             let chat = local.chats.create(providerId: localProviderId,
@@ -196,7 +209,7 @@ struct NewChatSheet: View {
         creating = true
         defer { creating = false }
         do {
-            let route = try await model.create(engineId: engineId, cwd: cwd)
+            let route = try await model.create(engineId: engineId, cwd: cwd, launchProfileId: chosenProfile(engineId))
             lastComputer = computerId
             onCreated(route)
         } catch {

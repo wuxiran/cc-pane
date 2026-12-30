@@ -57,7 +57,7 @@ iPhone / 其他电脑 ──REST/WS──▶ cc-panes-web (/api/acp/*, /ws/acp/{
 | GET | `/api/acp/engines` | `[{id,label,available,requirement}]` |
 | GET | `/api/acp/chats` | `[{chatId,engineId,cwd,title?,acpSessionId?,status,lastSeq,origin,pendingPermissions,pendingQuestions,botId?,updatedAt}]`；`pendingPermissions` 只数审批、`pendingQuestions` 只数待回答的提问，两者不重叠；`status` = snapshot phase（starting/ready/generating/exited/failed）；`origin` ∈ desktop/mobile/bot |
 | GET | `/api/acp/history` | 同 `list_acp_chat_history` |
-| POST | `/api/acp/chats` | `{engineId,cwd,resumeAcpSessionId?,autoApproveKinds?}` → `{snapshot,lastSeq}`；chatId = `mobile-<uuid>`；cwd 必须是已存在目录 |
+| POST | `/api/acp/chats` | `{engineId,cwd,resumeAcpSessionId?,autoApproveKinds?,launchProfileId?}`（`launchProfileId`：运行配置，只在桌面端开着时可用；空串 = 明确用系统默认，缺省 = 续接沿用原配置） → `{snapshot,lastSeq}`；chatId = `mobile-<uuid>`；cwd 必须是已存在目录 |
 | GET | `/api/acp/chats/{id}` | `{snapshot,lastSeq}`（**嵌套形状**） |
 | POST | `/api/acp/chats/{id}/prompt` | `{blocks, promptId?}`（无 promptId 时服务端生成并回包 `{promptId}`） |
 | POST | `/api/acp/chats/{id}/cancel` | |

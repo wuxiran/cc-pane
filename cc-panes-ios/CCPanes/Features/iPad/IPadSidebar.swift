@@ -91,6 +91,10 @@ struct IPadSidebar: View {
     /// 直接启动（常用启动项 / 恢复「最近」里的会话）：成功后在聚焦分屏打开。
     private func launch(_ request: LaunchRequest, tool: CliTool, resumeId: String?) async {
         guard let link, let mirror = link.mirror else { return }
+        var request = request
+        if resumeId == nil, tool != .none {
+            request.launchProfileId = LaunchProfileChoice.get(link.id, tool.rawValue, .terminal)
+        }
         do {
             let id = try await mirror.launch(request, tool: tool, resumeId: resumeId)
             let item = DeckItem(terminal: TerminalRoute(sessionId: id, title: request.title, computerId: link.id))
