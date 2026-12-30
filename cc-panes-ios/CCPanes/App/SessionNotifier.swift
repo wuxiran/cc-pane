@@ -421,7 +421,7 @@ extension SessionNotifier {
     /// 调试（UI 测试用）：
     /// - `-enableSessionAlerts YES`：启动即打开提醒总开关（弹系统授权框）；
     /// - `-debugAlertSession <会话 id> -debugAlertDelay <秒>`：授权后排一条本地会话提醒，N 秒后弹出
-    ///   （userInfo 与真实提醒相同，供「点通知打开会话」的前台 / 后台 / 冷启动测试）。
+    ///   （带 `-debugAlertChatEngine <引擎 id>` 则按 Agent 对话发；userInfo 与真实提醒相同，供「点通知打开会话」的前台 / 后台 / 冷启动测试）。
     func debugLaunchHooks(_ defaults: UserDefaults = .standard) {
         guard defaults.bool(forKey: "enableSessionAlerts") else { return }
         let session = defaults.string(forKey: "debugAlertSession")
@@ -434,7 +434,8 @@ extension SessionNotifier {
             content.body = "需要你输入"
             content.sound = .default
             content.threadIdentifier = session
-            content.userInfo = ["sessionId": session, "kind": SessionAlertKind.waiting.rawValue]
+            content.userInfo = SessionAlertTarget(sessionId: session, chatEngineId: defaults.string(forKey: "debugAlertChatEngine"))
+                .userInfo.merging(["kind": SessionAlertKind.waiting.rawValue]) { a, _ in a }
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
             let center = UNUserNotificationCenter.current()
             center.removeAllDeliveredNotifications()
