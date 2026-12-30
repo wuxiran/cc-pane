@@ -4,7 +4,9 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
-## 0.14.0 - Unreleased
+## 0.14.0 - 2026-12-30
+
+Antigravity can now be dispatched as a worker. The rest is mostly fixes: the ghostty terminal engine that could freeze the window is switched off, in-app updates no longer cut off terminals while downloading, and disk cleanup, remote caller grants and session logs get several fixes.
 
 ### Added
 - Antigravity (`agy`) can now be dispatched as a worker: another session can start it with a task, and it reports back and wakes that session when done. The first time it runs in a folder, `agy` still asks whether you trust it, and the task waits for your answer.
