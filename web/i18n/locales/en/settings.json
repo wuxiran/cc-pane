@@ -807,6 +807,8 @@
   "notificationDeliverySystem": "System notification",
   "notificationDeliveryPopup": "Card window",
   "notificationDeliveryBoth": "Both",
+  "notificationPopupFollowDesktop": "Cards follow me across desktops",
+  "notificationPopupFollowDesktopDesc": "When off, cards only appear on the screen and desktop that hold the CC-Panes main window. On macOS, they wait while you're on another desktop and appear when you come back.",
   "notificationCompleteAction": "On completion",
   "notificationCompleteActionDesc": "\"Pop out terminal\" opens the session's tab in its own window (or brings it to the front if it's already popped out) instead of showing a card.",
   "notificationCompleteActionCard": "Show a card",

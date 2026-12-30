@@ -30,3 +30,15 @@ it("已由独立卡片窗口接手的通知不再在主窗口弹 toast，但仍�
   expect(screen.queryByTestId("notification-card-popup")).not.toBeInTheDocument();
   expect(useNotificationStore.getState().notifications.map((n) => n.id)).toEqual(["popup", "plain"]);
 });
+
+it("开始静音时收起已经弹着的卡片，历史保持未读", () => {
+  render(<TooltipProvider><NotificationCenter /></TooltipProvider>);
+  act(() => useNotificationStore.getState().add(record("plain")));
+  expect(screen.getByTestId("notification-card-plain")).toBeInTheDocument();
+
+  act(() => useNotificationPreferencesStore.setState({
+    preferences: { layoutSounds: {}, sessionSnoozes: {}, globalPauseUntil: Date.now() + 60_000 },
+  }));
+  expect(screen.queryByTestId("notification-card-plain")).not.toBeInTheDocument();
+  expect(useNotificationStore.getState().notifications[0].read).toBe(false);
+});

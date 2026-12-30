@@ -807,6 +807,8 @@
   "notificationDeliverySystem": "系统通知",
   "notificationDeliveryPopup": "独立卡片窗口",
   "notificationDeliveryBoth": "两者都要",
+  "notificationPopupFollowDesktop": "卡片跟随我切换桌面",
+  "notificationPopupFollowDesktopDesc": "关闭时，卡片只出现在 CC-Panes 主窗口所在的屏幕和桌面；macOS 上你在别的桌面时先攒着，切回来再显示。",
   "notificationCompleteAction": "完成时",
   "notificationCompleteActionDesc": "「直接弹出终端」会把该会话的标签弹成独立窗口（已弹出的唤到前台），不再弹卡片。",
   "notificationCompleteActionCard": "只弹卡片",
