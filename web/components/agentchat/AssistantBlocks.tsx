@@ -159,7 +159,7 @@ export default function AssistantBlockView({
       return (
         <MessageCopyContextMenu text={block.item.text}>
           <div className="agent-chat-answer group relative min-w-0">
-            <ChatMarkdown text={block.item.text} onOpenFile={onOpenLocation} cwd={cwd} />
+            <ChatMarkdown text={block.item.text} onOpenFile={onOpenLocation} cwd={cwd} streaming={streaming} />
             {showCopyAction ? (
               <div className="agent-chat-answer-actions mt-2 flex h-6 items-center">
                 <CopyButton text={block.item.text} label={t("agentChatCopy")} />
