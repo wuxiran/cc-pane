@@ -16,6 +16,7 @@
 - Cargo targets without a cache tag now report successful cleanup.
 - Disk scans skip UNC projects before probing for Git worktrees.
 - The old cache cleanup dialog warns about newer labels that still depend on old snapshots.
+- In-app updates finish downloading before stopping the terminal daemon, so terminals keep working during the download and a failed download no longer interrupts sessions.
 
 ## 0.13.13 - 2026-12-24
 

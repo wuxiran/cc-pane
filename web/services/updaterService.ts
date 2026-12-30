@@ -209,22 +209,6 @@ export async function downloadAndInstallUpdate(
   update: Update,
   onProgress?: (progress: UpdateInstallProgress) => void,
 ): Promise<void> {
-  // 安装前先停掉 cc-panes-web + cc-panes-daemon（释放它们对 binaries 下二进制的
-  // 文件锁）：否则 Windows NSIS 安装程序无法替换正在运行的
-  // binaries/cc-panes-web.exe / cc-panes-daemon.exe，会静默失败并留下旧二进制
-  // （表现为"更新后 web 仍是旧版读不出工作空间 / daemon 侧修复不生效"）。
-  // 停 daemon 会中断托管的活会话，但更新即将重启应用，可接受。任一停止失败不阻断更新。
-  try {
-    await settingsService.stopWebAccess();
-  } catch (error) {
-    console.warn("[updater] 安装前停止 Web 服务失败（继续更新）:", error);
-  }
-  try {
-    await settingsService.stopTerminalDaemon();
-  } catch (error) {
-    console.warn("[updater] 安装前停止终端 daemon 失败（继续更新）:", error);
-  }
-
   let downloadedBytes = 0;
   let totalBytes: number | null = null;
   const reportProgress = (progress: DownloadEvent) => {
@@ -257,7 +241,27 @@ export async function downloadAndInstallUpdate(
     }
   };
 
-  await update.downloadAndInstall(reportProgress);
+  // 先下载，期间 daemon 照常服务：下载可能要几分钟，提前停掉会让所有终端在此期间失灵，
+  // 下载失败时还会白白中断全部会话。
+  await update.download(reportProgress);
+
+  // 安装前先停掉 cc-panes-web + cc-panes-daemon（释放它们对 binaries 下二进制的
+  // 文件锁）：否则 Windows NSIS 安装程序无法替换正在运行的
+  // binaries/cc-panes-web.exe / cc-panes-daemon.exe，会静默失败并留下旧二进制
+  // （表现为"更新后 web 仍是旧版读不出工作空间 / daemon 侧修复不生效"）。
+  // 必须在下载完成之后、安装之前停：停 daemon 会中断托管的活会话，但更新即将重启应用，可接受。任一停止失败不阻断更新。
+  try {
+    await settingsService.stopWebAccess();
+  } catch (error) {
+    console.warn("[updater] 安装前停止 Web 服务失败（继续更新）:", error);
+  }
+  try {
+    await settingsService.stopTerminalDaemon();
+  } catch (error) {
+    console.warn("[updater] 安装前停止终端 daemon 失败（继续更新）:", error);
+  }
+
+  await update.install();
 
   onProgress?.({ phase: "relaunching", downloadedBytes, totalBytes, percent: 100 });
 
