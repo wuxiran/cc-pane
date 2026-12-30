@@ -56,7 +56,7 @@ export default function ChatLimitBanner({ chatId }: { chatId: string }) {
       <div
         role="status"
         data-testid="chat-limit-banner"
-        className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-chat-composer-bg)] px-3 py-1.5 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]"
+        className="mx-auto flex max-w-[var(--agent-chat-reading-width,48rem)] flex-wrap items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-chat-composer-bg)] px-3 py-1.5 text-[length:var(--text-caption)] text-[var(--app-text-secondary)]"
       >
         <Hourglass className="h-3.5 w-3.5 shrink-0 text-[var(--app-text-tertiary)]" />
         <span className="min-w-0 flex-1 basis-48">
