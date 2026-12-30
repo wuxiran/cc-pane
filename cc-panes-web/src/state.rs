@@ -44,6 +44,7 @@ pub struct AppState {
     pub layout_snapshot_service: Arc<LayoutSnapshotService>,
     pub launch_profile_service: Arc<LaunchProfileService>,
     pub quick_command_service: Arc<QuickCommandService>,
+    pub tab_schedule_service: Arc<cc_panes_core::services::TabScheduleService>,
     pub memory_service: Arc<MemoryService>,
     pub ssh_machine_service: Arc<SshMachineService>,
     pub session_restore_service: Arc<SessionRestoreService>,
@@ -88,5 +89,15 @@ pub fn test_session_index_service(workspaces_dir: std::path::PathBuf) -> Arc<Ses
             cc_panes_core::repository::HistoryRepository::new(db),
         ))),
         Arc::new(WorkspaceService::new(workspaces_dir)),
+    ))
+}
+
+#[cfg(test)]
+pub fn test_tab_schedule_service() -> Arc<cc_panes_core::services::TabScheduleService> {
+    let db = Arc::new(
+        cc_panes_core::repository::Database::new_fallback().expect("tab schedule test database"),
+    );
+    Arc::new(cc_panes_core::services::TabScheduleService::new(
+        cc_panes_core::repository::TabScheduleRepository::new(db),
     ))
 }

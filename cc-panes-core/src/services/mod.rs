@@ -166,6 +166,7 @@ pub mod task_queue_worker;
 mod terminal_backend;
 /// 实现在会话宿主 crate 里（`cc_session_host::output_flow`），路径保持不变。
 pub use cc_session_host::output_flow as terminal_output_flow;
+mod tab_schedule_service;
 mod terminal_path_link_service;
 pub mod terminal_service;
 mod todo_service;
@@ -303,6 +304,7 @@ pub use ssh_file_service::SshFileService;
 pub use ssh_machine_probe::RemoteCcPanes;
 pub use ssh_machine_service::{SshConnectivityResult, SshMachineService};
 pub use system_stats_service::{DiagnosticProcess, ResourceTreeOptions, SystemStatsService};
+pub use tab_schedule_service::TabScheduleService;
 pub use task_binding_service::{TaskBindingService, TerminalObserver};
 pub use task_dispatch_service::{
     dispatch_permission_yolo_mode, resolve_dispatch_cwd, TaskDispatchService,

@@ -170,6 +170,15 @@ AI 面板（`open_ai_panel` / `update_ai_panel` / `close_ai_panel` / `claim_ai_p
   - `options`：`window{start,end}`、`startDate` / `endDate`、`maxRuns`、`missed`（`catch_up` / `skip`）、`overlap`（`skip` / `queue` / `new_session`）。
   - 规则不会再触发（一次性时间已过等）会报错，不会悄悄存下。
 
+## 标签定时
+
+`tab_schedule(action?, tabId?, scheduleId?, prompt?, name?, rule?, options?, enabled?)`：到点把 `prompt` 发进某个终端标签或 Agent 对话标签（需要桌面开着）。用户说「每隔 / 每天 / 几点提醒你做 X」时用它，别自己 sleep 或轮询。
+
+- `action`：`set`（默认；不给 `scheduleId` 就新建）/ `list` / `pause` / `resume` / `delete` / `run`（马上跑一次）。
+- 不给 `tabId` = 你自己的标签；别的标签用 `list_panes` 的 `tabs[].id`。纯 shell 标签里 `prompt` 会当命令执行。
+- `rule` / `options` 与上面的工作台定时相同，`overlap` 只有 `skip`（默认）/ `queue`。
+- 用户关掉标签时定时会停下，重新打开后恢复。
+
 ## 记忆与待办
 
 `memory_add(title, content, scope?, category?, importance?, workspaceName?, projectPath?, sessionId?, tags?)`

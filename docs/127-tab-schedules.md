@@ -13,6 +13,11 @@
   重新打开这个标签（撤销关闭，或从历史打开同一个对话）时自动恢复。关闭满 30 天清掉。
 - 自动化路径关标签（MCP `close_tab`、后端杀会话）不弹框，但同样标成已关闭，`close_tab` 的回包列出被停下的定时。
 - **删除**是软删除，30 天后清掉。
+- `nextRunAt` 等时间戳是 UTC，规则里的时间按电脑本地时区解释。手机与电脑时区不同时，手机显示的是手机时区的时刻。
+- 从手机开的对话在桌面可能没有标签：桌面找不到标签时，只要这个对话还活着就直接发给它。
+- 从手机结束一个对话，等同于关掉它的标签：定时停下，在电脑上重新启动这个对话时恢复。
+- 分屏标签：关掉其中一格不影响定时，整个标签关掉才停。指定了 `paneId` 的那一格没了，到点记 `failed`。
+- 「仅一次」和「立即运行」遇到标签在忙一律排队，不会因为 `skip` 而丢掉。
 
 ## 2. 数据形态 `TabSchedule`（camelCase JSON，三端一致）
 
@@ -28,14 +33,14 @@
   "name": null,                 // 可选名字；空则显示 prompt
   "prompt": "继续检查 CI",       // 必填
   "rule": {"kind":"interval","every":30,"unit":"minutes","days":[]},
-  "options": {"window":null,"startDate":null,"endDate":null,"maxRuns":null,"missed":"catch_up","overlap":"skip"},
+  "options": {"window":null /* 或 {"start":"09:00","end":"18:00"} */,"startDate":null,"endDate":null,"maxRuns":null,"missed":"catch_up","overlap":"skip"},
   "enabled": true,              // false = 已暂停
   "nextRunAt": "2026-12-30T10:00:00.000Z", // null = 不会再触发
   "queuedFor": null, "runRequestedAt": null, "lastRunAt": null, "runCount": 0,
   "closedAt": null,             // 非空 = 标签已关闭，定时停着
   "createdBy": "user",          // user | agent | phone
   "createdAt": "…", "updatedAt": "…",
-  "active": true,               // enabled && !closedAt && (nextRunAt || queuedFor)
+  "active": true,               // enabled && !closedAt && (nextRunAt || queuedFor || runRequestedAt)
   "summary": "每 30 分钟",       // 中文摘要；界面请自己本地化
   "recentRuns": [ /* 最近 5 条 TabScheduleRun，新的在前 */ ]
 }

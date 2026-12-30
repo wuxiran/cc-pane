@@ -99,6 +99,8 @@ pub mod status_wait;
 pub mod tab_message_recovery;
 #[path = "service/tab_messaging.rs"]
 pub mod tab_messaging;
+#[path = "service/tab_schedule_tools.rs"]
+pub mod tab_schedule_tools;
 #[path = "service/dispatch/task_status.rs"]
 pub mod task_status;
 #[path = "service/transfer_tools.rs"]
@@ -469,6 +471,7 @@ impl McpToolHandler {
             + Self::plan_tool_router()
             + Self::workbench_tool_router()
             + Self::workbench_schedule_tool_router()
+            + Self::tab_schedule_tool_router()
             // docs/123 S8b-0：函数体只在桌面的 17 个（经 `UiToolHost`）。
             + Self::bot_tool_router()
             + Self::mesh_tool_router()

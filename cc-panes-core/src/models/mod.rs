@@ -43,6 +43,7 @@ pub mod spec;
 pub mod ssh_machine;
 pub mod storage_health;
 pub mod system_stats;
+pub mod tab_schedule;
 pub mod task_binding;
 pub mod task_dispatch;
 pub mod task_queue;

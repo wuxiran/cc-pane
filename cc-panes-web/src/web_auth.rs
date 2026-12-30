@@ -149,6 +149,7 @@ const READ_ONLY_POST_ALLOWLIST: &[&str] = &[
     "/api/workspace-migrations/preview",
     "/api/project-migrations/preview",
     "/api/terminal/path-link/resolve",
+    "/api/tab-schedules/preview",
 ];
 
 /// 本请求来源在当前设置下是否应被限制为只读。

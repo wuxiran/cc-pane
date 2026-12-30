@@ -105,6 +105,7 @@ pub(in crate::startup) fn manage_services(
         port_preview_service,
         remote_session_router,
         workbench_service,
+        tab_schedule_service,
         device_token_service,
         transfer_service,
         ..
@@ -174,6 +175,7 @@ pub(in crate::startup) fn manage_services(
         .manage(todo_service)
         .manage(task_binding_service)
         .manage(workbench_service)
+        .manage(tab_schedule_service)
         .manage(workflow_service)
         .manage(orchestration_lease_repo)
         .manage(task_verification_service)

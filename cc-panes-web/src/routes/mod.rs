@@ -25,6 +25,7 @@ pub mod skills;
 pub mod ssh_machines;
 pub mod static_files;
 pub mod system;
+pub mod tab_schedules;
 pub mod task_verification;
 pub mod terminal;
 pub mod transfers;
@@ -951,6 +952,23 @@ pub fn build_router(state: AppState) -> Router {
             get(automations::root).post(automations::root),
         )
         .route("/api/automations/{*rest}", any(automations::rest));
+    // 标签定时任务（docs/127）：直接读写 data.db，桌面的调度循环会看到。
+    let api = api
+        .route(
+            "/api/tab-schedules",
+            get(tab_schedules::list).post(tab_schedules::create),
+        )
+        .route("/api/tab-schedules/preview", post(tab_schedules::preview))
+        .route(
+            "/api/tab-schedules/{id}",
+            put(tab_schedules::update).delete(tab_schedules::remove),
+        )
+        .route(
+            "/api/tab-schedules/{id}/enabled",
+            post(tab_schedules::set_enabled),
+        )
+        .route("/api/tab-schedules/{id}/run", post(tab_schedules::run_now))
+        .route("/api/tab-schedules/{id}/runs", get(tab_schedules::runs));
     let api = api
         .route("/api/workflow-approvals", get(workflow_approvals::list))
         .route(
