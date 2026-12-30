@@ -59,6 +59,11 @@ for line in sys.stdin:
    event('item/agentMessage/delta',{'threadId':thread,'turnId':active,'itemId':'message','delta':'answer'})
    event('item/completed',{'threadId':thread,'turnId':active,'item':{'id':'message','type':'agentMessage','text':'Native answer'}})
    complete()
+ elif m=='turn/steer':
+  text=p['input'][0].get('text','')
+  if text=='refuse' or p.get('expectedTurnId')!=active:send({'id':i,'error':{'code':-32600,'message':'not steerable'}});continue
+  result(i,{'turnId':active})
+  event('item/agentMessage/delta',{'threadId':thread,'turnId':active,'itemId':'message','delta':'steered: '+text})
  elif m=='turn/interrupt':result(i,{});complete('interrupted')
  elif m=='thread/backgroundTerminals/list':result(i,{'data':[{'id':'background'}] if background else [],'nextCursor':None})
  else:send({'id':i,'error':{'code':-32601,'message':'unsupported '+m}})
@@ -676,4 +681,53 @@ async fn native_turn_auto_approve_override_lives_and_dies_with_the_turn() {
         .unwrap();
     f.event("turn_ended").await;
     f.service.cleanup_all().await;
+}
+
+#[tokio::test]
+async fn steering_reaches_the_running_turn_and_never_loses_a_declined_message() {
+    let f = Fixture::new().await;
+    f.start("chat", f.spec.clone()).await.unwrap();
+    let steer = |text: &str| {
+        f.service.steer(
+            "chat",
+            vec![json!({"type":"text","text":text})],
+            UserPrompt::new(Some(format!("id-{text}")), "desktop"),
+        )
+    };
+    assert_eq!(steer("idle").await.unwrap(), SteerOutcome::Deferred);
+    f.service
+        .prompt("chat", vec![json!({"type":"text","text":"wait"})])
+        .await
+        .unwrap();
+    assert_eq!(steer("also this").await.unwrap(), SteerOutcome::Accepted);
+    assert_eq!(steer("refuse").await.unwrap(), SteerOutcome::Deferred);
+    assert_eq!(
+        steer("use $review now").await.unwrap(),
+        SteerOutcome::Deferred
+    );
+    // 插话没有结束或另开回合。
+    assert_eq!(
+        f.service.snapshot("chat").await.unwrap().phase,
+        AcpChatPhase::Generating
+    );
+    let accepted: Vec<Value> = f
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| event.kind == "user_prompt")
+        .map(|event| event.payload["promptId"].clone())
+        .collect();
+    assert!(accepted.contains(&json!("id-also this")));
+    assert!(!accepted.contains(&json!("id-refuse")));
+    let trace = std::fs::read_to_string(f.cwd.join("rpc-trace.jsonl")).unwrap();
+    let steers: Vec<Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|call| call["method"] == "turn/steer")
+        .collect();
+    assert_eq!(steers.len(), 2);
+    assert_eq!(steers[0]["params"]["expectedTurnId"], "turn-1");
+    f.service.cancel("chat").await.unwrap();
+    assert_eq!(f.event("turn_ended").await["stopReason"], "cancelled");
 }

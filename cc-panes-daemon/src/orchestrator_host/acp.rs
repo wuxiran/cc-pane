@@ -214,6 +214,10 @@ impl Host {
                     service.prompt_from(&id, blocks, user).await?;
                 }
             }
+            DesktopAction::Steer { blocks, prompt_id } => {
+                let user = UserPrompt::new(prompt_id, "desktop");
+                return Ok(json!(service.steer(&id, blocks, user).await?));
+            }
             DesktopAction::Undo { edit } => service.undo_file_edit(&id, edit).await?,
             DesktopAction::ActiveIn { cwd } => {
                 let path = std::path::Path::new(&cwd);

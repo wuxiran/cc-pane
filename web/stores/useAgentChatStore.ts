@@ -19,6 +19,7 @@ import { normalizeAcpSnapshot, parentToolCallIdOf } from "@/types/agentChat";
 import { createElicitationActions, type ElicitationActions, type ElicitationState } from "./agentChatElicitation";
 import { seedForkTranscript } from "./agentChatForkTranscript";
 import { dropAgentChatDraft } from "./useAgentChatDraftStore";
+import { useChatQueueStore } from "./useChatQueueStore";
 import { createHandoffActions, emptyHandoff, type HandoffActions, type HandoffState } from "./useAgentChatStoreHandoff";
 import { createPromptSubmissionActions, emptyPromptSubmission, observePromptPhase, type PromptSubmissionActions, type PromptSubmissionState } from "./agentChatPromptSubmission";
 
@@ -491,7 +492,7 @@ export const useAgentChatStore = create<AgentChatStoreState>()(
       }),
 
     dropChat: (chatId) => {
-      dropAgentChatDraft(chatId);
+      dropAgentChatDraft(chatId); useChatQueueStore.getState().drop(chatId);
       set((state) => { delete state.chats[chatId]; });
     },
   })),
