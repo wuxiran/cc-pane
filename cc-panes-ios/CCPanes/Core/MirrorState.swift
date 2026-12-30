@@ -29,7 +29,7 @@ struct MirrorChat: Equatable, Sendable {
 
     /// 卡片胶囊文案：待审批 > 未运行 / 未知 > 相位。
     var capsuleText: String {
-        if pendingPermissions > 0 { return "\(pendingPermissions) 待审批" }
+        if pendingPermissions > 0 { return "\(pendingPermissions) 待处理" }
         switch liveness {
         case .notRunning: return "未运行"
         case .unknown: return "对话"
@@ -224,7 +224,7 @@ private func agentChatCard(_ card: SessionCard, summary: AcpChatSummary?, listed
                           engineId: summary.map(\.engineId).flatMap(nonEmpty) ?? card.cliTool,
                           liveness: summary != nil ? .live : (listed ? .notRunning : .unknown),
                           status: summary?.status,
-                          pendingPermissions: summary?.pendingPermissions ?? 0)
+                          pendingPermissions: summary?.pendingTotal ?? 0)
     // 桌面标签标题是用户可见名；仍是默认「Agent Chat」时用服务端的会话标题
     let title = card.title == "Agent Chat" ? (nonEmpty(summary?.title) ?? card.title) : card.title
     let cwd = nonEmpty(card.projectPath) ?? summary?.cwd

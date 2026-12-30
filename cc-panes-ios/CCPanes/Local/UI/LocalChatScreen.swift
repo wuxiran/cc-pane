@@ -7,6 +7,7 @@ struct LocalChatScreen: View {
     var env = LocalEnvironment.shared
     var onDeleted: () -> Void = {}
     @State private var draft = ""
+    @State private var follow = ScrollFollow()
     @State private var renaming = false
     @State private var newTitle = ""
     @State private var confirmDelete = false
@@ -29,6 +30,9 @@ struct LocalChatScreen: View {
         .navigationTitle(chat?.title ?? "本机对话")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .immersiveScreen()
+        .onAppear { draft = ComposerDraftStore.shared.draft(ComposerDraftStore.localKey(chatId)).text }
+        .onChange(of: draft) { _, text in ComposerDraftStore.shared.setText(ComposerDraftStore.localKey(chatId), text) }
         .toolbar {
             ToolbarItem(placement: .principal) { titleView }
             ToolbarItem(placement: .topBarTrailing) { menu }
@@ -121,9 +125,15 @@ struct LocalChatScreen: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom)
-            .onChange(of: chat.messages.last?.text) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
-            .onChange(of: chat.messages.count) { _, _ in
-                withAnimation(.snappy) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .followsBottom($follow) { withAnimation(.snappy) { proxy.scrollTo("bottom", anchor: .bottom) } }
+            .onChange(of: chat.messages.last?.text) { _, _ in
+                if follow.contentArrived() { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            // 条数只在自己发送时增加：一定滚到底
+            .onChange(of: chat.messages.count) { old, new in
+                if follow.contentArrived(force: new > old) {
+                    withAnimation(.snappy) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             }
         }
     }

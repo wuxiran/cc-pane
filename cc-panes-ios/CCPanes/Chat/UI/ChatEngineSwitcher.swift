@@ -19,7 +19,7 @@ struct ChatEngineSwitcher: View {
     var body: some View {
         Button { open = true } label: {
             HStack(spacing: 4) {
-                ChatSessionHeaderIdentity(engineId: engineId, cwd: cwd, status: status, narrow: narrow)
+                ChatSessionHeaderIdentity(title: title, engineId: engineId, cwd: cwd, status: status, narrow: narrow)
                 if session.switchingEngine {
                     ProgressView().controlSize(.mini)
                 } else if session.canSwitchEngine {
@@ -31,8 +31,9 @@ struct ChatEngineSwitcher: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!session.canSwitchEngine)
-        .accessibilityLabel("切换引擎，当前 \(AcpEngineStyle.label(engineId, engines: engines ?? []))")
+        // 不用 disabled：那会把标题也一起变淡
+        .allowsHitTesting(session.canSwitchEngine)
+        .accessibilityLabel("\(title)，切换引擎，当前 \(AcpEngineStyle.label(engineId, engines: engines ?? []))")
         .accessibilityHint(session.canSwitchEngine ? "换到另一个引擎继续本对话，会带上之前的上下文" : "生成中或有待处理的请求时不能切换")
         .chatPopover(isPresented: $open) { menu }
     }

@@ -372,14 +372,14 @@ impl Session {
         );
         Ok(())
     }
-    /// 仍在等待的审批数（不含提问）。
-    pub(in crate::services::acp_chat_service) async fn pending_approvals(&self) -> usize {
-        self.pending
-            .lock()
-            .await
+    /// 仍在等待的（审批数，提问数）。
+    pub(in crate::services::acp_chat_service) async fn pending_counts(&self) -> (usize, usize) {
+        let pending = self.pending.lock().await;
+        let approvals = pending
             .values()
             .filter(|request| matches!(request.kind, RequestKind::Approval { .. }))
-            .count()
+            .count();
+        (approvals, pending.len() - approvals)
     }
 
     /// 请求被宿主收起（取消回合 / agent 自己撤回）：另一端据此收卡。

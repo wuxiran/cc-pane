@@ -148,6 +148,19 @@ impl IndexReader for ClaudeSessions {
         session_index_parser::parse_claude_transcript(path)
     }
 
+    /// 会话只在 `<project>/<session>.jsonl`；更深的是 `<session>/subagents/agent-*.jsonl` 这类
+    /// 附属记录，旧版 Claude 则把 `agent-*.jsonl` 直接放在项目目录里。两者都不能 `--resume`。
+    fn is_session_file(&self, root: &Path, path: &Path) -> bool {
+        let is_agent = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("agent-"));
+        !is_agent
+            && path
+                .strip_prefix(root)
+                .is_ok_and(|rest| rest.components().count() <= 2)
+    }
+
     fn accepts_learned_roots(&self) -> bool {
         true
     }

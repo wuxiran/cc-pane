@@ -12,6 +12,13 @@ export async function listSshMachines(): Promise<SshMachine[]> {
   );
 }
 
+/** 为「用本机 Claude 打开远端目录」准备本机占位目录，返回可直接启动的本机路径（docs/126）。 */
+export async function prepareRemoteWorkspace(machineId: string, path: string): Promise<string> {
+  return invokeOrApi<string>("remote_workspace_prepare", { machineId, path }, () =>
+    Promise.reject(new Error("Remote workspaces are only available in the desktop app")),
+  );
+}
+
 export async function getSshMachine(id: string): Promise<SshMachine | null> {
   return invokeOrApi<SshMachine | null>("get_ssh_machine", { id }, () =>
     apiGet<SshMachine | null>(`/api/ssh-machines/${encodeURIComponent(id)}`),

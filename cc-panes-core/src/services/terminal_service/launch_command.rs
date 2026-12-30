@@ -828,16 +828,28 @@ impl TerminalService {
             env_vars.extend(result.env_inject);
             // 用户填的环境变量（供应商 + 账号两层）优先于适配器自动注入的同名变量。
             env_vars.extend(provider_custom_vars.clone());
+            let mut resumed_by_path = false;
             if cc_cli_adapters::resume_needs_local_transcript_for(cli_tool.as_id()) {
                 if let Some(resume_id) = resume_id.map(str::trim).filter(|id| !id.is_empty()) {
-                    self.align_claude_resume_transcript(
-                        session_id,
-                        launch_id,
-                        resume_id,
-                        env_vars,
-                        &result.env_remove,
-                        resume_transcript_hint.as_deref(),
-                    );
+                    resumed_by_path = executable_override.is_some()
+                        && super::resume_transcript::resume_wrapper_by_path(
+                            &mut result.args,
+                            resume_id,
+                            resume_transcript_hint.as_deref(),
+                            &crate::services::claude_account_migration::lookup_projects_roots(),
+                        );
+                    if resumed_by_path {
+                        info!(session_id = %session_id, resume_id = %resume_id, "claude resume: custom launcher, resuming by transcript path");
+                    } else {
+                        self.align_claude_resume_transcript(
+                            session_id,
+                            launch_id,
+                            resume_id,
+                            env_vars,
+                            &result.env_remove,
+                            resume_transcript_hint.as_deref(),
+                        );
+                    }
                 }
             }
             launch_env = SessionLaunchEnv::for_local(
@@ -846,7 +858,8 @@ impl TerminalService {
                 &result.command,
                 env_vars,
                 &result.env_remove,
-            );
+            )
+            .map(|info| info.with_resumed_by_path(resumed_by_path));
             (result.command, result.args, result.env_remove)
         };
         Ok(LaunchCommand {

@@ -71,6 +71,19 @@ pub enum GoalOutcome {
     Unsupported,
 }
 
+/// 会话列表里的状态。能暂停的引擎（原生 Codex）目标激活时马上会自己开下一轮，
+/// 两轮之间的空档不算空闲，否则手机轮询撞上就误报「做完了」。
+/// 其他引擎停下后目标仍是 active，但要等用户发消息，照实显示空闲。
+pub(super) fn shown_phase(snapshot: &AcpChatSnapshot) -> AcpChatPhase {
+    let continues = snapshot.goal.as_ref().is_some_and(ChatGoal::is_active)
+        && snapshot.goal_actions.iter().any(|action| action == "pause");
+    if continues && snapshot.phase == AcpChatPhase::Ready {
+        AcpChatPhase::Generating
+    } else {
+        snapshot.phase
+    }
+}
+
 pub(super) fn advertised(initialize: &Value) -> Vec<String> {
     let goal = &initialize["_meta"]["goal"];
     if goal["controlMethod"] != GOAL_METHOD {

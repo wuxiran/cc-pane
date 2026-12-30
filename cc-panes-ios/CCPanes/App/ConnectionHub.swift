@@ -217,6 +217,12 @@ final class ConnectionHub {
     @ObservationIgnored private var loopOwner: UUID?
     /// 各窗口当前可见的 tab（刷新哪些数据按并集算）。
     @ObservationIgnored private var sceneTabs: [UUID: HomeTab] = [:]
+    /// 每台电脑各跑各的：一台慢 / 没响应（请求最长等 15s）不耽误别的。同一台同时只有一轮在跑。
+    @ObservationIgnored private var updates: [String: Task<Void, Never>] = [:]
+    /// 上一轮还没跑完时又轮到要刷新的部分，留给下一轮。
+    @ObservationIgnored private var wanted: [String: Set<Part>] = [:]
+    @ObservationIgnored private var contactsUpdate: Task<Void, Never>?
+    @ObservationIgnored private var transfersUpdate: Task<Void, Never>?
 
     init(vault: TokenVault, probe: @escaping AddressProbe.Probe, defaults: UserDefaults = .standard,
          contactsService: (any ContactsService)? = nil, network: NetworkMonitor? = nil) {
@@ -238,7 +244,7 @@ final class ConnectionHub {
             guard let self else { return false }
             if event == .recovered {
                 self.markLinksForNetworkChange()
-                Task { await self.reconnectDue() }
+                for link in self.links { _ = self.update(link) }
             }
             return true
         }
@@ -282,7 +288,7 @@ final class ConnectionHub {
         }
         while !Task.isCancelled {
             if loopOwner == nil { loopOwner = scene }
-            if loopOwner == scene { await cycle() }
+            if loopOwner == scene { beginCycle() }
             try? await Task.sleep(for: .seconds(5))
         }
     }
@@ -299,21 +305,80 @@ final class ConnectionHub {
     /// 全部窗口可见 tab 的并集；还没有窗口登记时用 visibleTab。
     var visibleTabs: Set<HomeTab> { sceneTabs.isEmpty ? [visibleTab] : Set(sceneTabs.values) }
 
-    /// 一轮：到期的离线电脑重连；在线电脑刷新可见 tab 的数据。
+    /// 一轮并等它跑完（测试用；常驻循环用 `beginCycle`，不等慢的那台）。
     func cycle() async {
+        for task in beginCycle() { await task.value }
+    }
+
+    /// 开始一轮：每台电脑各自到期重连、刷新可见 tab 的数据。上一轮还没跑完的电脑这轮跳过。
+    @discardableResult
+    func beginCycle() -> [Task<Void, Never>] {
         tick += 1
-        await reconnectDue()
         let visible = visibleTabs
         var parts = Self.parts(for: visible)
         if tick % 6 == 1 { parts.formUnion([.chats, .mirror]) } // 角标数据 30s 兜底
-        // 会话提醒开着时终端状态 10s 一轮（不在「终端」tab 也要看到跃迁）
-        if SessionNotifier.shared.prefs.enabled, tick % 2 == 0 { parts.insert(.mirror) }
-        if visible.contains(.workspace), tick % 6 != 1 { parts.remove(.workspaces) }
+        // 会话提醒开着时终端 / 对话状态 10s 一轮（不在对应 tab 也要看到跃迁）
+        if SessionNotifier.shared.prefs.enabled, tick % 2 == 0 { parts.formUnion([.chats, .mirror]) }
+        if visible.contains(.workspace) || visible.contains(.sessions), tick % 6 != 1 { parts.remove(.workspaces) }
         if tick == 1 { parts.insert(.workspaces) }
-        let contactsEvery = visible.contains(.contacts) || visible.contains(.search) ? 2 : 6
-        await refresh(parts, contacts: tick == 1 || tick % contactsEvery == 0)
+        let contactsEvery = !visible.isDisjoint(with: [.contacts, .search, .me]) ? 2 : 6
+        var tasks = links.map { update($0, parts) }
+        if tick == 1 || tick % contactsEvery == 0 { tasks.append(updateContacts()) }
         // 文件传输收件箱：15s 一轮（推送到达时另行立即拉）
-        if tick % 3 == 1 { await TransferCenter.shared.poll(self) }
+        if tick % 3 == 1, transfersUpdate == nil {
+            let task = Task {
+                await TransferCenter.shared.poll(self)
+                transfersUpdate = nil
+            }
+            transfersUpdate = task
+            tasks.append(task)
+        }
+        return tasks
+    }
+
+    /// 更新一台电脑：到期就（重新）连接，在线就刷新 `parts`，然后立即用新数据记标记 / 发提醒。
+    /// 这台还在跑上一轮时不叠加，要刷新的部分记下来下一轮补。
+    private func update(_ link: ComputerLink, _ parts: Set<Part> = []) -> Task<Void, Never> {
+        let id = link.id
+        wanted[id, default: []].formUnion(parts)
+        if let running = updates[id] { return running }
+        let task = Task {
+            if link.isDue(at: Date()), let computer = computer(id) {
+                await link.connect(computer, vault: vault, probe: probe, mocks: mocks, onInfo: onInfo)
+            }
+            if link.status.isOnline, let parts = wanted.removeValue(forKey: id), !parts.isEmpty {
+                await link.refresh(parts)
+                if parts.contains(.mirror) {
+                    observeMarks(link)
+                    SessionNotifier.shared.observe(self, only: link)
+                }
+            }
+            updates[id] = nil
+        }
+        updates[id] = task
+        return task
+    }
+
+    /// 等正在跑的那轮结束，再完整刷新一次（用户主动刷新 / 重连）。
+    private func updateNow(_ link: ComputerLink) async {
+        await updates[link.id]?.value
+        await update(link, [.chats, .workspaces, .mirror]).value
+    }
+
+    private func updateContacts() -> Task<Void, Never> {
+        if let contactsUpdate { return contactsUpdate }
+        // 通讯录分组头用去重后的显示名
+        let computers = enabled.map { computer in
+            var named = computer
+            named.name = name(computer.id)
+            return named
+        }
+        let task = Task {
+            await contacts.reload(computers: computers, currentId: nil)
+            contactsUpdate = nil
+        }
+        contactsUpdate = task
+        return task
     }
 
     /// 下拉刷新 / 回前台：立即重连所有离线电脑并刷新全部数据。
@@ -321,28 +386,26 @@ final class ConnectionHub {
         for link in links {
             if !link.status.isOnline { link.markDue() } else if link.linkFailing { link.requestReconnect() }
         }
-        await reconnectDue()
-        await refresh([.chats, .workspaces, .mirror], contacts: true)
+        var tasks = links.map { link in Task { await updateNow(link) } }
+        tasks.append(updateContacts())
+        for task in tasks { await task.value }
     }
 
     func reconnect(_ id: String) async {
-        guard let link = link(id), let computer = computer(id) else { return }
-        link.markDue()
-        await link.connect(computer, vault: vault, probe: probe, mocks: mocks, onInfo: onInfo)
-        await link.refresh([.chats, .workspaces, .mirror])
-        observeMarks()
+        guard let link = link(id) else { return }
+        await updates[id]?.value
+        link.requestReconnect()
+        await updateNow(link)
     }
 
-    /// 镜像拉取成功的电脑：把这一轮的相位喂给会话标记（跑完 → 做完未读、稍后提醒到点、剪枝）。
-    private func observeMarks() {
-        for link in links where link.status.isOnline {
-            guard let mirror = link.mirror, mirror.loaded, mirror.lastOutcome == .ok else { continue }
-            let cards = mirror.state.groups.flatMap(\.cards)
-            marks.observe(computerId: link.id, cards: cards)
-            #if DEBUG
-            if link.id == mocks.ownerId, mocks.mirror { marks.seedForDebug(computerId: link.id, cards: cards) }
-            #endif
-        }
+    /// 镜像拉取成功：把这一轮的相位喂给会话标记（跑完 → 做完未读、稍后提醒到点、剪枝）。
+    private func observeMarks(_ link: ComputerLink) {
+        guard link.status.isOnline, let mirror = link.mirror, mirror.loaded, mirror.lastOutcome == .ok else { return }
+        let cards = mirror.state.groups.flatMap(\.cards)
+        marks.observe(computerId: link.id, cards: cards)
+        #if DEBUG
+        if link.id == mocks.ownerId, mocks.mirror { marks.seedForDebug(computerId: link.id, cards: cards) }
+        #endif
     }
 
     nonisolated static func parts(for tabs: Set<HomeTab>) -> Set<Part> {
@@ -356,34 +419,9 @@ final class ConnectionHub {
         case .terminal: [.mirror]
         case .workspace: [.workspaces, .mirror]
         case .search: [.chats, .mirror]
+        case .sessions: [.chats, .mirror, .workspaces]
+        case .me: [.chats, .mirror]
         }
-    }
-
-    private func reconnectDue() async {
-        let now = Date()
-        let due = links.filter { $0.isDue(at: now) }
-        let tasks = due.compactMap { link -> Task<Void, Never>? in
-            guard let computer = computer(link.id) else { return nil }
-            return Task { await link.connect(computer, vault: vault, probe: probe, mocks: mocks, onInfo: onInfo) }
-        }
-        for task in tasks { await task.value }
-    }
-
-    private func refresh(_ parts: Set<Part>, contacts includeContacts: Bool) async {
-        var tasks = links.filter(\.status.isOnline).map { link in Task { await link.refresh(parts) } }
-        if includeContacts {
-            // 通讯录分组头用去重后的显示名
-            let computers = enabled.map { computer in
-                var named = computer
-                named.name = name(computer.id)
-                return named
-            }
-            let contacts = self.contacts
-            tasks.append(Task { await contacts.reload(computers: computers, currentId: nil) })
-        }
-        for task in tasks { await task.value }
-        if parts.contains(.mirror) { observeMarks() }
-        if parts.contains(.mirror) { SessionNotifier.shared.observe(self) }
     }
 
     /// 通讯录取某台电脑的已连客户端（离线 = nil）。

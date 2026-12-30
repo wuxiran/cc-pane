@@ -164,11 +164,11 @@ enum UnifiedSearch {
             }
     }
 
-    /// 空查询：各电脑待审批的对话（含 Bot 对话）、等待输入的终端。
+    /// 空查询：各电脑等审批 / 回答的对话（含 Bot 对话）、等待输入的终端。底部状态条的「N 待处理」也数这一份。
     static func suggestions(_ corpus: Corpus) -> [Section] {
         var hits: [Hit] = []
         for computer in corpus.computers {
-            hits += computer.chats.filter { ($0.pendingPermissions ?? 0) > 0 }.map { .chat($0, computer.tag) }
+            hits += computer.chats.filter { $0.pendingTotal > 0 }.map { .chat($0, computer.tag) }
         }
         // 通讯录里有、但对应电脑的对话列表没拉到（mock / 版本差异）的 Bot 待审批
         let covered = Set(corpus.computers.filter { !$0.chats.isEmpty }.map(\.tag.id))

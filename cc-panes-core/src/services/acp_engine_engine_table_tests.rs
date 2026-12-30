@@ -39,3 +39,20 @@ fn registry_ids_map_to_built_in_engines() {
         assert_eq!(built_in_engine_for_registry_id(other), None, "{other}");
     }
 }
+
+#[test]
+fn custom_claude_command_becomes_the_adapter_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("my-claude.exe");
+    std::fs::write(&program, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (key, value) = claude_executable_env(program.to_str().unwrap()).unwrap();
+    assert_eq!(key, "CLAUDE_CODE_EXECUTABLE");
+    assert!(value.ends_with("my-claude.exe"));
+    let missing = dir.path().join("missing");
+    assert!(claude_executable_env(missing.to_str().unwrap()).is_none());
+}

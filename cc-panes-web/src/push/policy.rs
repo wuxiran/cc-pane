@@ -9,6 +9,8 @@
 //!    - `all`：除 worker 外全部会话；
 //!    - 单个会话可在手机上关掉「提醒我」（`muted_session_ids`），任何范围下都不推。
 //!    - 旧版 App 从没上报过（`None`）：只推「需要你输入」与 worker 冒泡——可操作、量少。
+//!    - **Agent 对话等审批 / 等回答**：不看范围都推（agent 停在那里等人），只有单独关掉的不推；
+//!      做完 / 退出仍按范围，`session_ids` 对 chatId、`resume_ids` 对 acpSessionId。
 //! 3. **限流合并**：每台手机 `DEVICE_COOLDOWN` 内最多一条；冷却期内的事件攒着，冷却结束合成一条
 //!    （同一会话只算一次；多个会话 →「N 个会话有更新」，点开进最急的那个）。
 //!
@@ -71,23 +73,34 @@ pub enum CandidateKind {
     Workers { failed: bool, count: usize },
 }
 
-/// 一条候选推送：`session_id` = 点开要去的会话（worker 冒泡时是 master）。
+/// 候选来自 Agent 对话时附带的信息（文案与负载用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatRef {
+    pub engine_id: String,
+    pub acp_session_id: Option<String>,
+    /// 组好的通知标题。
+    pub title: String,
+}
+
+/// 一条候选推送：`session_id` = 点开要去的会话（worker 冒泡时是 master；对话时是 chatId）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub session_id: String,
     pub kind: CandidateKind,
+    /// `Some` = Agent 对话，`None` = 终端会话。
+    pub chat: Option<ChatRef>,
 }
 
 impl Candidate {
     /// 越小越急：等输入 > 出错 > 退出 > 做完。
     fn urgency(&self) -> u8 {
         match &self.kind {
-            CandidateKind::Own(PushEventKind::NeedsInput) => 0,
+            CandidateKind::Own(kind) if kind.waiting() => 0,
             CandidateKind::Workers { failed: false, .. } => 0,
             CandidateKind::Own(PushEventKind::Failed)
             | CandidateKind::Workers { failed: true, .. } => 1,
             CandidateKind::Own(PushEventKind::Exited(_)) => 2,
-            CandidateKind::Own(PushEventKind::TurnFinished) => 3,
+            CandidateKind::Own(_) => 3,
         }
     }
 }
@@ -98,10 +111,13 @@ pub fn route(event: &PushEvent, graph: &SessionGraph) -> Option<Candidate> {
         return Some(Candidate {
             session_id: event.session_id.clone(),
             kind: CandidateKind::Own(event.kind.clone()),
+            chat: None,
         });
     }
     let failed = match event.kind {
-        PushEventKind::NeedsInput => false,
+        PushEventKind::NeedsInput | PushEventKind::NeedsApproval | PushEventKind::NeedsAnswer => {
+            false
+        }
         PushEventKind::Failed => true,
         PushEventKind::Exited(Some(code)) if code != 0 => true,
         // worker 做完 / 正常退出：master 自己会汇报
@@ -116,31 +132,34 @@ pub fn route(event: &PushEvent, graph: &SessionGraph) -> Option<Candidate> {
     Some(Candidate {
         session_id: target,
         kind: CandidateKind::Workers { failed, count: 1 },
+        chat: None,
     })
 }
 
 /// 这台手机要不要这条。
 pub fn wants(watch: Option<&PushWatch>, candidate: &Candidate, graph: &SessionGraph) -> bool {
+    let waiting = matches!(&candidate.kind, CandidateKind::Own(kind) if kind.waiting());
     let Some(watch) = watch else {
         // 旧版 App：只推需要处理的
-        return matches!(
-            candidate.kind,
-            CandidateKind::Own(PushEventKind::NeedsInput) | CandidateKind::Workers { .. }
-        );
+        return waiting || matches!(candidate.kind, CandidateKind::Workers { .. });
     };
     if watch.muted_session_ids.contains(&candidate.session_id) {
         return false;
     }
+    if waiting && candidate.chat.is_some() {
+        return true;
+    }
+    let resume = match &candidate.chat {
+        Some(chat) => chat.acp_session_id.as_ref(),
+        None => graph.resume_of.get(&candidate.session_id),
+    };
     match watch.scope {
         WatchScope::All => true,
         WatchScope::Watched => {
             matches!(candidate.kind, CandidateKind::Workers { .. })
                 || graph.masters.contains(&candidate.session_id)
                 || watch.session_ids.contains(&candidate.session_id)
-                || graph
-                    .resume_of
-                    .get(&candidate.session_id)
-                    .is_some_and(|resume| watch.resume_ids.contains(resume))
+                || resume.is_some_and(|resume| watch.resume_ids.contains(resume))
         }
     }
 }

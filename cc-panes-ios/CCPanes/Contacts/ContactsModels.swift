@@ -166,7 +166,7 @@ struct BotContact: Identifiable, Sendable, Hashable {
 
     /// 合并同一台电脑上的对话摘要（`bot-{id}` 那条 ACP chat）。
     mutating func merge(chat: AcpChatSummary) {
-        pendingPermissions = max(pendingPermissions, chat.pendingPermissions ?? 0)
+        pendingPermissions = max(pendingPermissions, chat.pendingTotal)
         lastSeq = chat.lastSeq ?? lastSeq
         updatedAt = chat.updatedAt ?? updatedAt
         if status == nil { status = chat.status }

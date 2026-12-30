@@ -111,7 +111,9 @@ struct LocalAlertPolicy: Sendable {
             let bubbled = routed.workerCount != nil
             let key = SessionWatchBook.key(routed.computerId, routed.sessionId)
             if book.overrides[key] == false { continue }
-            if !bubbled, !book.isWatched(computerId: routed.computerId, sessionId: routed.sessionId,
+            // Agent 对话停下来等你：不处理就一直卡着，不看关注范围（单独关掉「提醒我」的除外，上面已拦）
+            let blockedChat = routed.chat != nil && routed.kind == .waiting
+            if !bubbled, !blockedChat, !book.isWatched(computerId: routed.computerId, sessionId: routed.sessionId,
                                          resumeId: ctx.resumeOf[routed.sessionId],
                                          isMaster: ctx.masters.contains(routed.sessionId),
                                          favorites: favorites, now: now) {

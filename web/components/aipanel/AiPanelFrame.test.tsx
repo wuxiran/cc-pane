@@ -1,5 +1,7 @@
 import "@/i18n";
+// @ts-expect-error 测试运行在 Node；前端 tsconfig 刻意不引入 @types/node。
 import { createHash } from "node:crypto";
+// @ts-expect-error 测试运行在 Node；前端 tsconfig 刻意不引入 @types/node。
 import { readFileSync } from "node:fs";
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";

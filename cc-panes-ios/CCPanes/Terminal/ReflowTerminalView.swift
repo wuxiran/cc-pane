@@ -109,6 +109,9 @@ struct ReflowTerminalView: View {
                     .padding(.top, 8)
             }
         }
+        .onAppear { restoreDraft() }
+        .onChange(of: draft) { _, text in ComposerDraftStore.shared.setText(draftKey, text) }
+        .onChange(of: attachments) { old, _ in rememberAttachments(old: old) }
         .onAppear {
             menu = buffer.menu
             buffer.onMenuChange = { next in menu = next }
@@ -146,6 +149,49 @@ struct ReflowTerminalView: View {
     }
 
     private var queue: SendQueue { queues.queue(session.sessionId) }
+    private var draftKey: String { ComposerDraftStore.terminalKey(session.sessionId) }
+
+    /// 上次没发出去的文字和附件放回来；没传完的附件接着传。
+    private func restoreDraft() {
+        let store = ComposerDraftStore.shared
+        let saved = store.draft(draftKey)
+        if draft.isEmpty { draft = saved.text }
+        guard attachments.isEmpty else { return }
+        attachments = saved.items.compactMap { item in
+            let icon = item.fileName.map { FileAttachment.icon(for: URL(fileURLWithPath: $0)) }
+            if let path = item.remotePath {
+                let image = icon ?? store.blob(draftKey, item.id).flatMap(UIImage.init(data:)).map { ImageAttachment.thumbnail($0) }
+                return PendingAttachment(id: item.id, thumbnail: image ?? FileAttachment.icon(for: URL(fileURLWithPath: path)),
+                                         fileName: item.fileName, path: path)
+            }
+            guard let data = store.blob(draftKey, item.id) else { return nil }
+            if let name = item.fileName, let icon {
+                return PendingAttachment(id: item.id, thumbnail: icon, fileName: name, upload: .file(data, name: name), failed: true)
+            }
+            guard let image = UIImage(data: data) else { return nil }
+            return PendingAttachment(id: item.id, thumbnail: ImageAttachment.thumbnail(image), upload: .image(data), failed: true)
+        }
+        if session.isInteractive { retryFailedUploads() }
+    }
+
+    private func rememberAttachments(old: [PendingAttachment]) {
+        let store = ComposerDraftStore.shared
+        let blobs = Set(store.draft(draftKey).items.filter(\.hasBlob).map(\.id))
+        store.setItems(draftKey, attachments.map { item in
+            // 图片传完后原图仍留着（重开时要显示缩略图）；文件传完只需要路径
+            let keeps = item.upload != nil || (item.fileName == nil && blobs.contains(item.id))
+            return ComposerDraft.Item(id: item.id, fileName: item.fileName, remotePath: item.path, hasBlob: keeps)
+        })
+        let known = Set(old.map(\.id)).union(blobs)
+        for item in attachments where !known.contains(item.id) {
+            guard let upload = item.upload else { continue }
+            store.saveBlob(draftKey, id: item.id) {
+                switch upload {
+                case .image(let data), .file(let data, _): data
+                }
+            }
+        }
+    }
 
     /// 此刻的会话情况：屏幕（实时）+ 电脑端状态（20s 内的才算）+ 菜单 + 连接。
     private func activity() -> CLIActivity {
@@ -343,7 +389,7 @@ struct ReflowTerminalView: View {
                 try? await Task.sleep(for: .milliseconds(60))
             }
             if !message.text.isEmpty {
-                session.send(message.text)
+                session.send(TerminalPaste.payload(message.text, bracketed: bracketed))
                 try? await Task.sleep(for: .milliseconds(80))
             }
             session.send("\r")
@@ -359,7 +405,7 @@ struct PendingAttachment: Identifiable, Equatable {
         case file(Data, name: String)
     }
 
-    let id = UUID()
+    var id = UUID()
     var thumbnail: UIImage
     /// 文件附件的原文件名（图片为 nil）。
     var fileName: String? = nil
@@ -797,7 +843,9 @@ private final class ReflowCell: UITableViewCell {
             ? NSAttributedString(string: " ", attributes: [.font: TerminalCellMetrics.font(TerminalFontLimits.comfortable)])
             : line.text
         label.numberOfLines = line.isRule ? 1 : 0
-        label.lineBreakMode = line.isRule ? .byClipping : .byCharWrapping
+        // 正文按词折行；表格 / 框线 / 对齐的列按字符折，免得错位更多
+        label.lineBreakMode = line.isRule ? .byClipping
+            : ReflowText.isColumnar(line.text.string) ? .byCharWrapping : .byWordWrapping
     }
 }
 
@@ -844,6 +892,8 @@ private struct ReflowInputBar: View {
     /// 锁定的粘滞修饰键：下一个按键栏 / 面板里的键或键盘上敲的字符带上它。
     @State private var sticky: StickyModifier?
     @State private var pins = TerminalKeyPins.shared
+    /// 正在由菜单插入换行（不是按回车）。
+    @State private var insertingNewline = false
 
     private struct Key: Identifiable {
         var label: String
@@ -912,16 +962,17 @@ private struct ReflowInputBar: View {
             .sheet(isPresented: $showingMore) {
                 TerminalMorePanel(cliTool: cliTool, armed: sticky) { key in pressExtra(key) }
             }
-            HStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
                 attachMenu
                 commandMenu
-                HStack(spacing: 4) {
-                    TextField(voice.isActive ? voicePlaceholder : placeholder, text: $text)
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField(voice.isActive ? voicePlaceholder : placeholder, text: $text, axis: .vertical)
+                        .lineLimit(1...8)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focused)
                         .submitLabel(.send)
-                        .onSubmit(sendInput)
+                        .accessibilityIdentifier("terminal-input")
                     micButton
                 }
                 .padding(.leading, 12)
@@ -935,7 +986,7 @@ private struct ReflowInputBar: View {
                     }
                 }
                 .foregroundStyle(.white)
-                Button(action: sendInput) {
+                Button { sendInput(text) } label: {
                     Image(systemName: queues ? "tray.and.arrow.down.fill" : "arrow.up.circle.fill")
                         .font(.system(size: queues ? 24 : 30))
                         .frame(width: 32, height: 32)
@@ -970,7 +1021,7 @@ private struct ReflowInputBar: View {
             CameraPicker { image in attach([image]) }
                 .ignoresSafeArea()
         }
-        .onChange(of: text) { old, new in typedWhileSticky(old: old, new: new) }
+        .onChange(of: text) { old, new in textChanged(old: old, new: new) }
         // 识别中的文字实时写进输入框（接在开始录音前的内容后面）
         .onChange(of: voice.partial) { _, partial in
             if let base = voiceBase, !partial.isEmpty { text = VoiceDraft.live(partial, after: base) }
@@ -1064,6 +1115,11 @@ private struct ReflowInputBar: View {
                 if !images.isEmpty { attach(images) }
             }
             .disabled(!UIPasteboard.general.hasImages)
+            Button("换行", systemImage: "return") {
+                insertingNewline = true
+                text += "\n"
+                focused = true
+            }
         } label: {
             Image(systemName: "plus.circle.fill").font(.system(size: 28))
                 .frame(width: 32, height: 32)
@@ -1123,6 +1179,18 @@ private struct ReflowInputBar: View {
         return modifier.apply(toKey: chunks)
     }
 
+    /// 回车照旧是发送：多行输入框按回车会插入换行，这里认出来、去掉它再发。要换行用「＋ ▸ 换行」或粘贴多行。
+    private func textChanged(old: String, new: String) {
+        if insertingNewline {
+            insertingNewline = false
+        } else if voiceBase == nil, let value = TerminalPaste.textBeforeReturn(old: old, new: new) {
+            text = value
+            sendInput(value)
+        } else {
+            typedWhileSticky(old: old, new: new)
+        }
+    }
+
     /// 锁着修饰键时在输入框里敲了一个字符：不进输入框，直接发组合键（⌃C、⌥B…）。
     private func typedWhileSticky(old: String, new: String) {
         guard let modifier = sticky, voiceBase == nil, new.count == old.count + 1, new.hasPrefix(old),
@@ -1144,14 +1212,13 @@ private struct ReflowInputBar: View {
         return attachments.isEmpty ? "发送到终端" : "写点说明（可不写）"
     }
 
-    private func sendInput() {
+    private func sendInput(_ value: String) {
         guard !uploading else { return }
         // 录音中点发送：先收尾（已识别的文字留在输入框里），用户确认后再发
         if voice.isActive {
             voice.stop()
             return
         }
-        let value = text
         text = ""
         submit(value)
     }

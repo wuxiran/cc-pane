@@ -59,3 +59,23 @@ fn invalid_fork_never_silently_starts_an_empty_session() {
         .is_err());
     }
 }
+
+#[test]
+fn resume_by_transcript_swaps_only_the_matching_resume_id() {
+    let path = "/acct/projects/-repo/id-1.jsonl";
+    let mut args: Vec<String> = ["--add-dir", "id-1", "--resume", "id-1"]
+        .map(String::from)
+        .into();
+    assert!(resume_claude_by_transcript(&mut args, "id-1", path));
+    assert_eq!(args, ["--add-dir", "id-1", "--resume", path]);
+
+    let mut other: Vec<String> = ["--resume", "id-2"].map(String::from).into();
+    assert!(!resume_claude_by_transcript(&mut other, "id-1", path));
+    assert_eq!(other, ["--resume", "id-2"]);
+
+    let mut fork: Vec<String> = ["--resume", "id-1", "--fork-session"]
+        .map(String::from)
+        .into();
+    assert!(!resume_claude_by_transcript(&mut fork, "id-1", path));
+    assert_eq!(fork[1], "id-1");
+}

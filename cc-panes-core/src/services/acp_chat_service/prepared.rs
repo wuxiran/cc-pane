@@ -6,7 +6,7 @@ use crate::{
     events::NoopEmitter,
     models::{orchestrator_settings::BackgroundSettings, settings::AppSettings},
     services::{
-        acp_engine::{ccpanes_mcp_servers, CLAUDE_ACP_PACKAGE},
+        acp_engine::{ccpanes_mcp_servers, claude_executable_env, CLAUDE_ACP_PACKAGE},
         dsh_service::{resolve_dsh_command, DshCommand},
         DshService,
     },
@@ -54,7 +54,15 @@ impl PreparedEngine {
                 if cfg!(windows) && !node.extension()?.to_str()?.eq_ignore_ascii_case("exe") {
                     return None;
                 }
-                Adapter::claude(&node, &entry)
+                Adapter::claude(&node, &entry).map(|mut adapter| {
+                    adapter.env.extend(
+                        settings
+                            .cli_launchers
+                            .command_for("claude")
+                            .and_then(claude_executable_env),
+                    );
+                    adapter
+                })
             }
             "dsh" => {
                 let dsh = DshService::new(paths);

@@ -15,6 +15,8 @@ struct HomeStatusContext {
 
 extension EnvironmentValues {
     @Entry var homeStatus: HomeStatusContext?
+    /// iPhone 从「我的」整页打开的旧页面：给一个「完成」回去。
+    @Entry var closePage: (@MainActor @Sendable () -> Void)?
 }
 
 /// TabView 级：iOS 26 下滑收起 tab 栏 + 底部状态条。
@@ -48,11 +50,14 @@ private struct HomeTabChrome: ViewModifier {
     @Environment(\.homeStatus) private var status
     /// iPad 工作台的面板（侧栏菜单弹出）里不放电脑按钮 / 状态条：电脑状态只在侧栏底部出现一次。
     @Environment(\.deckOpener) private var opener
+    @Environment(\.closePage) private var closePage
 
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if opener == nil {
+                if let closePage {
+                    ToolbarItem(placement: .topBarLeading) { Button("完成", action: closePage) }
+                } else if opener == nil {
                     if #available(iOS 26, *) {
                         ToolbarSpacer(.fixed, placement: .topBarTrailing)
                         ToolbarItem(placement: .topBarTrailing) { avatar }
@@ -126,7 +131,7 @@ extension HomeStatus.Level {
 
 // MARK: - 底部状态条
 
-/// 连接状态 + 待审批。展开态一行：状态点 · 电脑 / 在线台数 · 线路或异常原因 · 待审批胶囊；
+/// 连接状态 + 待处理。展开态一行：状态点 · 电脑 / 在线台数 · 线路或异常原因 · 待处理胶囊；
 /// 收起态（tab 栏缩成小圆时与之并排）只保留点 + 标题 + 数字。
 struct HomeStatusBar: View {
     let context: HomeStatusContext
@@ -190,7 +195,7 @@ private struct StatusBarContent: View {
         } else if status.pending > 0 {
             HStack(spacing: 3) {
                 Image(systemName: "hand.raised.fill").imageScale(.small)
-                Text(compact ? "\(status.pending)" : "\(status.pending) 待审批").monospacedDigit()
+                Text(compact ? "\(status.pending)" : "\(status.pending) 待处理").monospacedDigit()
             }
             .font(.caption.weight(.bold))
             .foregroundStyle(.white)
@@ -207,7 +212,7 @@ private struct StatusBarContent: View {
 
     private var hint: String {
         if status.level == .warning { return "重新连接" }
-        return status.pending > 0 ? "前往第一条待审批" : "打开电脑列表"
+        return status.pending > 0 ? "前往第一条待处理" : "打开电脑列表"
     }
 }
 

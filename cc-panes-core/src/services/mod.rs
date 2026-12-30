@@ -63,6 +63,7 @@ pub mod device_deploy;
 pub mod device_service;
 pub mod device_token_service;
 mod disk_cleanup_service;
+pub mod remote_workspace;
 pub use disk_cleanup_service::DiskCleanupService;
 pub mod dsh_service;
 pub mod environment_check;

@@ -23,7 +23,7 @@ use tracing::{debug, info, warn};
 
 const SESSION_SCAN_INTERVAL_SECS: u64 = 300;
 // 3：解析 CLI 自带标题（title 列），老索引需全量重扫。
-const SESSION_INDEX_ALGO_VERSION: u64 = 3;
+const SESSION_INDEX_ALGO_VERSION: u64 = 4;
 const PI_RESUME_MATCH_WINDOW_SECS: i64 = 120;
 
 #[derive(Debug)]
@@ -360,10 +360,14 @@ impl SessionIndexService {
         let mut report = SessionIndexScanReport::default();
         for root in roots {
             report.roots_scanned += 1;
-            let thread_names = index_reader(root.cli_tool)
+            let reader = index_reader(root.cli_tool).ok();
+            let thread_names = reader
                 .map(|reader| reader.thread_names(&root.path))
                 .unwrap_or_default();
             for path in collect_jsonl_files(&root.path) {
+                if reader.is_some_and(|reader| !reader.is_session_file(&root.path, &path)) {
+                    continue;
+                }
                 report.files_seen += 1;
                 if let Err(error) = self.scan_file_with_pi_launch_records(
                     &root,

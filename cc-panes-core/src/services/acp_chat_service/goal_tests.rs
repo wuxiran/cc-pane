@@ -149,3 +149,18 @@ async fn agents_without_goals_never_receive_one() {
     );
     service.stop("chat").await.unwrap();
 }
+
+#[tokio::test]
+async fn a_goal_that_continues_by_itself_never_looks_idle_in_the_chat_list() {
+    let (_temp, service) = started("goals").await;
+    let mut snapshot = service.snapshot("chat").await.unwrap();
+    assert_eq!(shown_phase(&snapshot), AcpChatPhase::Ready);
+    snapshot.goal = ChatGoal::parse(&json!({"objective":"ship","status":"active"}));
+    // 不能暂停的引擎要等用户发消息，照实显示空闲。
+    assert_eq!(shown_phase(&snapshot), AcpChatPhase::Ready);
+    snapshot.goal_actions.push("pause".into());
+    assert_eq!(shown_phase(&snapshot), AcpChatPhase::Generating);
+    snapshot.goal.as_mut().unwrap().status = "paused".into();
+    assert_eq!(shown_phase(&snapshot), AcpChatPhase::Ready);
+    service.cleanup_all().await;
+}

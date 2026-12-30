@@ -441,6 +441,9 @@ impl CliToolAdapter for ClaudeAdapter {
         if input.isolate_mcp {
             args.push("--strict-mcp-config".to_string());
         }
+        if input.remote_workspace {
+            args.extend(crate::remote_workspace::claude_tool_args());
+        }
         if let Some(prompt) = input.append_system_prompt {
             push_flag(&mut args, "--append-system-prompt", prompt);
         }
@@ -492,8 +495,33 @@ impl CliToolAdapter for ClaudeAdapter {
         input.isolate_mcp = ctx.disable_unlisted_mcp_servers;
         input.skill_mounts = ctx.skill_mount_paths.clone();
 
+        // 远程工作空间：没有远端工具就不能启动，否则会话会拿着本机工具干活
+        let remote_server =
+            match crate::remote_workspace::read_marker(Path::new(&ctx.project_path))? {
+                Some(_) => {
+                    let ctl = ctx
+                        .adapter_options
+                        .get(crate::remote_workspace::CTL_OPTION)
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "cc-panes-ctl is unavailable; remote workspace launch cancelled"
+                            )
+                        })?;
+                    input.remote_workspace = true;
+                    Some(crate::remote_workspace::mcp_server_entry(
+                        ctl,
+                        &ctx.data_dir,
+                        &ctx.project_path,
+                    ))
+                }
+                None => None,
+            };
+
         // MCP 配置注入
-        if ctx.skip_mcp {
+        if let Some(server) = remote_server {
+            input.mcp_config_path = Some(self.generate_remote_mcp_config(ctx, server)?);
+        } else if ctx.skip_mcp {
             info!(
                 session_id = %ctx.session_id,
                 "claude: skip_mcp=true, skipping MCP config injection"
@@ -643,4 +671,4 @@ impl CliToolAdapter for ClaudeAdapter {
 
 #[cfg(test)]
 #[path = "claude_tests.rs"]
-mod tests;
+pub(crate) mod tests;

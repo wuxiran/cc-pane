@@ -22,6 +22,7 @@ struct ChatHeaderStatus: Equatable {
 
 /// 会话栏左侧：引擎图标（28 框）· 引擎名（13 medium）· 工作目录 chip · 状态。窄屏收掉目录与状态文案。
 struct ChatSessionHeaderIdentity: View {
+    var title = ""
     let engineId: String
     let cwd: String?
     let status: ChatHeaderStatus
@@ -33,25 +34,32 @@ struct ChatSessionHeaderIdentity: View {
                 .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(CT.textSecondary)
                 .frame(width: 24, height: 28)
-            Text(AcpEngineStyle.label(engineId))
-                .font(CT.font(CT.row, .medium))
-                .foregroundStyle(CT.textPrimary)
-                .lineLimit(1)
-                .fixedSize()
-            if let cwd, !cwd.isEmpty, !narrow {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.3.layers.3d").font(.system(size: 10))
-                    Text(ChatPaths.baseName(cwd)).font(CT.font(CT.caption)).lineLimit(1).fixedSize()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title.isEmpty ? AcpEngineStyle.label(engineId) : title)
+                    .font(CT.font(CT.row, .medium))
+                    .foregroundStyle(CT.textPrimary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    statusView
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(CT.font(CT.caption))
+                            .foregroundStyle(CT.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
-                .foregroundStyle(CT.textTertiary)
-                .padding(.horizontal, 6)
-                .frame(height: 24)
-                .accessibilityLabel("工作目录 \(cwd)")
             }
-            statusView
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
+    }
+
+    /// 引擎 · 工作目录；标题就是目录名（没起名的对话）时不重复写目录。
+    private var subtitle: String {
+        let folder = cwd.map(ChatPaths.baseName) ?? ""
+        return [title.isEmpty ? "" : AcpEngineStyle.label(engineId), folder == title ? "" : folder]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder private var statusView: some View {

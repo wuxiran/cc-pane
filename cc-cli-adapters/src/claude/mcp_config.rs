@@ -70,6 +70,31 @@ impl ClaudeAdapter {
         Self::write_mcp_config(&config_path, &mcp_servers)
     }
 
+    /// 远程工作空间：在平常那份配置（可能没有）上加远端工具。写不出来就报错，不降级启动。
+    pub(super) fn generate_remote_mcp_config(
+        &self,
+        ctx: &CliAdapterContext,
+        server: serde_json::Value,
+    ) -> Result<String> {
+        let base = (!ctx.skip_mcp)
+            .then(|| self.generate_mcp_config(ctx))
+            .flatten();
+        let mut servers = match base {
+            Some(path) => {
+                let config: serde_json::Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+                config["mcpServers"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+            }
+            None => serde_json::Map::new(),
+        };
+        servers.insert(crate::remote_workspace::MCP_SERVER_NAME.to_string(), server);
+        let path = ctx.data_dir.join(format!("mcp-{}.json", ctx.session_id));
+        Self::write_mcp_config(&path, &servers)
+            .context("Failed to create the remote workspace MCP configuration; launch cancelled")
+    }
+
     /// ccpanes 服务器条目：stdio 代理优先，否则 HTTP 端点。
     fn ccpanes_server_entry(
         ctx: &CliAdapterContext,
