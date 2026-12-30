@@ -125,7 +125,8 @@ impl AcpBridgeHost for Host {
                 .resume_acp_session_id
                 .as_deref()
                 .map(|session| service.chat_launch_meta(session));
-            if meta.as_ref().is_some_and(|m| m.launch_profile_id.is_some()) {
+            let resumed = meta.as_ref().and_then(|m| m.launch_profile_id.as_deref());
+            if request.uses_launch_profile(resumed) {
                 return Err(AppError::coded(
                     "ACP_DESKTOP_REQUIRED",
                     "The selected engine or launch profile requires the desktop",
@@ -383,12 +384,12 @@ async fn select_route(
             let needs_desktop =
                 serde_json::from_slice::<CreateChatBody>(&bytes).is_ok_and(|body| {
                     acp_engine::desktop_required(body.engine_id.trim())
-                        || body.resume_acp_session_id.is_some_and(|id| {
-                            host.service
-                                .chat_launch_meta(&id)
-                                .launch_profile_id
-                                .is_some()
-                        })
+                        || body.uses_launch_profile(
+                            body.resume_acp_session_id
+                                .as_deref()
+                                .and_then(|id| host.service.chat_launch_meta(id).launch_profile_id)
+                                .as_deref(),
+                        )
                 });
             request = Request::from_parts(parts, Body::from(bytes));
             if needs_desktop {

@@ -12,6 +12,8 @@ struct LaunchSheet: View {
     var previews: [String: String] = [:]
     let canWrite: Bool
     var onOpen: (MirrorCard) -> Void = { _ in }
+    /// 电脑端的运行配置（拉不到就空，不影响启动）。
+    var loadProfiles: () async -> [LaunchProfileOption] = { [] }
     /// 启动并跳转（参数是用户最终选的落点）；抛错时 sheet 内显示错误。
     let onLaunch: (LaunchTarget, CliTool, String?) async throws -> Void
     @Environment(\.dismiss) private var dismiss
@@ -20,6 +22,7 @@ struct LaunchSheet: View {
     /// 选中的项目 id（nil = 工作空间）；初值取入口传进来的 target。
     @State private var projectId: String?
     @State private var seeded = false
+    @State private var profiles: [LaunchProfileOption] = []
 
     private var current: LaunchTarget {
         target.with(project: projectId.flatMap { id in target.workspace.projects.first { $0.id == id } })
@@ -40,6 +43,14 @@ struct LaunchSheet: View {
                     if let error { Text(error).foregroundStyle(.red) }
                     else if !canWrite { Text("只读模式：电脑端未允许远程写入") }
                     else if target.request == nil { Text(LaunchUnavailableError().errorDescription ?? "") }
+                }
+                if !profiles.isEmpty {
+                    Section {
+                        ForEach([CliTool.claude, .codex]) { tool in
+                            LaunchProfilePicker(title: "\(tool == .claude ? "Claude" : tool.label) 配置", cli: tool.rawValue,
+                                                computerId: target.computerId, surface: .terminal, profiles: profiles)
+                        }
+                    }
                 }
                 if !target.localProjects.isEmpty {
                     Section {
@@ -71,6 +82,7 @@ struct LaunchSheet: View {
                 if busy != nil { ToolbarItem(placement: .confirmationAction) { ProgressView() } }
             }
             .disabled(busy != nil)
+            .task { profiles = await loadProfiles() }
             .onAppear {
                 guard !seeded else { return }
                 seeded = true

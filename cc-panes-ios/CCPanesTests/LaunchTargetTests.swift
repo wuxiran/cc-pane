@@ -27,7 +27,7 @@ final class LaunchTargetTests: XCTestCase {
     func testWorkspaceWithNothingCannotLaunch() throws {
         let ws = try workspace(#"{"name":"empty","path":"  ","projects":[]}"#)
         XCTAssertNil(LaunchTarget(workspace: ws).request)
-        XCTAssertThrowsError(try LaunchTarget(workspace: ws).requireRequest())
+        XCTAssertThrowsError(try LaunchTarget(workspace: ws).requireRequest(.claude))
     }
 
     func testProjectIsOptionalOverride() throws {

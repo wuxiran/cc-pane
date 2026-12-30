@@ -113,6 +113,10 @@ final class DemoServer: @unchecked Sendable {
             return .json(["sessionId": liveSession(resume: query["resumeId"]).map { $0 as Any } ?? NSNull()])
         case "GET session-index":
             return .json(DemoCatalog.sessionIndex(now: now).map(Self.encode))
+        case "GET launch-profiles":
+            return .json([["id": "p-default", "name": "Claude 默认", "targetTools": ["claude"], "isDefault": true],
+                          ["id": "p-work", "name": "Claude · 工作账号", "targetTools": ["claude"], "isDefault": false],
+                          ["id": "p-codex", "name": "Codex 默认", "targetTools": ["codex"], "isDefault": true]])
         case "GET launch-history":
             return .json(launchHistory(now: now))
         case "POST launch-history":

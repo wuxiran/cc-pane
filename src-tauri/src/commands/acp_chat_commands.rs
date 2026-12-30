@@ -176,6 +176,7 @@ pub async fn start_acp_chat(
                     cwd,
                     resume_acp_session_id,
                     auto_approve_kinds,
+                    launch_profile_id,
                 },
             };
             return client

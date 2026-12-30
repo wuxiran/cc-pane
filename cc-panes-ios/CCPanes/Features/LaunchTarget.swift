@@ -41,6 +41,8 @@ struct LaunchRequest: Equatable, Sendable {
     var workspaceName: String?
     var workspacePath: String?
     var title: String
+    /// 用哪份运行配置；nil = 新会话按电脑端设置，续接沿用原来那份。
+    var launchProfileId: String?
 
     init(cwd: String, workspaceName: String?, workspacePath: String? = nil, title: String? = nil) {
         self.cwd = cwd
@@ -65,8 +67,12 @@ struct LaunchUnavailableError: LocalizedError {
 }
 
 extension LaunchTarget {
-    func requireRequest() throws -> LaunchRequest {
-        guard let request else { throw LaunchUnavailableError() }
+    /// 新会话带上这台电脑、这个 CLI 上次选的运行配置；续接不带（沿用原来那份）。
+    func requireRequest(_ tool: CliTool, resumeId: String? = nil) throws -> LaunchRequest {
+        guard var request else { throw LaunchUnavailableError() }
+        if resumeId == nil, tool != .none {
+            request.launchProfileId = LaunchProfileChoice.get(computerId, tool.rawValue, .terminal)
+        }
         return request
     }
 
