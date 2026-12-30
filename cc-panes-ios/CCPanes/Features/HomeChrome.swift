@@ -15,6 +15,8 @@ struct HomeStatusContext {
 
 extension EnvironmentValues {
     @Entry var homeStatus: HomeStatusContext?
+    /// iPhone 从「我的」整页打开的旧页面：给一个「完成」回去。
+    @Entry var closePage: (@MainActor @Sendable () -> Void)?
 }
 
 /// TabView 级：iOS 26 下滑收起 tab 栏 + 底部状态条。
@@ -48,11 +50,14 @@ private struct HomeTabChrome: ViewModifier {
     @Environment(\.homeStatus) private var status
     /// iPad 工作台的面板（侧栏菜单弹出）里不放电脑按钮 / 状态条：电脑状态只在侧栏底部出现一次。
     @Environment(\.deckOpener) private var opener
+    @Environment(\.closePage) private var closePage
 
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if opener == nil {
+                if let closePage {
+                    ToolbarItem(placement: .topBarLeading) { Button("完成", action: closePage) }
+                } else if opener == nil {
                     if #available(iOS 26, *) {
                         ToolbarSpacer(.fixed, placement: .topBarTrailing)
                         ToolbarItem(placement: .topBarTrailing) { avatar }

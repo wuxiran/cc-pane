@@ -5,6 +5,8 @@ import Observation
 /// 「设置」不再占 tab：从各 tab 右上角的电脑头像进入。
 enum HomeTab: String, Hashable, CaseIterable {
     case chat, contacts, terminal, workspace, search
+    /// iPhone 的「会话」首页与「我的」（iPad 不用）。
+    case sessions, me
 
     /// 调试：`-initialTab chat|contacts|terminal|workspace|search|settings`（settings = 落在对话并打开电脑 / 设置面板）；
     /// 带 `-openSession` 时默认落在「终端」，带 `-openChat` 时落在「对话」。
@@ -15,7 +17,7 @@ enum HomeTab: String, Hashable, CaseIterable {
         }
         if defaults.string(forKey: "openChat") != nil || defaults.string(forKey: "openLocalChat") != nil { return .chat }
         if defaults.string(forKey: "openContact") != nil || defaults.string(forKey: "contactDetail") != nil { return .contacts }
-        return defaults.string(forKey: "openSession") == nil ? .workspace : .terminal
+        return defaults.string(forKey: "openSession") == nil ? (BuildTarget.isPad ? .workspace : .sessions) : .terminal
     }
 
     /// `-initialTab settings` 打开设置；`-initialTab computers` 只打开电脑面板。
@@ -63,20 +65,50 @@ final class HomeRouter {
     var sheet: ComputerSheetPage?
     /// 全屏终端在前台的层数：> 0 时连底部状态条一起藏（tab 栏由终端页自己藏）。
     var immersive = 0
+    /// iPhone：对话 / 终端合在「会话」里，通讯录和旧页面从「我的」打开。
+    let unified: Bool
+    /// iPhone：从「我的」打开的整页（通讯录、旧的「对话」「终端」页）。
+    var page: HomeTab?
 
-    init(tab: HomeTab = .chat, sheet: ComputerSheetPage? = nil) {
-        self.tab = tab
+    init(tab: HomeTab = .chat, sheet: ComputerSheetPage? = nil, unified: Bool = false) {
+        self.unified = unified
+        self.tab = unified ? Self.unifiedTab(tab) : tab
         self.sheet = sheet
+        if unified, tab == .contacts { page = .contacts }
     }
+
+    /// iPhone 启动时的路由。`-initialTab terminal|chat` 明确要旧页面时直接打开它。
+    static func phone(_ defaults: UserDefaults = .standard) -> HomeRouter {
+        let router = HomeRouter(tab: .initial(defaults), sheet: HomeTab.initialSheet(defaults), unified: true)
+        if let asked = defaults.string(forKey: "initialTab").flatMap(HomeTab.init(rawValue:)),
+           asked == .terminal || asked == .chat {
+            router.tab = .me
+            router.page = asked
+        }
+        return router
+    }
+
+    private static func unifiedTab(_ tab: HomeTab) -> HomeTab {
+        switch tab {
+        case .chat, .terminal: .sessions
+        case .contacts: .me
+        default: tab
+        }
+    }
+
+    /// 屏幕上真正在看的页（决定轮询哪些数据）。
+    var visible: HomeTab { page ?? tab }
 
     func open(_ destination: HomeDestination) {
         pending = destination
-        tab = destination.tab
+        guard unified else { return tab = destination.tab }
+        tab = Self.unifiedTab(destination.tab)
+        page = destination.tab == .contacts ? .contacts : nil
     }
 
     /// 目标 tab 取走属于自己的跳转。
     func take(for tab: HomeTab) -> HomeDestination? {
-        guard let pending, pending.tab == tab else { return nil }
+        guard let pending, pending.tab == tab || (unified && Self.unifiedTab(pending.tab) == tab) else { return nil }
         self.pending = nil
         return pending
     }

@@ -62,7 +62,8 @@ struct HomeScene<Home: View>: View {
     let hub: ConnectionHub
     let home: (ConnectionHub, HomeRouter, HomeStatusContext) -> Home
     @Environment(\.scenePhase) private var scenePhase
-    @State private var router = HomeRouter(tab: HomeTab.initial(), sheet: HomeTab.initialSheet())
+    @State private var router = BuildTarget.isPad
+        ? HomeRouter(tab: HomeTab.initial(), sheet: HomeTab.initialSheet()) : HomeRouter.phone()
     @State private var sceneId = UUID()
     /// 点开通知后正在等连接就绪、准备跳转的任务（新通知会取代旧的）。
     @State private var notificationOpen: Task<Void, Never>?
@@ -88,7 +89,7 @@ struct HomeScene<Home: View>: View {
                 TransferCenter.shared.hub = hub
                 await TransferCenter.shared.activate()
             }
-            .onChange(of: router.tab, initial: true) { _, tab in hub.setVisible(tab, scene: sceneId) }
+            .onChange(of: router.visible, initial: true) { _, tab in hub.setVisible(tab, scene: sceneId) }
             // 点「电脑发来文件」通知 → 打开「传输文件」
             .onChange(of: TransferCenter.shared.openRequested, initial: true) { _, open in
                 guard open else { return }

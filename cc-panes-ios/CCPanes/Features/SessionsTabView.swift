@@ -1,0 +1,468 @@
+import SwiftUI
+
+/// iPhone 首页「会话」：终端、Agent 对话、本机对话和历史合成一份（规则见 `SessionHome`）。
+/// 需要你 → 团队（leader 带着 worker）→ 做完未看 → 进行中 → 最近。
+struct SessionsTabView: View {
+    enum Route: Hashable {
+        case terminal(TerminalRoute)
+        case chat(ChatRoute)
+        case history
+
+        init(_ card: MirrorCard, computerId: String) {
+            switch MirrorRoute(card, computerId: computerId) {
+            case .terminal(let route): self = .terminal(route)
+            case .chat(let route): self = .chat(route)
+            }
+        }
+    }
+
+    let hub: ConnectionHub
+    private let local = LocalEnvironment.shared
+    @Environment(HomeRouter.self) private var router
+    @Environment(SessionMarks.self) private var marks
+    @State private var path: [Route]
+    @State private var orchestration = OrchestrationStore()
+    @State private var expanded: Set<String> = []
+    @State private var showFinished: Set<String> = []
+    /// 只看某个桌面布局（`MirrorGroup.id`，已带电脑前缀）；nil = 全部。
+    @State private var layoutId: String?
+    @State private var showNew = false
+    @State private var showHidden = false
+    @State private var resuming: String?
+    @State private var problem: String?
+    @State private var pendingKill: HomeSession?
+
+    init(hub: ConnectionHub) {
+        self.hub = hub
+        _path = State(initialValue: Self.debugPath())
+        _showNew = State(initialValue: UserDefaults.standard.bool(forKey: "openNewChat"))
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            list
+                .overlay { emptyState }
+                .refreshable {
+                    await hub.refreshAll()
+                    await orchestration.refresh(hub.links, force: true)
+                }
+                .navigationTitle(selectedLayout?.title ?? "会话")
+                .homeTabChrome()
+                .toolbar { toolbar }
+                .navigationDestination(for: Route.self) { destination($0) }
+                .task { await orchestration.poll { hub.links } }
+                .sheet(isPresented: $showNew) {
+                    NewChatSheet(hub: hub) { route in
+                        showNew = false
+                        path.append(.chat(route))
+                    }
+                }
+                .sheet(isPresented: $showHidden) {
+                    HiddenSessionsSheet(marks: marks, groups: groups, computerName: { multi ? hub.name($0) : nil })
+                }
+                .confirmationDialog("关闭会话？", isPresented: Binding(get: { pendingKill != nil }, set: { if !$0 { pendingKill = nil } }),
+                                    titleVisibility: .visible, presenting: pendingKill) { session in
+                    Button("关闭会话", role: .destructive) { Task { await kill(session) } }
+                } message: { session in
+                    Text("将终止「\(session.title)」及其整棵进程树。")
+                }
+                .alert("没能完成", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                    Button("好") {}
+                } message: {
+                    Text(problem ?? "")
+                }
+        }
+        .onChange(of: router.pending, initial: true) { _, _ in consumeRoute() }
+    }
+
+    // MARK: - 数据
+
+    private var multi: Bool { hub.links.count > 1 }
+
+    private var groups: [MirrorGroup] {
+        hub.links.flatMap { link in
+            cards(link).map { group in
+                var tagged = group
+                tagged.computerId = link.id
+                return tagged
+            }
+        }
+    }
+
+    /// 镜像还没拉到 / 电脑离线时，用离线同步记下的上次卡片。
+    private func cards(_ link: ComputerLink) -> [MirrorGroup] {
+        let live = link.mirror
+        if live?.loaded != true || (!link.status.isOnline && live?.state.isEmpty != false),
+           let offline = OfflineSync.shared.mirror(for: link.id) {
+            return offline.mirrorGroups
+        }
+        return live?.state.groups ?? []
+    }
+
+    private var selectedLayout: MirrorGroup? { layoutId.flatMap { id in groups.first { $0.id == id } } }
+
+    private func index(_ link: ComputerLink) -> OrchestrationIndex {
+        orchestration.index(for: link.id, cards: cards(link).flatMap(\.cards))
+    }
+
+    private var home: SessionHome {
+        let sources = hub.links.map { link in
+            SessionHome.Source(computerId: link.id, online: link.status.isOnline,
+                               cards: cards(link).flatMap(\.cards), chats: link.chats?.chats ?? [],
+                               chatHistory: link.chats?.visibleHistory ?? [], rows: hub.sessionRows(link),
+                               orchestration: index(link))
+        }
+        return SessionHome.build(sources, local: local.chats.listItems, book: marks.book,
+                                 only: selectedLayout.map { Set($0.cards.map(\.sessionId)) })
+    }
+
+    // MARK: - 列表
+
+    private var list: some View {
+        let home = self.home
+        return List {
+            ForEach(hub.links) { link in
+                if let issue = link.issue {
+                    LinkIssueRow(name: hub.name(link.id), message: issue.message, symbol: issue.symbol)
+                }
+                if MacPrivacyHint.needsHint(link.info) {
+                    MacPrivacyHintRow(computerId: link.id, name: hub.name(link.id), info: link.info)
+                }
+            }
+            section("需要你", "hand.raised.fill", home.needsYou, tint: .orange)
+            if !home.teams.isEmpty {
+                Section {
+                    ForEach(home.teams) { teamRows($0) }
+                } header: {
+                    SectionLabel(title: "团队", systemImage: "crown.fill", trailing: "\(home.teams.count)", tint: .purple)
+                }
+            }
+            section("做完未看", "envelope.badge", home.unread, tint: .blue)
+            section("进行中", "bolt.fill", home.active)
+            if !home.recent.isEmpty {
+                Section {
+                    ForEach(home.recent) { recentRow($0) }
+                } header: {
+                    HStack {
+                        SectionLabel(title: "最近", systemImage: "clock.arrow.circlepath")
+                        Button("全部历史") { path.append(.history) }.font(.subheadline).textCase(nil)
+                    }
+                }
+            }
+            let hidden = marks.book.hidden(in: groups, now: .now)
+            if !hidden.archived.isEmpty || !hidden.snoozed.isEmpty {
+                HiddenEntryRow(archived: hidden.archived.count, snoozed: hidden.snoozed.count) { showHidden = true }
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(14)
+        .accessibilityIdentifier("sessions-list")
+    }
+
+    @ViewBuilder private func section(_ title: String, _ symbol: String, _ items: [HomeSession],
+                                      tint: Color = .secondary) -> some View {
+        if !items.isEmpty {
+            Section {
+                ForEach(items) { sessionRow($0) }
+            } header: {
+                SectionLabel(title: title, systemImage: symbol, trailing: "\(items.count)", tint: tint)
+            }
+        }
+    }
+
+    private func sessionRow(_ session: HomeSession) -> some View {
+        Button { open(session) } label: {
+            HomeSessionRow(session: session, computer: computerName(session.computerId))
+        }
+        .tint(.primary)
+        .modifier(actions(session))
+    }
+
+    private func actions(_ session: HomeSession) -> HomeSessionActions {
+        let writable = hub.link(session.computerId)?.canWrite == true
+        return HomeSessionActions(session: session, marks: marks,
+                                  onKill: writable && session.isTerminal ? { pendingKill = session } : nil,
+                                  onDelete: deletion(session))
+    }
+
+    private func deletion(_ session: HomeSession) -> (() -> Void)? {
+        guard case .local(let item) = session.kind else { return nil }
+        return { local.chats.delete(item.id) }
+    }
+
+    private func computerName(_ id: String) -> String? {
+        if id == LocalChatListItem.computerId { return "本机" }
+        return multi ? hub.name(id) : nil
+    }
+
+    // MARK: - 团队
+
+    @ViewBuilder private func teamRows(_ team: HomeTeam) -> some View {
+        let isOpen = expanded.contains(team.id)
+        HStack(spacing: 8) {
+            Button { if let leader = team.leader { open(leader) } else { toggle(team.id, in: $expanded) } } label: {
+                HomeLeaderRow(team: team, computer: computerName(team.group.computerId))
+            }
+            .buttonStyle(.plain)
+            Button { toggle(team.id, in: $expanded) } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isOpen ? 0 : -90))
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isOpen ? "收起 worker" : "展开 worker")
+        }
+        .listRowBackground(HomeLeaderRow.background)
+        .modifier(OptionalActions(actions: team.leader.map(actions)))
+        if isOpen {
+            ForEach(team.active) { workerRow($0, team: team) }
+            let finished = team.finished
+            if !finished.isEmpty {
+                let shown = showFinished.contains(team.id)
+                if shown { ForEach(finished) { workerRow($0, team: team) } }
+                Button(shown ? "收起已结束的" : "已结束 \(finished.count) 个") { toggle(team.id, in: $showFinished) }
+                    .font(.footnote)
+                    .padding(.leading, HomeWorkerRow.indent)
+            }
+        }
+    }
+
+    @ViewBuilder private func workerRow(_ worker: OrchestrationWorker, team: HomeTeam) -> some View {
+        let computerId = team.group.computerId
+        let unread = worker.card.map { marks.isUnread(computerId, $0.sessionId) } ?? false
+        if let card = worker.card {
+            Button { path.append(Route(card, computerId: computerId)) } label: {
+                HomeWorkerRow(worker: worker, title: team.title(of: worker), unread: unread)
+            }
+            .tint(.primary)
+        } else {
+            HomeWorkerRow(worker: worker, title: team.title(of: worker), unread: false).opacity(0.6)
+        }
+    }
+
+    private func toggle(_ id: String, in set: Binding<Set<String>>) {
+        withAnimation(.snappy) {
+            if set.wrappedValue.remove(id) == nil { set.wrappedValue.insert(id) }
+        }
+    }
+
+    // MARK: - 最近
+
+    @ViewBuilder private func recentRow(_ item: HomeRecent) -> some View {
+        switch item {
+        case .session(let row):
+            Button { resume(row) } label: {
+                SessionRowView(row: row, computer: computerName(row.computerId), busy: resuming == item.id,
+                               favorite: FavoriteStore.shared.isFavorite(row))
+            }
+            .tint(.primary)
+            .disabled(resuming != nil)
+            .favoriteActions(row)
+        case .chat(let entry, let computerId):
+            Button { resumeChat(entry, computerId: computerId) } label: {
+                HistoryRow(entry: entry, engines: hub.link(computerId)?.chats?.engines ?? [],
+                           computer: computerName(computerId))
+            }
+            .tint(.primary)
+            .disabled(resuming != nil || hub.link(computerId)?.canWrite != true)
+        }
+    }
+
+    // MARK: - 打开
+
+    private func open(_ session: HomeSession) {
+        switch session.kind {
+        case .card(let card): path.append(Route(card, computerId: session.computerId))
+        case .chat(let chat):
+            path.append(.chat(ChatRoute(chatId: chat.chatId, title: chat.displayTitle, engineId: chat.engineId,
+                                        computerId: session.computerId)))
+        case .local(let item):
+            path.append(.chat(ChatRoute(chatId: item.id, title: item.title, engineId: "local",
+                                        computerId: LocalChatListItem.computerId)))
+        }
+    }
+
+    private func resume(_ row: SessionRow) {
+        if let card = row.live { return path.append(Route(card, computerId: row.computerId)) }
+        guard resuming == nil else { return }
+        resuming = row.id
+        Task {
+            defer { resuming = nil }
+            do { path.append(.terminal(try await hub.resume(row))) } catch { problem = error.localizedDescription }
+        }
+    }
+
+    private func resumeChat(_ entry: AcpHistoryEntry, computerId: String) {
+        guard resuming == nil else { return }
+        guard let chats = hub.link(computerId)?.chats else { return problem = "这台电脑现在不在线。" }
+        resuming = computerId + "|" + entry.acpSessionId
+        Task {
+            defer { resuming = nil }
+            do {
+                let route = try await chats.create(engineId: entry.engineId, cwd: entry.cwd, resume: entry.acpSessionId)
+                path.append(.chat(ChatRoute(chatId: route.chatId, title: entry.title, engineId: entry.engineId,
+                                            computerId: computerId)))
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    private func kill(_ session: HomeSession) async {
+        guard let mirror = hub.link(session.computerId)?.mirror else { return }
+        do {
+            try await mirror.kill(session.sessionId)
+        } catch APIError.forbidden {
+            problem = "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    private func consumeRoute() {
+        guard let target = router.take(for: .sessions) else { return }
+        switch target {
+        case .chatList: path = []
+        case .chat(let route): path = [.chat(route)]
+        case .terminal(let route): path = [.terminal(route)]
+        case .resume(let entry, let computerId):
+            path = []
+            resumeChat(entry, computerId: computerId)
+        case .contact, .project: break
+        }
+    }
+
+    // MARK: - 页面
+
+    @ViewBuilder private func destination(_ route: Route) -> some View {
+        switch route {
+        case .terminal(let route):
+            let link = link(forTerminal: route)
+            TerminalDestination(link: link, sessionId: route.sessionId, title: route.title, meta: route.meta)
+                .toolbar { leaderButton(of: route.sessionId, link: link) }
+        case .chat(let route):
+            if LocalEnvironment.isLocal(route) {
+                LocalChatScreen(chatId: route.chatId, env: local) { path.removeAll { $0 == .chat(route) } }
+            } else if let link = link(forChat: route), let chats = link.chats {
+                ChatScreen(route: route, service: chats.service, canWrite: link.canWrite,
+                           desktopTabExists: link.hasDesktopChatTab(route.chatId))
+            } else {
+                ProgressView()
+            }
+        case .history:
+            SessionHistoryView(rows: hub.links.flatMap(hub.sessionRows).sorted { $0.time > $1.time },
+                               favorites: [], workspaces: historyScopes, initialWorkspace: nil,
+                               resuming: resuming, onOpen: resume)
+        }
+    }
+
+    private var historyScopes: [SessionHistoryView.Scope] {
+        hub.links.flatMap { link in
+            (link.workspaces?.workspaces ?? []).filter { !$0.projects.isEmpty || $0.trimmedPath != nil }
+                .map { SessionHistoryView.Scope(computerId: link.id, workspace: $0) }
+        }
+    }
+
+    /// 在 worker 的终端里：一键回到派活的 leader。
+    @ToolbarContentBuilder private func leaderButton(of sessionId: String, link: ComputerLink?) -> some ToolbarContent {
+        if let link, let leader = index(link).masterOfWorker[sessionId] {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    let route = Route(leader, computerId: link.id)
+                    // 从 leader 进来的就退回去，不再叠一层
+                    if let at = path.lastIndex(of: route) { path.removeSubrange((at + 1)...) } else { path = [route] }
+                } label: {
+                    Image(systemName: "crown.fill").foregroundStyle(.purple)
+                }
+                .accessibilityLabel("回到 leader：\(leader.displayTitle)")
+                .accessibilityIdentifier("open-leader")
+            }
+        }
+    }
+
+    private func link(forTerminal route: TerminalRoute) -> ComputerLink? {
+        if !route.computerId.isEmpty { return hub.link(route.computerId) }
+        return hub.links.first { cards($0).contains { $0.cards.contains { $0.sessionId == route.sessionId } } }
+            ?? hub.links.first(where: \.status.isOnline)
+    }
+
+    private func link(forChat route: ChatRoute) -> ComputerLink? {
+        if !route.computerId.isEmpty { return hub.link(route.computerId) }
+        return hub.links.first { $0.chats?.chats.contains { $0.chatId == route.chatId } == true }
+            ?? hub.links.first { $0.status.isOnline && !$0.chatsUnsupported }
+    }
+
+    // MARK: - 工具栏 / 空态
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            let layouts = groups.filter { $0.layoutId != nil }
+            if !layouts.isEmpty {
+                Menu {
+                    Picker("按桌面布局筛选", selection: $layoutId) {
+                        Text("全部会话").tag(String?.none)
+                        ForEach(layouts) { group in
+                            Text([multi ? hub.name(group.computerId) : nil, group.title].compactMap { $0 }
+                                .joined(separator: " · ")).tag(Optional(group.id))
+                        }
+                    }
+                } label: {
+                    Image(systemName: selectedLayout == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                }
+                .accessibilityLabel("按桌面布局筛选")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("新建 Agent 对话", systemImage: "bubble.left.and.text.bubble.right") { showNew = true }
+                Button("在工作空间里开终端", systemImage: "apple.terminal") { router.tab = .workspace }
+            } label: {
+                Image(systemName: "square.and.pencil")
+            }
+            .accessibilityLabel("新建")
+        }
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        if home.isEmpty {
+            let loading = hub.links.contains { $0.status == .connecting || ($0.status.isOnline && $0.mirror?.loaded != true) }
+            if loading {
+                ProgressView()
+            } else if selectedLayout != nil {
+                ContentUnavailableView("这个布局里没有在跑的会话", systemImage: "rectangle.split.2x2")
+            } else if !hub.links.isEmpty, !hub.links.contains(where: \.status.isOnline) {
+                ContentUnavailableView("电脑不在线", systemImage: "wifi.slash", description: Text("连上后会话会自动出现"))
+            } else {
+                ContentUnavailableView("还没有会话", systemImage: "bubble.left.and.text.bubble.right",
+                                       description: Text("点右上角新建，或到「工作空间」里启动一个"))
+            }
+        }
+    }
+
+    /// 调试：`-openSession` / `-openChat` / `-openLocalChat` 启动后直接进入。
+    private static func debugPath() -> [Route] {
+        let defaults = UserDefaults.standard
+        if let id = defaults.string(forKey: "openSession") {
+            return [.terminal(TerminalRoute(sessionId: id, title: defaults.string(forKey: "openSessionTitle") ?? "调试会话"))]
+        }
+        if let id = defaults.string(forKey: "openChat") {
+            return [.chat(ChatRoute(chatId: id, title: "调试对话", engineId: "claude"))]
+        }
+        #if DEBUG
+        if let route = LocalEnvironment.debugRoute() { return [.chat(route)] }
+        #endif
+        return []
+    }
+}
+
+private struct OptionalActions: ViewModifier {
+    let actions: HomeSessionActions?
+
+    func body(content: Content) -> some View {
+        if let actions { content.modifier(actions) } else { content }
+    }
+}

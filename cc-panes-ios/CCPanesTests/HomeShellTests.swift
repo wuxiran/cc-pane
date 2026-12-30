@@ -195,6 +195,23 @@ final class HomeShellTests: XCTestCase {
         XCTAssertNil(HomeTab.initialSheet(defaults))
     }
 
+    @MainActor
+    func testPhoneRouterMergesOldTabsIntoSessions() {
+        let router = HomeRouter(tab: .contacts, unified: true)
+        XCTAssertEqual(router.tab, .me)
+        XCTAssertEqual(router.visible, .contacts)
+        router.open(.terminal(TerminalRoute(sessionId: "s", title: "t", computerId: "m")))
+        XCTAssertEqual(router.tab, .sessions)
+        XCTAssertNil(router.page, "从通知跳转时要关掉盖着的整页")
+        XCTAssertNotNil(router.take(for: .sessions))
+        XCTAssertNil(router.take(for: .sessions), "只消费一次")
+        router.open(.contact("m/b", detail: false))
+        XCTAssertEqual(router.tab, .me)
+        XCTAssertEqual(router.page, .contacts)
+        XCTAssertNil(router.take(for: .sessions))
+        XCTAssertNotNil(router.take(for: .contacts))
+    }
+
     func testBackoffCapsAtSixtySeconds() {
         XCTAssertEqual(ComputerLink.backoff(failures: 1), 2)
         XCTAssertEqual(ComputerLink.backoff(failures: 3), 8)

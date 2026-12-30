@@ -48,7 +48,8 @@ xcodebuild -project CCPanes.xcodeproj -scheme CCPanesPad \
 
 - 地址簿里开着「保持连接」的电脑**同时在线**（ConnectionHub），无需选「当前电脑」；`-autoConnect YES` 保留兼容（已是默认行为）
 - `-openSession <sessionId>`：连接后直接进入该会话终端（按会话所在电脑自动匹配）
-- `-initialTab chat|contacts|terminal|workspace|search|settings|computers`：初始 tab；`settings` = 落在「对话」并打开电脑面板 → 设置，
+- `-initialTab sessions|workspace|me|search|contacts|chat|terminal|settings|computers`：初始 tab（iPhone 三个主 tab 是会话 / 工作空间 / 我的；
+  `contacts` / `chat` / `terminal` = 从「我的」打开的整页，后两个是旧页面）；`settings` = 落在首页并打开电脑面板 → 设置，
   `computers` = 只打开电脑面板；`-searchQuery <文本>` 搜索 tab 预填查询
 - `-simulateOffline YES`（DEBUG）：底部状态条把第一台电脑显示为离线（截图验证橙色态）；`-autoScroll YES`（DEBUG）：终端 tab 3 秒后滚到底
 - `-acpMock YES`：「对话」走进程内 mock（含 `user_prompt` / `permission_resolved` / configOptions / Bot 对话）；

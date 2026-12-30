@@ -17,6 +17,7 @@
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
 - On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
 - The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
+- Phone: the home screen is now one Sessions list with terminals, Agent Chats and history, grouped into needs you, teams, finished, active and recent. A session that dispatches work (the leader) has a crown and a fixed place under Teams with its workers folded beneath it, and the crown button in a worker's terminal takes you back to the leader. Contacts and settings moved to Me, and desktop layouts became a filter.
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed

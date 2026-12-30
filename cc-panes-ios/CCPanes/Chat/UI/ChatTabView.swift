@@ -20,15 +20,7 @@ struct ChatTabView: View {
         var initial = debug.map { [ChatRoute(chatId: $0, title: "调试对话", engineId: "claude")] } ?? []
         #if DEBUG
         // `-openLocalChat <chatId|new>`：直接进入本机对话（new = 用第一个可用模型新建）
-        if let localId = UserDefaults.standard.string(forKey: "openLocalChat"), !LocalEnvironment.debugRouteConsumed {
-            LocalEnvironment.debugRouteConsumed = true // View.init 会被反复调用：只新建一次
-            let env = LocalEnvironment.shared
-            if localId == "new", let pick = env.defaultSelection() {
-                initial = [LocalEnvironment.route(env.chats.create(providerId: pick.provider.id, modelId: pick.model))]
-            } else if let chat = env.chats.chat(localId) ?? (localId == "latest" ? env.chats.chats.first : nil) {
-                initial = [LocalEnvironment.route(chat)]
-            }
-        }
+        if let route = LocalEnvironment.debugRoute() { initial = [route] }
         #endif
         _path = State(initialValue: initial)
         #if DEBUG
@@ -412,3 +404,18 @@ struct EngineIcon: View {
         CLIGlyph(tool: engineId, size: size)
     }
 }
+
+#if DEBUG
+extension LocalEnvironment {
+    /// `-openLocalChat <chatId|new|latest>`；只生效一次（View.init 会被反复调用）。
+    static func debugRoute() -> ChatRoute? {
+        guard let id = UserDefaults.standard.string(forKey: "openLocalChat"), !debugRouteConsumed else { return nil }
+        debugRouteConsumed = true
+        let env = shared
+        if id == "new", let pick = env.defaultSelection() {
+            return route(env.chats.create(providerId: pick.provider.id, modelId: pick.model))
+        }
+        return (env.chats.chat(id) ?? (id == "latest" ? env.chats.chats.first : nil)).map(route)
+    }
+}
+#endif

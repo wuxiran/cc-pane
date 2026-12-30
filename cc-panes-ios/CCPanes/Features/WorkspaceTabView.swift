@@ -33,7 +33,7 @@ struct WorkspaceTabView: View {
             home
                 .overlay { emptyState }
                 .refreshable { await hub.refreshAll() }
-                .navigationTitle("工作区")
+                .navigationTitle(BuildTarget.isPad ? "工作区" : "工作空间")
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                             prompt: "找工作空间、项目或会话")
                 .homeTabChrome()
@@ -135,10 +135,7 @@ struct WorkspaceTabView: View {
         link.mirror?.liveCards ?? []
     }
 
-    private func rows(_ link: ComputerLink) -> [SessionRow] {
-        guard let model = link.workspaces else { return [] }
-        return WorkspaceHome.rows(computerId: link.id, index: model.index, history: model.history, cards: cards(link))
-    }
+    private func rows(_ link: ComputerLink) -> [SessionRow] { hub.sessionRows(link) }
 
     /// 全部在线电脑的会话行，按最后活动时间倒序。
     private var allRows: [SessionRow] {
@@ -174,35 +171,11 @@ struct WorkspaceTabView: View {
             openCard(card, computerId: row.computerId)
             return
         }
-        guard let link = hub.link(row.computerId), let mirror = link.mirror else {
-            quickError = "这台电脑现在不在线。"
-            return
-        }
-        guard let tool = row.resumableTool else {
-            quickError = "这个会话用的是 \(cliDisplayName(row.entry.cliTool))，手机上还不能直接续接。"
-            return
-        }
-        guard link.canWrite else {
-            quickError = "远程只读模式：电脑端未允许远程写入，无法续接会话。"
-            return
-        }
         guard resuming == nil else { return }
         resuming = row.id
-        let workspace = (link.workspaces?.workspaces ?? []).first { WorkspaceHome.belongs(row, to: $0) }
-        let request = LaunchRequest(cwd: row.entry.cwd, workspaceName: workspace?.name ?? row.entry.workspaceName,
-                                    workspacePath: workspace?.trimmedPath, title: row.title)
         Task {
             defer { resuming = nil }
-            do {
-                // mirror.launch 续接前会再问一次电脑：这个对话只要还有终端活着（含没有桌面标签的）就打开它，
-                // 不再续接一份（同一个对话开多个终端会各自往下聊、分叉）
-                let id = try await mirror.launch(request, tool: tool, resumeId: row.entry.sessionId)
-                push(TerminalRoute(sessionId: id, title: row.title, computerId: row.computerId))
-            } catch APIError.forbidden {
-                quickError = "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"
-            } catch {
-                quickError = error.localizedDescription
-            }
+            do { push(try await hub.resume(row)) } catch { quickError = error.localizedDescription }
         }
     }
 
@@ -496,7 +469,7 @@ struct WorkspaceTabView: View {
     }
 }
 
-private extension View {
+extension View {
     /// 会话行的「收藏 / 取消收藏」：左滑 + 长按菜单。没有对话 id（不能续接的 CLI）的行不给。
     @ViewBuilder func favoriteActions(_ row: SessionRow) -> some View {
         if let favorite = FavoriteConversation(row: row) {
