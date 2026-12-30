@@ -12,6 +12,7 @@
 - When a CLI has more than one launch profile, its Start button on the new tab page and in empty panes shows which one it uses, and the "⋯" on the button changes it. The choice is remembered and leaves the global default alone.
 - Drag a terminal tab onto an Agent Chat or a running CLI to put a reference to that terminal in its input box. Nothing is sent until you do. Add what you want done, and the agent can read that terminal or run commands in it.
 - Phone: you now get an alert when an Agent Chat stops for an approval or a question, and tapping it opens that chat.
+- Agent Chat accepts messages while the agent is working. Enter queues a message for the next turn; ⌘↵ (Ctrl+Enter on Windows) sends it into the current one. Queued messages are listed above the input box, where you can edit, remove or send them right away. Codex takes the message without stopping; Claude drops the command it is running and carries on in the same turn; for other engines the current turn is stopped and your message is sent next. If you stop the agent or a turn fails, the queue pauses until you resume it.
 
 ### Changed
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
