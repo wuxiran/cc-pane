@@ -23,7 +23,55 @@ fn own(id: &str, kind: PushEventKind) -> Candidate {
     Candidate {
         session_id: id.into(),
         kind: CandidateKind::Own(kind),
+        chat: None,
     }
+}
+
+fn chat(id: &str, kind: PushEventKind) -> Candidate {
+    Candidate {
+        chat: Some(ChatRef {
+            engine_id: "claude".into(),
+            acp_session_id: Some(format!("acp-{id}")),
+            title: "t".into(),
+        }),
+        ..own(id, kind)
+    }
+}
+
+#[test]
+fn chat_waiting_ignores_scope_but_not_mute() {
+    let graph = SessionGraph::default();
+    let watch = PushWatch {
+        session_ids: vec!["opened".into()],
+        resume_ids: vec!["acp-fav".into()],
+        muted_session_ids: vec!["muted".into()],
+        ..PushWatch::default()
+    };
+    let wanted = |id: &str, kind| wants(Some(&watch), &chat(id, kind), &graph);
+    assert!(wanted("random", PushEventKind::NeedsApproval));
+    assert!(wanted("random", PushEventKind::NeedsAnswer));
+    assert!(!wanted("muted", PushEventKind::NeedsApproval));
+    for kind in [PushEventKind::TurnFinished, PushEventKind::Failed] {
+        assert!(!wanted("random", kind.clone()));
+        assert!(wanted("opened", kind.clone()));
+        assert!(wanted("fav", kind.clone()));
+        // 旧版 App（没上报）：只推等处理的
+        assert!(!wants(None, &chat("opened", kind), &graph));
+    }
+    assert!(wants(
+        None,
+        &chat("random", PushEventKind::NeedsApproval),
+        &graph
+    ));
+    let all = PushWatch {
+        scope: WatchScope::All,
+        ..PushWatch::default()
+    };
+    assert!(wants(
+        Some(&all),
+        &chat("random", PushEventKind::TurnFinished),
+        &graph
+    ));
 }
 
 #[test]
@@ -176,7 +224,8 @@ fn coalescer_merges_worker_bubbles_per_master() {
             kind: CandidateKind::Workers {
                 failed: false,
                 count: 2
-            }
+            },
+            chat: None,
         })
     );
 }

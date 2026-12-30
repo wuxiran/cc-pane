@@ -87,6 +87,14 @@ impl PendingElicitations {
         Ok(())
     }
 
+    /// 仍在等待用户回答的提问数（移动桥 chat 列表用）。
+    /// 回答写管道期间一直持锁：管道卡死时按 0 算，不能拖住整个列表。
+    pub(super) async fn pending_count(&self) -> usize {
+        tokio::time::timeout(Duration::from_millis(200), self.state.lock())
+            .await
+            .map_or(0, |state| state.requests.len())
+    }
+
     pub(super) async fn cancel_request(&self, id: &Value) -> Option<String> {
         let mut state = self.state.lock().await;
         let key = state

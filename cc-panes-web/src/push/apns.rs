@@ -223,6 +223,21 @@ pub fn build_payload(notification: &Notification) -> serde_json::Value {
     payload
 }
 
+/// 折叠键：文件传输按传输 id，其余按「会话:分类」（APNs 上限 64 字节）。
+pub(super) fn collapse_id(notification: &Notification) -> String {
+    let mut id = match notification
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.get("transferId"))
+        .and_then(|id| id.as_str())
+    {
+        Some(transfer_id) => format!("transfer:{transfer_id}"),
+        None => format!("{}:{}", notification.session_id, notification.category),
+    };
+    id.truncate(64);
+    id
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendOutcome {
     Delivered,
@@ -266,16 +281,6 @@ impl ApnsClient {
             Err(error) => return SendOutcome::Failed(error),
         };
         let url = format!("{}/3/device/{device_token}", environment.host());
-        let mut collapse_id = match notification
-            .extra
-            .as_ref()
-            .and_then(|extra| extra.get("transferId"))
-            .and_then(|id| id.as_str())
-        {
-            Some(transfer_id) => format!("transfer:{transfer_id}"),
-            None => format!("{}:{}", notification.session_id, notification.category),
-        };
-        collapse_id.truncate(64);
         let response = self
             .http
             .post(url)
@@ -283,7 +288,7 @@ impl ApnsClient {
             .header("apns-topic", topic)
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
-            .header("apns-collapse-id", collapse_id)
+            .header("apns-collapse-id", collapse_id(notification))
             .header("content-type", "application/json")
             .body(build_payload(notification).to_string())
             .send()
