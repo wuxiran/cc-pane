@@ -18,7 +18,10 @@ import { usePanesStore } from "@/stores";
 import { usePaneEdgeDropStore } from "@/stores/usePaneEdgeDropStore";
 import type { Tab } from "@/types";
 import { devDebugLog } from "@/utils/devLogger";
+import { requestPaneContentFocus } from "@/lib/paneContentFocus";
+import { translateError } from "@/utils/errorTranslation";
 import { resolveDndDrop } from "./paneDndRouting";
+import { insertTerminalReference } from "./terminalReference";
 import { detectPaneDropCollisions } from "./layoutDropVisibility";
 import { dropOnLayoutStrip, layoutDropHintFor } from "@/components/layoutbar/layoutGroupCommands";
 import {
@@ -124,6 +127,7 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
       });
       setActiveTab(tab);
       // 边缘落点条只在拖拽 tab 期间渲染（见 PaneEdgeDropZones 的说明）
+      usePaneEdgeDropStore.getState().setDraggedTab(tab);
       usePaneEdgeDropStore.getState().setDraggingTab(true);
     }
   }, []);
@@ -140,6 +144,8 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
     // 悬停到边缘落点条 → 通知 Panel 渲染半格分屏预览
     const over = event.over;
     const edgeDrop = usePaneEdgeDropStore.getState();
+    const referencePaneId = over?.data.current?.type === "pane-reference" ? over.data.current.paneId as string : null;
+    if (edgeDrop.referencePaneId !== referencePaneId) edgeDrop.setReferencePaneId(referencePaneId);
     if (over?.data.current?.type === "pane-edge") {
       const paneId = over.data.current.paneId as string;
       const edge = over.data.current.edge as "right" | "bottom";
@@ -161,6 +167,8 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
     setActiveTab(null);
     const edgeDrop = usePaneEdgeDropStore.getState();
     edgeDrop.setDraggingTab(false);
+    edgeDrop.setDraggedTab(null);
+    edgeDrop.setReferencePaneId(null);
     edgeDrop.setPreview(null);
     edgeDrop.setLayoutHint(null);
 
@@ -212,6 +220,22 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
         toast.success(t("tabMovedToLayout", { name: target?.name ?? "" }));
         break;
       }
+      case "reference-terminal": {
+        debugDnd("drag.end.reference", action);
+        // 用 store 里的最新标签，拖动期间会话可能已结束
+        const source = store.findTabAcrossLayouts(action.tabId)?.tab;
+        const target = store.findTabAcrossLayouts(action.toTabId)?.tab;
+        if (!source || !target) break;
+        void insertTerminalReference(source, target).then((inserted) => {
+          if (!inserted) {
+            toast.error(t("terminalReference.unavailable"));
+            return;
+          }
+          usePanesStore.getState().setActivePane(action.toPaneId);
+          requestPaneContentFocus(action.toPaneId);
+        }).catch((error) => toast.error(translateError(error)));
+        break;
+      }
       case "layout-strip-drop": {
         const zone = layoutZoneOf(event, pointer) ?? "after";
         debugDnd("drag.end.layout-strip", { ...action, zone });
@@ -226,6 +250,8 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
     setActiveTab(null);
     const edgeDrop = usePaneEdgeDropStore.getState();
     edgeDrop.setDraggingTab(false);
+    edgeDrop.setDraggedTab(null);
+    edgeDrop.setReferencePaneId(null);
     edgeDrop.setPreview(null);
     edgeDrop.setLayoutHint(null);
   }, []);

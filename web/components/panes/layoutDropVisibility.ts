@@ -19,6 +19,13 @@ function visibleLayoutTargets(args: CollisionArgs): CollisionArgs {
   const droppableContainers = args.droppableContainers.filter((container) => {
     const type = container.data.current?.type;
     if (type === "layout-group" && draggingTab) return false;
+    // 内容区落点很大，标签的矩形稍微碰到就算相交：只有指针真的在里面才参与，
+    // 否则在标签栏里排序会误触发。窄的边缘条重合比例更高，仍优先于它。
+    if (type === "pane-reference") {
+      const area = args.droppableRects.get(container.id);
+      const at = args.pointerCoordinates;
+      return Boolean(area && at && at.x >= area.left && at.x < area.right && at.y >= area.top && at.y < area.bottom);
+    }
     if (type !== "layout" && type !== "layout-group") return true;
     const viewport = container.node.current?.closest<HTMLElement>("[data-layout-scroll-viewport]");
     // Corner layouts and ordinary pane targets keep their existing behavior.

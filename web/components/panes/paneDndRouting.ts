@@ -11,6 +11,7 @@ export type DndDropAction =
   | { kind: "move-tab"; fromPaneId: string; toPaneId: string; tabId: string; toIndex?: number }
   | { kind: "split-move-tab"; fromPaneId: string; toPaneId: string; tabId: string; edge: "right" | "bottom" }
   | { kind: "move-tab-to-layout"; fromPaneId: string; tabId: string; toLayoutId: string }
+  | { kind: "reference-terminal"; tabId: string; toPaneId: string; toTabId: string }
   | { kind: "layout-strip-drop"; active: LayoutStripDragNode; over: LayoutStripDragNode }
   | null;
 
@@ -77,6 +78,15 @@ export function resolveDndDrop(
     if (!toPaneId || !edge) return null;
     if (!ctx.panels.some((p) => p.id === toPaneId)) return null;
     return { kind: "split-move-tab", fromPaneId, toPaneId, tabId, edge };
+  }
+
+  // 拖到 Agent 对话 / CLI 终端的内容区 → 往它的输入框放一条终端引用，标签本身不动
+  if (overType === "pane-reference") {
+    const toPaneId = over.data?.paneId as string | undefined;
+    const toTabId = over.data?.tabId as string | undefined;
+    return toPaneId && toTabId && toTabId !== tabId
+      ? { kind: "reference-terminal", tabId, toPaneId, toTabId }
+      : null;
   }
 
   if (overType !== "tab") return null;
