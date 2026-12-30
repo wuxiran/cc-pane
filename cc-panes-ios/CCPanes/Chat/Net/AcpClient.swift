@@ -27,6 +27,19 @@ final class AcpClient: AcpService {
         return AcpChatSnapshot.parseDetail(value).0
     }
 
+    func create(engineId: String, cwd: String, launchProfileId: String?) async throws -> AcpChatSnapshot {
+        var body: [String: JSONValue] = ["engineId": .string(engineId), "cwd": .string(cwd)]
+        if let launchProfileId { body["launchProfileId"] = .string(launchProfileId) }
+        let value: JSONValue = try await send("POST", "/api/acp/chats", body: .object(body))
+        let snapshot = AcpChatSnapshot.parseDetail(value).0
+        // 旧版电脑端不认这个参数，会悄悄用默认账号启动：停掉并说清楚
+        if let launchProfileId, snapshot.launchProfileId != launchProfileId {
+            if let chatId = snapshot.chatId { try? await stop(chatId: chatId) }
+            throw AcpError.other("这台电脑的 CC-Panes 版本较旧，Agent 对话还不能指定运行配置。请更新电脑端，或选「不指定」。")
+        }
+        return snapshot
+    }
+
     func detail(chatId: String) async throws -> (AcpChatSnapshot, Int?) {
         let value: JSONValue = try await get(chatPath(chatId))
         return AcpChatSnapshot.parseDetail(value)

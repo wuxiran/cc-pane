@@ -71,8 +71,11 @@ final class ChatListModel {
     /// 所属电脑（ChatRoute 带上，聊天页据此找回这台电脑的服务）。
     var computerId = ""
 
-    func create(engineId: String, cwd: String, resume: String? = nil) async throws -> ChatRoute {
-        let snapshot = try await service.create(engineId: engineId, cwd: cwd, resumeAcpSessionId: resume)
+    func create(engineId: String, cwd: String, resume: String? = nil,
+                launchProfileId: String? = nil) async throws -> ChatRoute {
+        let snapshot = resume == nil
+            ? try await service.create(engineId: engineId, cwd: cwd, launchProfileId: launchProfileId)
+            : try await service.create(engineId: engineId, cwd: cwd, resumeAcpSessionId: resume)
         guard let chatId = snapshot.chatId else { throw AcpError.other("服务端未返回 chatId") }
         await reload()
         return ChatRoute(chatId: chatId, title: snapshot.title ?? pathBasename(cwd), engineId: engineId,

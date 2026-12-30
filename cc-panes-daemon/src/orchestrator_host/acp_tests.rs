@@ -289,6 +289,11 @@ async fn daemon_acp_rejects_duplicate_owners_and_desktop_only_engines() {
         assert_eq!(response.status, 503);
         assert_eq!(response.json()["code"], "ACP_DESKTOP_REQUIRED");
     }
+    // 选了运行配置而桌面端没开：明确拒绝，不能悄悄用默认账号启动。
+    let body = json!({"engineId":"local-fixture","cwd":cwd,"launchProfileId":"work"});
+    let response = request(port, "POST", "/acp/chats", &auth, Some(&body)).await;
+    assert_eq!(response.status, 503);
+    assert_eq!(response.json()["code"], "ACP_DESKTOP_REQUIRED");
     for reserved in ["bot-123", "auto-456", "bot%2D123"] {
         let path = format!("/acp/chats/{reserved}/permission");
         assert_eq!(

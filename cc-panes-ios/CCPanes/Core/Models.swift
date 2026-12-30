@@ -61,6 +61,8 @@ struct LaunchRecord: Decodable, Sendable, Equatable {
     var lastPrompt: String?
     /// 实际启动目录（worktree / 子目录启动时与 projectPath 不同）。
     var launchCwd: String? = nil
+    /// 启动时用的运行配置。
+    var launchProfileId: String? = nil
 
     var canResume: Bool { resumeSessionId?.isEmpty == false }
 }
