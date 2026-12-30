@@ -319,9 +319,9 @@ final class ConnectionHub {
         if tick % 6 == 1 { parts.formUnion([.chats, .mirror]) } // 角标数据 30s 兜底
         // 会话提醒开着时终端 / 对话状态 10s 一轮（不在对应 tab 也要看到跃迁）
         if SessionNotifier.shared.prefs.enabled, tick % 2 == 0 { parts.formUnion([.chats, .mirror]) }
-        if visible.contains(.workspace), tick % 6 != 1 { parts.remove(.workspaces) }
+        if visible.contains(.workspace) || visible.contains(.sessions), tick % 6 != 1 { parts.remove(.workspaces) }
         if tick == 1 { parts.insert(.workspaces) }
-        let contactsEvery = visible.contains(.contacts) || visible.contains(.search) ? 2 : 6
+        let contactsEvery = !visible.isDisjoint(with: [.contacts, .search, .me]) ? 2 : 6
         var tasks = links.map { update($0, parts) }
         if tick == 1 || tick % contactsEvery == 0 { tasks.append(updateContacts()) }
         // 文件传输收件箱：15s 一轮（推送到达时另行立即拉）
@@ -419,6 +419,8 @@ final class ConnectionHub {
         case .terminal: [.mirror]
         case .workspace: [.workspaces, .mirror]
         case .search: [.chats, .mirror]
+        case .sessions: [.chats, .mirror, .workspaces]
+        case .me: [.chats, .mirror]
         }
     }
 
