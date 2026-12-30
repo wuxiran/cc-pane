@@ -109,6 +109,7 @@ pub(crate) fn invoke_handler(
         prepare_claude_relaunch,
         get_bridge_stats,
         commands::record_performance_snapshot,
+        commands::record_ui_heartbeat,
         // 重负载命令台账
         commands::list_heavy_commands,
         commands::aggregate_heavy_commands,

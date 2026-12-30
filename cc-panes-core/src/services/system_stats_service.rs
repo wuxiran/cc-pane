@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 mod diagnostics;
+pub use diagnostics::DiagnosticProcess;
 #[cfg(target_os = "macos")]
 mod macos;
 

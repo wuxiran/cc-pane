@@ -23,6 +23,7 @@ interface RecorderStatus {
   running: boolean;
   directory: string;
   lastWriteAtMs: number;
+  lastHangAtMs: number | null;
   droppedEvents: number;
   lastError: string | null;
   sampleIntervalSeconds: number;

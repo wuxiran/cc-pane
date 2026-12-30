@@ -47,6 +47,7 @@ import DshLinkDialog from "@/components/dsh/DshLinkDialog";
 import WorktreeSetupDialog from "@/components/worktree/WorktreeSetupDialog";
 import { useDensityStore } from "@/stores/useDensityStore";
 import { startPerformanceSampling } from "@/services/performanceService";
+import { startUiHeartbeat } from "@/services/uiHeartbeat";
 import { loadCliInjectionProfiles } from "@/stores/useCliInjectionProfilesStore";
 
 export default function App() {
@@ -86,6 +87,7 @@ export default function App() {
 
 function MainApp() {
   useEffect(startPerformanceSampling, []);
+  useEffect(startUiHeartbeat, []);
   useSystemAppearance();
   useSettingsWindowBridge();
   useLayoutScopeSync();

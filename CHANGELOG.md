@@ -4,6 +4,11 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.14.1 - Unreleased
+
+### Added
+- If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
+
 ## 0.14.0 - 2026-12-30
 
 Antigravity can now be dispatched as a worker. The rest is mostly fixes: the ghostty terminal engine that could freeze the window is switched off, in-app updates no longer cut off terminals while downloading, and disk cleanup, remote caller grants and session logs get several fixes.
