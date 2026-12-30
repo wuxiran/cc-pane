@@ -27,4 +27,11 @@ export const turnCheckpointService = {
   restore(id: string, revision: string): Promise<RestoreTurnCheckpointResult> {
     return call("restore_turn_checkpoint", { id, revision });
   },
+  /** 从 `id` 那一轮到最新一轮合并成一段。 */
+  reviewSince(chatId: string, id: string): Promise<TurnCheckpointReview> {
+    return call("review_turn_checkpoints_since", { chatId, id });
+  },
+  restoreSince(chatId: string, id: string, revision: string): Promise<RestoreTurnCheckpointResult> {
+    return call("restore_turn_checkpoints_since", { chatId, id, revision });
+  },
 };

@@ -70,15 +70,15 @@ for line in sys.stdin:
 with open(trace,'a') as f:f.write(json.dumps({'method':'process-exited','pid':os.getpid()})+'\n')
 "#;
 
-struct Fixture {
-    _temp: tempfile::TempDir,
-    cwd: PathBuf,
-    service: Arc<AcpChatService>,
+pub(super) struct Fixture {
+    pub(super) _temp: tempfile::TempDir,
+    pub(super) cwd: PathBuf,
+    pub(super) service: Arc<AcpChatService>,
     events: Arc<SyncMutex<Vec<AcpChatEvent>>>,
-    spec: AcpLaunchSpec,
+    pub(super) spec: AcpLaunchSpec,
 }
 impl Fixture {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path().join("repo");
         std::fs::create_dir(&cwd).unwrap();
@@ -140,7 +140,11 @@ impl Fixture {
             spec,
         }
     }
-    async fn start(&self, chat: &str, spec: AcpLaunchSpec) -> AppResult<AcpChatSnapshot> {
+    pub(super) async fn start(
+        &self,
+        chat: &str,
+        spec: AcpLaunchSpec,
+    ) -> AppResult<AcpChatSnapshot> {
         let events = self.events.clone();
         self.service
             .start_native_with(

@@ -553,6 +553,9 @@ pub enum DesktopAction {
         blocks: Vec<Value>,
         prompt_id: Option<String>,
     },
+    Rewind {
+        request: cc_panes_core::services::RewindRequest,
+    },
     Cancel,
     Stop,
     Mode {

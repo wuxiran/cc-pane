@@ -7,6 +7,7 @@ use crate::services::codex_app_server::{
 mod approvals;
 mod history;
 mod protocol;
+mod rewind;
 mod runtime;
 #[cfg(test)]
 mod tests;

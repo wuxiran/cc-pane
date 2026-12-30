@@ -502,3 +502,83 @@ fn concurrent_manual_starts_admit_only_one_interval_per_cli_session() {
     assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
     assert_eq!(service.list("cli:pty-one").unwrap().len(), 1);
 }
+
+fn turn(f: &Fixture, name: &str, edits: &[(&str, &str)]) -> String {
+    let record = f.service.begin("chat", name, &f.root).unwrap();
+    for (path, content) in edits {
+        fs::write(f.root.join(path), content).unwrap();
+    }
+    f.service.finish(&record.id, "completed").unwrap();
+    record.id
+}
+fn read(f: &Fixture, path: &str) -> String {
+    fs::read_to_string(f.root.join(path)).unwrap()
+}
+
+#[test]
+fn range_restore_undoes_every_later_turn_and_keeps_edits_made_between_turns() {
+    let f = Fixture::new();
+    turn(&f, "kept", &[("a.txt", "kept turn")]);
+    let second = turn(&f, "second", &[("a.txt", "second turn")]);
+    fs::write(f.root.join("user.txt"), "written by the user").unwrap();
+    turn(
+        &f,
+        "third",
+        &[("a.txt", "third turn"), ("new.txt", "added")],
+    );
+    assert!(!f.service.review(&second).unwrap().can_restore);
+    let review = f.service.review_since("chat", &second).unwrap();
+    assert!(review.can_restore, "{:?}", review.blocked_reason);
+    let paths: Vec<_> = review.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["a.txt", "new.txt"]);
+    f.service
+        .restore_since("chat", &second, &review.revision)
+        .unwrap();
+    assert_eq!(read(&f, "a.txt"), "kept turn");
+    assert_eq!(read(&f, "user.txt"), "written by the user");
+    assert!(!f.root.join("new.txt").exists());
+    let again = f.service.review_since("chat", &second).unwrap();
+    assert!(!again.can_restore);
+}
+
+#[test]
+fn range_restore_can_start_before_turns_that_were_already_restored() {
+    let f = Fixture::new();
+    let first = turn(&f, "first", &[("a.txt", "one")]);
+    let second = turn(&f, "second", &[("a.txt", "two")]);
+    let review = f.service.review_since("chat", &second).unwrap();
+    f.service
+        .restore_since("chat", &second, &review.revision)
+        .unwrap();
+    turn(&f, "third", &[("a.txt", "three")]);
+    let review = f.service.review_since("chat", &first).unwrap();
+    assert!(review.can_restore, "{:?}", review.blocked_reason);
+    f.service
+        .restore_since("chat", &first, &review.revision)
+        .unwrap();
+    assert_eq!(read(&f, "a.txt"), "base a\n");
+}
+
+#[test]
+fn range_restore_blocks_on_outside_edits_unfinished_turns_and_stale_reviews() {
+    let f = Fixture::new();
+    let first = turn(&f, "first", &[("a.txt", "one")]);
+    fs::write(f.root.join("a.txt"), "user edit between turns").unwrap();
+    let second = turn(&f, "second", &[("b.txt", "two")]);
+    assert!(!f.service.review_since("chat", &first).unwrap().can_restore);
+
+    let review = f.service.review_since("chat", &second).unwrap();
+    assert!(review.can_restore);
+    fs::write(f.root.join("b.txt"), "later user edit").unwrap();
+    assert!(f
+        .service
+        .restore_since("chat", &second, &review.revision)
+        .is_err());
+    assert_eq!(read(&f, "b.txt"), "later user edit");
+    assert!(!f.service.review_since("chat", &second).unwrap().can_restore);
+
+    fs::write(f.root.join("b.txt"), "two").unwrap();
+    f.service.begin("chat", "running", &f.root).unwrap();
+    assert!(!f.service.review_since("chat", &second).unwrap().can_restore);
+    assert!(f.service.review_since("other", &second).is_err());
+}

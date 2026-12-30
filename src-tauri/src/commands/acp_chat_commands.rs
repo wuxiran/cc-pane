@@ -15,7 +15,7 @@ use crate::utils::{AppError, AppResult};
 use cc_cli_adapters::resolve_executable;
 use cc_panes_core::models::DiffResult;
 use cc_panes_core::repository::HistoryFileRepository;
-use cc_panes_core::services::SteerOutcome;
+use cc_panes_core::services::{RewindOutcome, RewindRequest, SteerOutcome};
 use cc_panes_core::utils::AppPaths;
 
 pub(super) mod daemon;
@@ -449,6 +449,31 @@ pub async fn steer_acp_chat(
     }
     let user = crate::services::UserPrompt::new(None, "desktop");
     service.steer(&chat_id, blocks, user).await
+}
+
+/// 退回到某条用户消息之前；`apply: false` 只检查。结果见 `RewindOutcome`。
+#[tauri::command]
+pub async fn rewind_acp_chat(
+    app: AppHandle,
+    service: State<'_, Arc<AcpChatService>>,
+    chat_id: String,
+    request: RewindRequest,
+) -> AppResult<RewindOutcome> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        return match client
+            .send(&chat_id, DesktopAction::Rewind { request })
+            .await
+        {
+            Ok(value) => {
+                serde_json::from_value(value).map_err(|error| AppError::from(error.to_string()))
+            }
+            Err(error) if error.code() == Some(daemon::ACTION_UNSUPPORTED) => {
+                Ok(RewindOutcome::Unsupported)
+            }
+            Err(error) => Err(error),
+        };
+    }
+    service.rewind(&chat_id, request).await
 }
 
 #[tauri::command]

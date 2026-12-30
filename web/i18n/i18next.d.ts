@@ -8,6 +8,7 @@ import type workbenchTabs from "./locales/zh-CN/workbenchTabs.json";
 import type newTabPage from "./locales/zh-CN/newTabPage.json";
 import type sessionBind from "./locales/zh-CN/sessionBind.json";
 import type tabContextMenu from "./locales/zh-CN/tabContextMenu.json";
+import type chatRewind from "./locales/zh-CN/chatRewind.json";
 import type codexIntegration from "./locales/zh-CN/codexIntegration.json";
 
 type BaseResources = (typeof resources)["zh-CN"];
@@ -23,6 +24,7 @@ declare module "i18next" {
       workbenchTabs: typeof workbenchTabs;
       browserAnnotations: typeof browserAnnotations;
       codexIntegration: typeof codexIntegration;
+      chatRewind: typeof chatRewind;
     };
   }
 }

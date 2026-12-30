@@ -6,6 +6,7 @@ import type { OpenChatAttachment } from "./useChatFileActions";
 import type { ChatTurn } from "./chatTurns";
 import AssistantBlockView from "./AssistantBlocks";
 import { CopyButton, ItemView } from "./ChatItems";
+import { ChatRewindButton, default as ChatRewindEditor, useIsRewinding } from "./ChatRewindEditor";
 
 export function formatClock(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -49,10 +50,12 @@ export default function ChatTurnView({
   expandAllSignal,
 }: ChatTurnViewProps) {
   const { t } = useTranslation("panes");
+  const rewinding = useIsRewinding(chatId, turn.id);
 
   if (turn.kind === "user") {
+    if (rewinding) return <ChatRewindEditor chatId={chatId} cwd={cwd ?? ""} onOpenAttachment={onOpenAttachment} />;
     return (
-      <div className="agent-chat-turn-user flex min-w-0 flex-col items-end gap-1" data-testid="chat-turn-user">
+      <div className="agent-chat-turn-user group flex min-w-0 flex-col items-end gap-1" data-testid="chat-turn-user">
         <ItemView item={turn.item} onPlanToTodo={onPlanToTodo} onOpenAttachment={onOpenAttachment} />
         <span className="flex items-center gap-1.5">
           {turn.item.origin && (
@@ -60,6 +63,7 @@ export default function ChatTurnView({
               {turn.item.origin === "im" ? `📱 ${t("agentChatFromIm")}` : t("agentChatFromChat")}
             </span>
           )}
+          <ChatRewindButton chatId={chatId} item={turn.item} cwd={cwd ?? ""} />
           <TimeStamp at={turn.at} className="pr-1" />
         </span>
       </div>
