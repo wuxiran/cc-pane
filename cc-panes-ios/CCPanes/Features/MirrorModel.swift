@@ -118,9 +118,15 @@ final class MirrorModel {
             await refresh()
             return existing
         }
+        var profileId = request.launchProfileId
+        if profileId == nil, let resume {
+            // 续接沿用原来那份配置：换了启动程序 / 账号可能找不到这段对话
+            let history = (try? await api.launchHistory(limit: 500)) ?? []
+            profileId = Self.originalProfile(of: resume, in: history)
+        }
         let created = try await api.createSession(projectPath: request.cwd, workspaceName: request.workspaceName,
                                                   workspacePath: request.workspacePath, cliTool: tool,
-                                                  resumeId: resume, cols: grid.cols, rows: grid.rows)
+                                                  resumeId: resume, launchProfileId: profileId, cols: grid.cols, rows: grid.rows)
         let id = created.sessionId
         lastLaunchReusedExisting = created.reusedExisting
         if !created.reusedExisting {
@@ -129,6 +135,12 @@ final class MirrorModel {
         }
         await refresh()
         return id
+    }
+
+    /// 这个对话最近一次启动用的运行配置。
+    static func originalProfile(of resumeId: String, in history: [LaunchRecord]) -> String? {
+        history.filter { $0.resumeSessionId == resumeId }
+            .max { ($0.launchedAt ?? "") < ($1.launchedAt ?? "") }?.launchProfileId.flatMap(nonEmpty)
     }
 
     /// 这个对话此刻在电脑上跑着的终端。新版电脑端直接问（按启动记录 + 活会话判，含无标签的）；

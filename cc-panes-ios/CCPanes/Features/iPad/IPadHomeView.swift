@@ -222,9 +222,9 @@ struct IPadHomeView: View {
                         onOpen: { card in
                             launching = nil
                             open(card.deckItem(computerId: link.id))
-                        }) { chosen, tool, resumeId in
+                        }, loadProfiles: { (try? await link.api?.launchProfiles()) ?? [] }) { chosen, tool, resumeId in
                 // 直接按窗格网格创建，并默认「适配本机尺寸」（TerminalLaunchFit）
-                let request = try chosen.requireRequest()
+                let request = try chosen.requireRequest(tool, resumeId: resumeId)
                 let grid = launchGrid()
                 let id = try await mirror.launch(request, tool: tool, resumeId: resumeId, grid: grid)
                 // 打开的是已在跑的终端（续接去重）时不改它的尺寸：电脑上可能正开着

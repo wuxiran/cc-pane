@@ -187,6 +187,20 @@ pub struct CreateChatBody {
     pub resume_acp_session_id: Option<String>,
     #[serde(default)]
     pub auto_approve_kinds: Option<Vec<String>>,
+    /// 运行配置 id；空串 = 明确用系统默认；缺省 = 新会话用系统默认、续接沿用原配置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_profile_id: Option<String>,
+}
+
+impl CreateChatBody {
+    /// 这次启动会不会用到运行配置（`resumed` = 续接的会话原来用的那份）。
+    /// 运行配置只有桌面端能套用，daemon 据此决定转交还是拒绝。
+    pub fn uses_launch_profile(&self, resumed: Option<&str>) -> bool {
+        self.launch_profile_id
+            .as_deref()
+            .or(resumed)
+            .is_some_and(|id| !id.trim().is_empty())
+    }
 }
 
 /// cwd 必须是已存在的绝对目录（portable-pty 静默回退 HOME 那一类坑：宁可拒绝，

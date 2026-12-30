@@ -195,8 +195,9 @@ async fn request(
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
-    stream.write_all(head.as_bytes()).await.expect("write head");
-    stream.write_all(body.as_bytes()).await.expect("write body");
+    // 一次写完：被直接拒绝的请求（403 等）服务端不读正文就关连接，正文若后到会触发 RST。
+    head.push_str(&body);
+    stream.write_all(head.as_bytes()).await.expect("write");
     let mut raw = Vec::new();
     tokio::time::timeout(WAIT, stream.read_to_end(&mut raw))
         .await

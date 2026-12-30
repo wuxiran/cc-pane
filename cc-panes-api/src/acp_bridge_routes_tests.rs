@@ -51,3 +51,22 @@ fn error_codes_map_to_http_status() {
         StatusCode::INTERNAL_SERVER_ERROR
     );
 }
+
+#[test]
+fn explicit_profile_overrides_the_resumed_one() {
+    let body = |profile: Option<&str>| CreateChatBody {
+        engine_id: "claude".into(),
+        cwd: "/w".into(),
+        resume_acp_session_id: None,
+        auto_approve_kinds: None,
+        launch_profile_id: profile.map(str::to_string),
+    };
+    assert!(!body(None).uses_launch_profile(None));
+    assert!(body(None).uses_launch_profile(Some("old")));
+    assert!(body(Some("new")).uses_launch_profile(None));
+    assert!(!body(Some("")).uses_launch_profile(Some("old")));
+    // 旧版手机不带这个字段。
+    let legacy: CreateChatBody =
+        serde_json::from_value(json!({"engineId":"claude","cwd":"/w"})).unwrap();
+    assert_eq!(legacy.launch_profile_id, None);
+}
