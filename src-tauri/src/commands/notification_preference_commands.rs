@@ -1,9 +1,10 @@
 use crate::services::notification_preferences::{
     LayoutSound, NotificationPreferenceService, NotificationPreferences,
 };
+use crate::services::{notify_popup_window, tray_menu::TrayMenuController};
 use crate::utils::{AppError, AppResult};
 use std::{path::PathBuf, sync::Arc};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 fn publish(app: &AppHandle, result: NotificationPreferences) -> AppResult<NotificationPreferences> {
     app.emit("notification-preferences-changed", &result)
@@ -30,6 +31,26 @@ pub async fn set_notification_snooze(
         tauri::async_runtime::spawn_blocking(move || service.set_snooze(&session_id, until))
             .await
             .map_err(|e| AppError::from(e.to_string()))??;
+    publish(&app, result)
+}
+
+/// 全局静音到 `until`（ms 时间戳），None = 恢复提醒。与托盘「暂停所有提醒」是同一个状态。
+#[tauri::command]
+pub async fn set_notification_mute(
+    app: AppHandle,
+    service: State<'_, Arc<NotificationPreferenceService>>,
+    until: Option<u64>,
+) -> AppResult<NotificationPreferences> {
+    let service = service.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || service.mute_until(until))
+        .await
+        .map_err(|e| AppError::from(e.to_string()))??;
+    if until.is_some() {
+        notify_popup_window::clear_cards(&app);
+    }
+    if let Some(tray) = app.try_state::<Arc<TrayMenuController>>() {
+        tray.inner().refresh();
+    }
     publish(&app, result)
 }
 

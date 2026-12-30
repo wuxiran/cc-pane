@@ -381,6 +381,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       onComplete: true,
       delivery: "popup",
       completeAction: "card",
+      popupFollowDesktop: false,
     },
     update: DEFAULT_UPDATE_SETTINGS,
     tips: DEFAULT_TIPS_SETTINGS,
