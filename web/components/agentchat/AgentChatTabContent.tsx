@@ -29,6 +29,7 @@ import ChatComposer from "./ChatComposer";
 import ChatSessionHeader from "./ChatSessionHeader";
 import ChatTurnView from "./ChatTurnView";
 import ChatTimelineNavigation from "./ChatTimelineNavigation";
+import ChatFind from "./ChatFind";
 import ChatWelcome from "./ChatWelcome";
 import "./agentChatAppearance.css";
 import ChatSessionControls from "./ChatSessionControls";
@@ -55,7 +56,6 @@ import { useBotChatBootstrap } from "@/components/bots/useBotChatBootstrap";
 const ChatForkDialog = lazyWithRetry(() => import("@/components/chatfork/ChatForkDialog"), "ChatForkDialog");
 const ForkReviewDialog = lazyWithRetry(() => import("@/components/chatfork/ForkReviewDialog"), "ForkReviewDialog");
 const CodexHandoffDialog = lazyWithRetry(() => import("./CodexHandoffDialog"), "CodexHandoffDialog");
-
 
 /**
  * compact：右侧面板里的窄版。只留对话本体和输入框——会话顶栏、时间线导航、
@@ -371,6 +371,7 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
           onReveal={revealTimelineTurn}
           onNavigate={leaveLatest}
         />}
+        <ChatFind turns={turns} scrollRef={scrollRef} onReveal={revealTimelineTurn} onNavigate={leaveLatest} />
         <div
           ref={scrollRef}
           onScroll={handleScroll}
@@ -443,11 +444,7 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
       </div>
 
       {showChanges ? (
-        <ChatChangesPanel
-          items={items ?? []}
-          cwd={effectiveCwd}
-          onOpenFile={(path) => openLocation(path)}
-        />
+        <ChatChangesPanel items={items ?? []} cwd={effectiveCwd} onOpenFile={(path) => openLocation(path)} />
       ) : null}
 
       <ChatPermissionQueue chatId={tab.id} />

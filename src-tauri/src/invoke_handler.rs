@@ -579,6 +579,7 @@ pub(crate) fn invoke_handler(
         // Screenshot 命令
         screenshot_save_clipboard_image,
         screenshot_save_image_attachment,
+        screenshot_save_text_attachment,
         undo_acp_file_edit,
         respond_acp_elicitation,
         list_acp_run_records,

@@ -6,6 +6,7 @@ import type { OpenChatAttachment } from "./useChatFileActions";
 import type { ChatTurn } from "./chatTurns";
 import AssistantBlockView from "./AssistantBlocks";
 import { CopyButton, ItemView } from "./ChatItems";
+import ReadAloudButton from "./ReadAloudButton";
 
 export function formatClock(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -104,6 +105,7 @@ export default function ChatTurnView({
       </div>
       <div className="agent-chat-turn-meta mt-3 flex min-h-7 items-center gap-3">
         {replyText ? <CopyButton text={replyText} label={t("agentChatCopy")} /> : null}
+        {replyText && !streaming ? <ReadAloudButton chatId={chatId} turnId={turn.id} text={replyText} /> : null}
         <TimeStamp at={turn.at} />
       </div>
     </div>

@@ -1,0 +1,22 @@
+{
+  "find": "在对话中查找",
+  "findPlaceholder": "查找",
+  "findNone": "无结果",
+  "findCount": "{{current}}/{{total}}",
+  "findPrevious": "上一处",
+  "findNext": "下一处",
+  "findClose": "关闭",
+  "readAloud": "朗读",
+  "readAloudStop": "停止朗读",
+  "readAloudFailed": "无法朗读这条回复",
+  "stash": "暂存的草稿：{{total}}",
+  "stashTitle": "暂存的草稿",
+  "stashRestore": "恢复草稿",
+  "stashDelete": "删除暂存的草稿",
+  "stashBlocked": "先发送、清空或暂存当前草稿，再恢复。",
+  "stashAttachments": "附件：{{total}}",
+  "stashNotSaved": "这份草稿里的大图片只保留到应用关闭。",
+  "stashMemoryOnly": "这份草稿没能存到磁盘，只保留到应用关闭。",
+  "stashImagesLost": "这些图片没有保留下来：{{names}}",
+  "stashFilesMissing": "这些文件已不存在：{{names}}"
+}
