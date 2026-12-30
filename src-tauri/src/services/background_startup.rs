@@ -1,14 +1,40 @@
-//! Per-user login registration only. The desktop bootstrap re-reads the saved
-//! opt-in and connects to the daemon. Never start, stop or supervise it here.
+//! Per-user login registration only. Two independent entries: one opens the
+//! desktop app, the other only bootstraps the daemon (it re-reads the saved
+//! opt-in first). Never start, stop or supervise anything here.
+use cc_panes_core::services::LoginItem;
 use cc_panes_core::utils::{app_config_dir, AppError, AppResult, APP_DIR_NAME};
 use std::path::Path;
 
 pub(crate) const LOGIN_STARTUP_ARG: &str = "--background-startup";
+/// Marks a normal app launch that came from the login entry. The app ignores
+/// it; it identifies our own registration when updating or removing it.
+const LOGIN_APP_ARG: &str = "--login-launch";
 
-const ENTRY_ID: &str = if cfg!(debug_assertions) {
-    "com.ccpanes.dev.background"
-} else {
-    "com.ccpanes.app.background"
+struct LoginEntry {
+    id: &'static str,
+    arg: &'static str,
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    name: &'static str,
+}
+
+const BACKGROUND: LoginEntry = LoginEntry {
+    id: if cfg!(debug_assertions) {
+        "com.ccpanes.dev.background"
+    } else {
+        "com.ccpanes.app.background"
+    },
+    arg: LOGIN_STARTUP_ARG,
+    name: "CC-Panes Background",
+};
+
+const APP: LoginEntry = LoginEntry {
+    id: if cfg!(debug_assertions) {
+        "com.ccpanes.dev.desktop"
+    } else {
+        "com.ccpanes.app.desktop"
+    },
+    arg: LOGIN_APP_ARG,
+    name: "CC-Panes",
 };
 
 /// Call before opening settings in the login bootstrap as well as when
@@ -29,11 +55,27 @@ fn check_profile(home: Option<&Path>, configured: &Path) -> AppResult<()> {
 }
 
 /// Call on an explicit setting change. Missing/default false needs no call.
-pub(crate) fn sync_login_startup(enabled: bool) -> AppResult<()> {
+pub(crate) fn sync_login_item(item: LoginItem, enabled: bool) -> AppResult<()> {
+    let entry = match item {
+        LoginItem::App => &APP,
+        LoginItem::Background => &BACKGROUND,
+    };
     sync_profile(enabled, ensure_default_login_profile(), || {
         let exe = enabled.then(login_executable).transpose()?;
-        platform_sync(exe.as_deref())
+        platform_sync(entry, exe.as_deref())
     })
+}
+
+/// Desktop boot: make the saved "open at login" choice real. Covers installs
+/// that turned the switch on before it registered anything, and an app that has
+/// moved since. Never removes an entry, and never points login at a dev build.
+pub(crate) fn refresh_app_login_item(enabled: bool) {
+    if !enabled || cfg!(debug_assertions) {
+        return;
+    }
+    if let Err(error) = sync_login_item(LoginItem::App, true) {
+        tracing::warn!(%error, "Cannot refresh the open-at-login entry");
+    }
 }
 
 fn sync_profile(
@@ -122,11 +164,13 @@ fn linux_executable(
 }
 
 fn ownership_error() -> AppError {
-    AppError::from("A different login entry already uses the CC-Panes background name")
+    AppError::from("A different login entry already uses the CC-Panes name")
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn launch_agent(exe: &str) -> String {
+fn launch_agent(entry: &LoginEntry, exe: &str) -> String {
+    let LoginEntry { id, arg, .. } = entry;
+    // Interactive: launchd throttles CPU and I/O of jobs it treats as standard.
     // The bootstrap exits once it has started the daemon. launchd must not
     // reap the rest of its process group when that happens.
     let xml = exe
@@ -135,13 +179,14 @@ fn launch_agent(exe: &str) -> String {
         .replace('>', "&gt;");
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<!-- Managed by CC-Panes: {ENTRY_ID} -->
+<!-- Managed by CC-Panes: {id} -->
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>{ENTRY_ID}</string>
+  <key>Label</key><string>{id}</string>
   <key>ProgramArguments</key>
-  <array><string>{xml}</string><string>{LOGIN_STARTUP_ARG}</string></array>
+  <array><string>{xml}</string><string>{arg}</string></array>
   <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
   <key>AbandonProcessGroup</key><true/>
 </dict>
 </plist>
@@ -150,7 +195,8 @@ fn launch_agent(exe: &str) -> String {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn desktop_entry(exe: &str) -> String {
+fn desktop_entry(entry: &LoginEntry, exe: &str) -> String {
+    let LoginEntry { id, arg, name } = entry;
     // The desktop entry parser unescapes backslashes before tokenizing Exec.
     // Quote exactly one executable token. Never pass it to a shell.
     let mut token = String::new();
@@ -166,12 +212,12 @@ fn desktop_entry(exe: &str) -> String {
         }
     }
     format!(
-        "[Desktop Entry]\n# Managed by CC-Panes: {ENTRY_ID}\nType=Application\nName=CC-Panes Background\nExec=\"{token}\" {LOGIN_STARTUP_ARG}\nTerminal=false\n"
+        "[Desktop Entry]\n# Managed by CC-Panes: {id}\nType=Application\nName={name}\nExec=\"{token}\" {arg}\nTerminal=false\n"
     )
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
-fn sync_file(path: &Path, desired: Option<String>) -> AppResult<()> {
+fn sync_file(entry: &LoginEntry, path: &Path, desired: Option<String>) -> AppResult<()> {
     use std::fs;
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => {
@@ -179,7 +225,7 @@ fn sync_file(path: &Path, desired: Option<String>) -> AppResult<()> {
             if desired.as_ref() == Some(&existing) {
                 return Ok(());
             }
-            let marker = format!("Managed by CC-Panes: {ENTRY_ID}");
+            let marker = format!("Managed by CC-Panes: {}", entry.id);
             if !existing.lines().nth(1).is_some_and(|line| {
                 line == format!("# {marker}") || line == format!("<!-- {marker} -->")
             }) {
@@ -203,27 +249,29 @@ fn sync_file(path: &Path, desired: Option<String>) -> AppResult<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn platform_sync(exe: Option<&str>) -> AppResult<()> {
+fn platform_sync(entry: &LoginEntry, exe: Option<&str>) -> AppResult<()> {
     let home = dirs::home_dir()
         .filter(|p| p.is_absolute())
         .ok_or("Missing user home directory")?;
     let path = home
         .join("Library/LaunchAgents")
-        .join(format!("{ENTRY_ID}.plist"));
-    sync_file(&path, exe.map(launch_agent))
+        .join(format!("{}.plist", entry.id));
+    sync_file(entry, &path, exe.map(|exe| launch_agent(entry, exe)))
 }
 
 #[cfg(target_os = "linux")]
-fn platform_sync(exe: Option<&str>) -> AppResult<()> {
+fn platform_sync(entry: &LoginEntry, exe: Option<&str>) -> AppResult<()> {
     let config = dirs::config_dir()
         .filter(|p| p.is_absolute())
         .ok_or("Missing XDG config directory")?;
-    let path = config.join("autostart").join(format!("{ENTRY_ID}.desktop"));
-    sync_file(&path, exe.map(desktop_entry))
+    let path = config
+        .join("autostart")
+        .join(format!("{}.desktop", entry.id));
+    sync_file(entry, &path, exe.map(|exe| desktop_entry(entry, exe)))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn platform_sync(_: Option<&str>) -> AppResult<()> {
+fn platform_sync(_: &LoginEntry, _: Option<&str>) -> AppResult<()> {
     Err(AppError::from(
         "Login startup is unsupported on this platform",
     ))
@@ -240,12 +288,13 @@ fn windows_app_path(path: &str) -> bool {
 
 #[cfg(any(windows, test))]
 fn sync_run_entry(
+    entry: &LoginEntry,
     current: Option<&str>,
     exe: Option<&str>,
     update: impl FnOnce(Option<&str>) -> AppResult<()>,
 ) -> AppResult<()> {
     if let Some(existing) = current {
-        let suffix = format!("\" {LOGIN_STARTUP_ARG}");
+        let suffix = format!("\" {}", entry.arg);
         let known = existing
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix(&suffix))
@@ -259,7 +308,7 @@ fn sync_run_entry(
             "Unrecognized CC-Panes executable for Windows login",
         ));
     }
-    let desired = exe.map(|path| format!("\"{path}\" {LOGIN_STARTUP_ARG}"));
+    let desired = exe.map(|path| format!("\"{path}\" {}", entry.arg));
     if desired
         .as_ref()
         .is_some_and(|cmd| cmd.encode_utf16().count() >= 260)
@@ -273,7 +322,7 @@ fn sync_run_entry(
 }
 
 #[cfg(windows)]
-fn platform_sync(exe: Option<&str>) -> AppResult<()> {
+fn platform_sync(entry: &LoginEntry, exe: Option<&str>) -> AppResult<()> {
     use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
@@ -281,7 +330,7 @@ fn platform_sync(exe: Option<&str>) -> AppResult<()> {
     };
 
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let name = HSTRING::from(ENTRY_ID);
+    let name = HSTRING::from(entry.id);
     let mut buf = [0u16; 261];
     let mut bytes = std::mem::size_of_val(&buf) as u32;
     // SAFETY: the buffer is writable for exactly 'bytes' bytes and both wide
@@ -306,7 +355,7 @@ fn platform_sync(exe: Option<&str>) -> AppResult<()> {
         }
         err => return Err(std::io::Error::from_raw_os_error(err.0 as i32).into()),
     };
-    sync_run_entry(current.as_deref(), exe, |desired| {
+    sync_run_entry(entry, current.as_deref(), exe, |desired| {
         // SAFETY: only our named value is changed. REG_SZ includes the final
         // UTF-16 NUL in the byte count and the buffer lives through the call.
         let status = unsafe {

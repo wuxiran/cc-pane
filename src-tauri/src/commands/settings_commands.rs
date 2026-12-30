@@ -59,9 +59,9 @@ fn update_settings_blocking(
     service.update_desktop_settings(
         settings,
         background_changes.unwrap_or_default(),
-        |enabled| {
-            login_registration(crate::services::background_startup::sync_login_startup(
-                enabled,
+        |item, enabled| {
+            login_registration(crate::services::background_startup::sync_login_item(
+                item, enabled,
             ))
         },
     )?;

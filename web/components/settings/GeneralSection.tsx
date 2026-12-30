@@ -149,12 +149,15 @@ export default function GeneralSection({
             </Select>
           )}
         />
-        <SettingsSwitchRow
-          id="general-auto-start"
-          title={t("autoStart")}
-          checked={value.autoStart}
-          onCheckedChange={(checked) => update("autoStart", checked)}
-        />
+        {isDesktopRuntime && (
+          <SettingsSwitchRow
+            id="general-auto-start"
+            title={t("autoStart")}
+            description={t("autoStartDesc")}
+            checked={value.autoStart}
+            onCheckedChange={(checked) => update("autoStart", checked)}
+          />
+        )}
         <SettingsSwitchRow
           id="general-close-to-tray"
           title={t("closeToTray")}

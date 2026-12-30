@@ -293,7 +293,7 @@ pub use session_restore_service::{
     write_session_checkpoint, write_session_output, SessionRestoreService,
 };
 pub use session_state_machine::{SessionStateMachine, StateTransition, TransitionListener};
-pub use settings_service::SettingsService;
+pub use settings_service::{LoginItem, SettingsService};
 pub use shared_mcp_service::{AgentMcpServer, SharedMcpService};
 pub use skill_library_service::SkillLibraryService;
 pub use skill_service::SkillService;

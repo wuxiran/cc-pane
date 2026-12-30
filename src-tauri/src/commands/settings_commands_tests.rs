@@ -7,7 +7,7 @@ fn login_startup_error_code_survives_into_the_serialized_command_error() {
     let service = SettingsService::new_with_config_path(dir.path().join("config.toml"));
     let enable = serde_json::from_str(r#"{"loginStartup":true}"#).unwrap();
     let error = service
-        .update_desktop_settings(service.get_settings(), enable, |_| {
+        .update_desktop_settings(service.get_settings(), enable, |_, _| {
             login_registration(Err(cc_panes_core::utils::AppError::coded(
                 "LOGIN_STARTUP_NONDEFAULT_PROFILE",
                 "custom profile",
