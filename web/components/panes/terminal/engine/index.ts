@@ -9,6 +9,7 @@ import type {
   TerminalEngineCreateOptions,
   TerminalEngineKind,
 } from "./types";
+import { GHOSTTY_ENGINE_ENABLED } from "./engineAvailability";
 import { loadXtermRuntime } from "./xterm/xtermRuntime";
 
 export type * from "./types";
@@ -57,7 +58,8 @@ export async function loadPreferredTerminalEngineFactory(
   preferred: unknown,
   onFallback: (kind: TerminalEngineKind, error: unknown) => void,
 ): Promise<TerminalEngineFactory> {
-  const kind = isTerminalEngineKind(preferred) ? preferred : DEFAULT_TERMINAL_ENGINE_KIND;
+  const requested = isTerminalEngineKind(preferred) ? preferred : DEFAULT_TERMINAL_ENGINE_KIND;
+  const kind = requested === "ghostty" && !GHOSTTY_ENGINE_ENABLED ? DEFAULT_TERMINAL_ENGINE_KIND : requested;
   if (kind === DEFAULT_TERMINAL_ENGINE_KIND) return loadTerminalEngineFactory(kind);
   try {
     return await loadTerminalEngineFactory(kind);

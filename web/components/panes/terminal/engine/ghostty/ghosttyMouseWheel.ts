@@ -1,7 +1,6 @@
-// 鼠标滚轮 → 应用鼠标上报。ghostty-web 0.4.0 不向应用转发任何鼠标事件：备用屏里
-// 滚轮被硬翻成方向键（Claude Code / Codex 输入框里会变成翻历史），开启了鼠标跟踪的
-// TUI 也收不到滚轮。这里在应用开启鼠标跟踪（DECSET 1000/1002/1003）时改发标准
-// 滚轮上报；未开启时返回 null，交回 ghostty-web 默认行为（主屏滚回滚区）。
+// 鼠标滚轮 → 应用鼠标上报（DECSET 1000/1002/1003）。ghostty-web 自带的上报每个 DOM 事件
+// 只报一格，滚轮鼠标在 TUI 里会滚得很慢；这里按滚动幅度一次报多格。应用没开鼠标跟踪时
+// 返回 null，交回 ghostty-web（主屏滚回滚区，备用屏转方向键）。
 
 /** DEC 私有模式查询（ghostty-web wasmTerm.getMode(mode, false) 的形状）。 */
 export type DecModeQuery = (mode: number) => boolean;

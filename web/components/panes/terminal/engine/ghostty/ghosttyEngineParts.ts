@@ -1,5 +1,5 @@
 // GhosttyEngine 的小零件：事件发射器、运行期选项映射、无 GPU 的渲染器控制器。
-import type { ITheme, Terminal } from "ghostty-web";
+import type { Terminal } from "ghostty-web";
 import type {
   TerminalDisposable,
   TerminalEngineOptions,
@@ -35,29 +35,22 @@ type OptionKey = keyof TerminalEngineOptions;
 
 /**
  * 运行期选项：逐键赋值即生效（TerminalEngine 契约）。
- *   - fontSize / fontFamily / cursorStyle / cursorBlink / disableStdin：转给 ghostty-web 的
- *     options 代理（它自己会重测量字体 / 改光标）；
- *   - theme：额外调 renderer.setTheme。已知限制：ANSI 调色板与默认前景 / 背景在构造期
- *     写进 WASM，已输出的内容颜色不会跟着变（新建终端才完全生效）；
- *   - scrollback / allowTransparency：libghostty-vt 不支持运行期修改，只记账。
+ *   - 其余各项转给 ghostty-web 的 options 代理，立即生效（含主题与回滚行数）；
+ *   - allowTransparency：构造期选项，只记账。
  */
 export function createGhosttyEngineOptions(term: Terminal): TerminalEngineOptions {
   const local: TerminalEngineOptions = {};
-  const forwarded = new Set<OptionKey>(["fontSize", "fontFamily", "cursorStyle", "cursorBlink", "disableStdin"]);
+  const forwarded = new Set<OptionKey>([
+    "fontSize", "fontFamily", "cursorStyle", "cursorBlink", "disableStdin", "theme", "scrollback",
+  ]);
   return new Proxy(local, {
     get(target, key: string) {
       if (forwarded.has(key as OptionKey)) return (term.options as Record<string, unknown>)[key];
-      if (key === "theme") return target.theme ?? term.options.theme;
       return (target as Record<string, unknown>)[key];
     },
     set(target, key: string, value: unknown) {
       if (forwarded.has(key as OptionKey)) {
         (term.options as Record<string, unknown>)[key] = value;
-        return true;
-      }
-      if (key === "theme") {
-        target.theme = value as TerminalEngineOptions["theme"];
-        term.renderer?.setTheme(value as ITheme);
         return true;
       }
       (target as Record<string, unknown>)[key] = value;

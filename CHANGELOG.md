@@ -6,6 +6,9 @@
 
 ## 0.14.0 - Unreleased
 
+### Changed
+- **The experimental ghostty terminal engine is switched off for now.** Its core can loop forever after a terminal changes width, freezing the whole window. If you had chosen ghostty, new terminals use xterm instead; the core has been replaced with a fixed version, and the engine will return once that has proven itself in real use.
+
 ### Fixed
 - Resuming Claude tabs after switching launchers (for example rec to qlaude) no longer fails with "No conversation found": the conversation is copied from the old config directory into the one the current launcher reads.
 - Disk cleanup protects registered projects in all folders and skips dependency folders with nested Git repositories or unreadable subfolders.
@@ -17,6 +20,7 @@
 - Cargo targets without a cache tag now report successful cleanup.
 - Disk scans skip UNC projects before probing for Git worktrees.
 - The old cache cleanup dialog warns about newer labels that still depend on old snapshots.
+- In-app updates finish downloading before stopping the terminal daemon, so terminals keep working during the download and a failed download no longer interrupts sessions.
 
 ## 0.13.13 - 2026-12-24
 
