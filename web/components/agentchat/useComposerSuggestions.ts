@@ -10,6 +10,7 @@ import { skillService } from "@/services/skillService";
 import { handleErrorSilent } from "@/utils/errorHandler";
 import { useBotAskStore, type BotMention } from "@/stores/useBotAskStore";
 import { ensureBotDirectory } from "./botAskActions";
+import { isSideCommand, sideSuggestions } from "./sideCommand";
 import { matchBots, matchEngines, mentionToken } from "./botMentions";
 
 export type SuggestionKind = "command" | "file" | "skill" | "bot" | "engine";
@@ -149,16 +150,17 @@ export function useComposerSuggestions({
     if (dismissed) return [];
     if (slashQuery !== null) {
       const query = slashQuery.toLowerCase();
-      return availableCommands
-        .filter((command) => command.name.toLowerCase().startsWith(query))
-        .slice(0, MAX_ITEMS)
-        .map((command) => ({
+      const side = sideSuggestions(query);
+      return [...availableCommands
+        .filter((command) => command.name.toLowerCase().startsWith(query) && !isSideCommand(`/${command.name}`))
+        .slice(0, MAX_ITEMS - side.length)
+        .map<ComposerSuggestion>((command) => ({
           key: `command:${command.name}`,
           kind: "command",
           label: `/${command.name}`,
           detail: command.description,
           nextDraft: `/${command.name} `,
-        }));
+        })), ...side];
     }
     if (mentionQuery !== null) {
       const insert = (token: string) => replaceTail(draft, mentionQuery, "@", `@${token} `);

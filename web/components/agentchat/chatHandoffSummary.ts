@@ -11,6 +11,8 @@ export const HANDOFF_MAX_FILES = 50;
 export interface HandoffSummaryOptions {
   fromLabel: string;
   toLabel: string;
+  /** 代替默认的「已交接给你」说明（侧边对话不是交接）。 */
+  intro?: string;
   /** 整段上限（含说明与文件列表）。 */
   maxChars?: number;
   /** 单条消息截断长度。 */
@@ -75,7 +77,7 @@ export function buildHandoffSummary(items: readonly AgentChatItem[], options: Ha
 
   const header = [
     "<handoff_context>",
-    `This conversation was previously handled by ${options.fromLabel} and has been handed off to you (${options.toLabel}).`,
+    options.intro ?? `This conversation was previously handled by ${options.fromLabel} and has been handed off to you (${options.toLabel}).`,
     "Below is a deterministic excerpt of the earlier conversation for context only. Do not reply to it directly;",
     "answer the user's new message that follows this block.",
   ].join("\n");

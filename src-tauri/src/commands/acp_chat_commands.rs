@@ -21,6 +21,7 @@ use cc_panes_core::utils::AppPaths;
 pub(super) mod daemon;
 pub(crate) use daemon::{AcpSubscriptions, StartupHostMode};
 mod dsh;
+mod fork_gate;
 use cc_panes_api::acp_bridge_routes::{CreateChatBody, DesktopAction};
 mod launch;
 
@@ -685,6 +686,7 @@ pub async fn fork_acp_chat(
     source_chat_id: String,
     chat_id: String,
     cwd: String,
+    allow_generating: Option<bool>,
 ) -> AppResult<AcpChatSnapshot> {
     if source_chat_id == chat_id || service.snapshot(&chat_id).await.is_some() {
         return Err(AppError::coded(
@@ -695,11 +697,11 @@ pub async fn fork_acp_chat(
     let source = get_acp_chat(app.clone(), service.clone(), source_chat_id)
         .await?
         .ok_or_else(|| AppError::from("Source chat is unavailable"))?;
-    if !matches!(source.phase, crate::services::AcpChatPhase::Ready) {
-        return Err(AppError::from(
-            "Wait for the source chat to finish its turn before forking",
-        ));
-    }
+    fork_gate::check(
+        source.phase,
+        &source.engine_id,
+        allow_generating.unwrap_or(false),
+    )?;
     let session_id = source
         .acp_session_id
         .ok_or_else(|| AppError::from("Source conversation has no session ID"))?;

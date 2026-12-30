@@ -33,6 +33,8 @@ import { selectMentions, useBotAskStore } from "@/stores/useBotAskStore";
 import { buildBotAskText, mentionTokens, resolveBotRoute } from "./botMentions";
 import { askBot } from "./botAskActions";
 import BotAskCards from "./BotAskCards";
+import { isSideCommand, submitSideCommand } from "./sideChat";
+import SideChatStatus from "./SideChatStatus";
 import type { OpenChatAttachment } from "./useChatFileActions";
 
 export interface ChatComposerProps {
@@ -156,7 +158,7 @@ export default function ChatComposer({
   // `@Bot` / `@引擎`：选中补全时记下结构化提及；草稿含提及时整条交给 Bot，不发给当前会话。
   const mentions = useBotAskStore(selectMentions(chatId));
   const knownBots = useBotAskStore((state) => state.bots);
-  const botRoute = useMemo(() => resolveBotRoute(draft.trim(), mentions, knownBots), [draft, mentions, knownBots]);
+  const botRoute = useMemo(() => isSideCommand(draft) ? null : resolveBotRoute(draft.trim(), mentions, knownBots), [draft, mentions, knownBots]);
   const pickSuggestion = useCallback((item: ComposerSuggestion) => {
     setDraft(item.nextDraft);
     if (item.mention) useBotAskStore.getState().addMention(chatId, item.mention);
@@ -192,6 +194,7 @@ export default function ChatComposer({
 
   /** 空闲时直接发；生成中排队，`steer` 则插进当前回合。 */
   const send = useCallback((steer = false) => {
+    if (submitSideCommand({ chatId, cwd, draftToken, draft, attachments, excluded: mentionTokens(mentions, knownBots) })) return;
     if (botRoute) {
       sendToBot();
       return;
@@ -220,7 +223,8 @@ export default function ChatComposer({
     (direction: -1 | 1) => {
       const history = useAgentChatDraftStore.getState().drafts[chatId]?.sentHistory ?? [];
       if (history.length === 0) return false;
-      const current = historyIndexRef.current;
+      // 引用、语音会在外部改草稿：和历史对不上就不算在翻历史，免得一按 ↓ 冲掉。
+      const current = historyIndexRef.current !== null && history[historyIndexRef.current] === draft ? historyIndexRef.current : null;
       let next: number | null;
       if (direction === -1) {
         next = current === null ? history.length - 1 : Math.max(0, current - 1);
@@ -235,7 +239,7 @@ export default function ChatComposer({
       setDraft(next === null ? "" : history[next]);
       return true;
     },
-    [chatId, setDraft],
+    [chatId, draft, setDraft],
   );
 
   const cancel = useCallback(() => {
@@ -274,6 +278,7 @@ export default function ChatComposer({
     <div ref={hostRef} className={look.host} data-composer-look={compact ? "compact" : "pane"}>
       <div className={look.column}>
         <BotAskCards chatId={chatId} cwd={cwd} />
+        <SideChatStatus chatId={chatId} />
         {header}
         <ChatQueueList chatId={chatId} cwd={cwd} generating={generating} />
         <ComposerSuggestionMenu

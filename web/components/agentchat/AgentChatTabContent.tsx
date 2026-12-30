@@ -37,7 +37,8 @@ import { groupChatItems, type ChatTurn } from "./chatTurns";
 import { useChatTurnWindow } from "./useChatTurnWindow";
 import EnginePicker from "./EnginePicker";
 import CodexMenuItems from "./CodexMenuItems";
-import ChatSelectionHandoff from "./ChatSelectionHandoff";
+import ChatSelectionToolbar from "./ChatSelectionToolbar";
+import SideChatBar from "./SideChatBar";
 import { lastAssistantReply } from "./codexHandoffPrompt";
 import { useTranscriptSelection } from "./useTranscriptSelection";
 import { codexHandoffWorkspace } from "@/lib/codexIntegration";
@@ -93,9 +94,9 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
     [tab.id],
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  // 选中 transcript 文字 → 浮出「交给 Codex 桌面」；「…」菜单入口同样带上选区。
+  // 选中 transcript 文字 → 浮出引用 / 侧边对话 / 交给 Codex；「…」菜单入口同样带上选区。
   const selectionHandoffCwd = !remote && isTauriRuntime() ? codexHandoffWorkspace(tab, effectiveCwd) : null;
-  const transcriptSelection = useTranscriptSelection(scrollRef, Boolean(selectionHandoffCwd));
+  const transcriptSelection = useTranscriptSelection(scrollRef);
   // 工具卡全局展开/折叠信号（seq 递增触发，各卡自行响应）。
   const [toolFold, setToolFold] = useState<{ seq: number; expanded: boolean }>({
     seq: 0,
@@ -362,6 +363,7 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
           onExport={copyMarkdown}
         />
       ) : null}
+      <SideChatBar chatId={tab.id} />
       <div className="relative flex-1 overflow-hidden">
         {!compact && <ChatTimelineNavigation
           key={timelineKey}
@@ -425,12 +427,10 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
             ) : null}
           </div>
         </div>
-        <ChatSelectionHandoff
-          anchor={transcriptSelection.anchor}
-          onHandoff={(selection) => {
-            transcriptSelection.dismiss();
-            if (selectionHandoffCwd) setHandoff({ cwd: selectionHandoffCwd, selection, lastReply: lastAssistantReply(items ?? []) });
-          }}
+        <ChatSelectionToolbar
+          chatId={tab.id} cwd={effectiveCwd} compact={compact} canCompose={!ended}
+          anchor={transcriptSelection.anchor} onDismiss={transcriptSelection.dismiss}
+          onHandoff={selectionHandoffCwd ? (selection) => setHandoff({ cwd: selectionHandoffCwd, selection, lastReply: lastAssistantReply(items ?? []) }) : undefined}
         />
         {!atBottom ? (
           <button
