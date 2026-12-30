@@ -208,8 +208,9 @@ export const agentChatService = {
   installRegistryAgent: installAcpRegistryAgent,
   uninstallRegistryAgent: uninstallAcpRegistryAgent,
   start: startAcpChat,
-  fork: (sourceChatId: string, chatId: string, cwd: string): Promise<AcpChatSnapshot> =>
-    call("fork_acp_chat", { sourceChatId, chatId, cwd }),
+  /** allowGenerating：源会话还在生成也分叉（侧边对话）；引擎不支持时报 ACP_FORK_BUSY。 */
+  fork: (sourceChatId: string, chatId: string, cwd: string, allowGenerating = false): Promise<AcpChatSnapshot> =>
+    call("fork_acp_chat", { sourceChatId, chatId, cwd, allowGenerating }),
   prompt: promptAcpChat,
   steer: steerAcpChat,
   cancel: cancelAcpChat,

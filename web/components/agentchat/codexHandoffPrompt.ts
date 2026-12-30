@@ -15,7 +15,7 @@ export function isHandoffPromptValid(prompt: string): boolean {
   return prompt.trim().length > 0 && utf8Bytes(prompt) <= CODEX_HANDOFF_MAX_BYTES;
 }
 
-function quoteLines(text: string): string {
+export function quoteLines(text: string): string {
   return text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
 }
 

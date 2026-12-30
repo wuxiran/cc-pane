@@ -5,6 +5,7 @@ import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { useChatQueueStore, type QueuedChatMessage } from "@/stores/useChatQueueStore";
 import { buildPromptBlocks } from "./chatPrompt";
 import { sendQueuedNow } from "./chatQueue";
+import { isSideCommand } from "./sideCommand";
 
 const TEXT_BUTTON = "shrink-0 rounded-md px-2 py-0.5 text-[var(--app-text-secondary)] transition-colors hover:bg-[var(--app-hover)] hover:text-[var(--app-text-primary)] disabled:pointer-events-none disabled:opacity-40";
 
@@ -12,7 +13,8 @@ function QueueEditor({ chatId, cwd, message, text }: { chatId: string; cwd: stri
   const { t } = useTranslation("panes");
   const store = useChatQueueStore.getState();
   const attachments = message.prompt.attachments ?? [];
-  const canSave = Boolean(text.trim()) || attachments.length > 0;
+  // `/side` 只在输入框里生效，不能混进排队消息发给 agent。
+  const canSave = (Boolean(text.trim()) || attachments.length > 0) && !isSideCommand(text);
   const save = () => {
     if (!canSave) return;
     const next = text.trim();

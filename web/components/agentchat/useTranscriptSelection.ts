@@ -25,19 +25,27 @@ function anchorFor(root: HTMLElement, text: string): TranscriptSelectionAnchor {
   return { text, top, left };
 }
 
+function selectionVisible(root: HTMLElement): boolean {
+  const range = window.getSelection()?.getRangeAt(0);
+  if (!range || typeof range.getBoundingClientRect !== "function") return true;
+  const rect = range.getBoundingClientRect();
+  const host = root.getBoundingClientRect();
+  return rect.bottom >= host.top && rect.top <= host.bottom;
+}
+
 /**
  * 跟踪 Agent Chat transcript 里的文本选区：
- * - anchor：鼠标/键盘选完后在选区附近浮出「交给 Codex 桌面」用的位置；
+ * - anchor：鼠标/键盘选完后在选区附近浮出工具条的位置；
  * - captureForMenu：「…」菜单打开会抢焦点，按下菜单触发器那一刻先快照选区。
  */
-export function useTranscriptSelection(scrollRef: RefObject<HTMLElement | null>, enabled: boolean) {
+export function useTranscriptSelection(scrollRef: RefObject<HTMLElement | null>) {
   const [anchor, setAnchor] = useState<TranscriptSelectionAnchor | null>(null);
   const menuSnapshot = useRef("");
 
   useEffect(() => {
     const refresh = () => {
       const root = scrollRef.current;
-      const text = enabled ? readTranscriptSelection(root) : "";
+      const text = readTranscriptSelection(root);
       setAnchor(text && root ? anchorFor(root, text) : null);
     };
     // 选区在 mouseup 之后才定型，延一拍再读。
@@ -51,7 +59,13 @@ export function useTranscriptSelection(scrollRef: RefObject<HTMLElement | null>,
       else if (!target?.closest('[role="menu"]')) menuSnapshot.current = "";
     };
     const onScroll = (event: Event) => {
-      if (event.target === scrollRef.current) setAnchor(null);
+      const root = scrollRef.current;
+      if (!root || event.target !== root) return;
+      // 生成中会一直自动滚到底：跟着选区走，滚出可视区才收起。
+      setAnchor((previous) => {
+        const text = previous && readTranscriptSelection(root);
+        return text && selectionVisible(root) ? anchorFor(root, text) : null;
+      });
     };
     document.addEventListener("mouseup", settle);
     document.addEventListener("keyup", settle);
@@ -65,7 +79,7 @@ export function useTranscriptSelection(scrollRef: RefObject<HTMLElement | null>,
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("scroll", onScroll, true);
     };
-  }, [scrollRef, enabled]);
+  }, [scrollRef]);
 
   const captureForMenu = useCallback(
     () => readTranscriptSelection(scrollRef.current) || menuSnapshot.current,
