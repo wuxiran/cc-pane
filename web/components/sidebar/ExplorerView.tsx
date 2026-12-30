@@ -9,7 +9,8 @@ import { useTranslation } from "react-i18next";
 import { Search } from "lucide-react";
 import { useRowTypeAhead } from "@/hooks/useTypeAhead";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import RemoteWorkspaceSections from "./RemoteWorkspaceSections";
+import RemoteWorkspaceSection from "./RemoteWorkspaceSection";
+import { useSelectedWorkspaceDevice } from "./WorkspaceDeviceSwitcher";
 import WorkspaceTree from "@/components/sidebar/WorkspaceTree";
 import RecentSessionsSection from "@/components/sidebar/RecentSessionsSection";
 import TaskBoardView from "@/components/sidebar/TaskBoardView";
@@ -31,6 +32,7 @@ export default function ExplorerView({ onOpenTerminal }: ExplorerViewProps) {
   const mode = useExplorerSectionsStore((s) => s.explorerMode);
   const setMode = useExplorerSectionsStore((s) => s.setExplorerMode);
   const tasks = mode === "tasks";
+  const device = useSelectedWorkspaceDevice(!tasks);
 
   return (
     <section aria-label={t("explorer.title")} className="flex h-full flex-col">
@@ -71,8 +73,11 @@ export default function ExplorerView({ onOpenTerminal }: ExplorerViewProps) {
         onKeyDown={onTreeTypeAhead}
         style={tasks ? { display: "none" } : undefined}
       >
-        <WorkspaceTree onOpenTerminal={onOpenTerminal} />
-        <RemoteWorkspaceSections active={!tasks} />
+        {/* 看其他电脑时本机树只隐藏不卸载：对话框状态挂在树里 */}
+        <div style={device ? { display: "none" } : undefined}>
+          <WorkspaceTree onOpenTerminal={onOpenTerminal} />
+        </div>
+        {device && <RemoteWorkspaceSection key={device.id} device={device} active={!tasks} />}
       </div>
 
       {/* 下半部分：最近的会话（点一下恢复，悬浮看详情） */}
