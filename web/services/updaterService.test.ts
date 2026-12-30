@@ -42,7 +42,8 @@ function createUpdate(overrides: Record<string, unknown> = {}) {
   return {
     version: "1.2.3",
     body: "release notes",
-    downloadAndInstall: vi.fn(() => Promise.resolve()),
+    download: vi.fn(() => Promise.resolve()),
+    install: vi.fn(() => Promise.resolve()),
     ...overrides,
   };
 }
@@ -177,7 +178,8 @@ describe("updaterService", () => {
 
       await checkForAppUpdates(true);
 
-      expect(update.downloadAndInstall).toHaveBeenCalled();
+      expect(update.download).toHaveBeenCalled();
+      expect(update.install).toHaveBeenCalled();
       expect(relaunch).toHaveBeenCalled();
     });
 
@@ -188,7 +190,8 @@ describe("updaterService", () => {
 
       await checkForAppUpdates(true);
 
-      expect(update.downloadAndInstall).not.toHaveBeenCalled();
+      expect(update.download).not.toHaveBeenCalled();
+      expect(update.install).not.toHaveBeenCalled();
       expect(relaunch).not.toHaveBeenCalled();
     });
 
@@ -233,7 +236,8 @@ describe("updaterService", () => {
 
       await triggerUpdate();
 
-      expect(update.downloadAndInstall).toHaveBeenCalled();
+      expect(update.download).toHaveBeenCalled();
+      expect(update.install).toHaveBeenCalled();
       expect(relaunch).toHaveBeenCalled();
     });
 
@@ -292,7 +296,8 @@ describe("updaterService", () => {
       expect(state.update).toBe(update);
       expect(state.busy).toBe(false);
       expect(askMock).not.toHaveBeenCalled();
-      expect(update.downloadAndInstall).not.toHaveBeenCalled();
+      expect(update.download).not.toHaveBeenCalled();
+      expect(update.install).not.toHaveBeenCalled();
 
       state.close();
       await expect(pending).resolves.toBeUndefined();
@@ -325,7 +330,7 @@ describe("updaterService", () => {
 
   describe("downloadAndInstallUpdate", () => {
     it("报告真实累计下载进度并在安装前停止后台服务", async () => {
-      const downloadAndInstall = vi.fn(async (onProgress: (event: unknown) => void) => {
+      const download = vi.fn(async (onProgress: (event: unknown) => void) => {
         onProgress({ event: "Started", data: { contentLength: 100 } });
         onProgress({ event: "Progress", data: { chunkLength: 40 } });
         onProgress({ event: "Progress", data: { chunkLength: 60 } });
@@ -333,7 +338,7 @@ describe("updaterService", () => {
       });
       const progress = vi.fn();
 
-      await downloadAndInstallUpdate(createUpdate({ downloadAndInstall }) as never, progress);
+      await downloadAndInstallUpdate(createUpdate({ download }) as never, progress);
 
       expect(stopWebAccessMock).toHaveBeenCalledOnce();
       expect(stopTerminalDaemonMock).toHaveBeenCalledOnce();
@@ -349,6 +354,39 @@ describe("updaterService", () => {
       // 安装完成、重启前再报一次，弹框据此显示「正在重启」
       expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "relaunching" }));
       expect(relaunch).toHaveBeenCalledOnce();
+    });
+
+    it("下载期间不停后台服务，下载完成后、安装前才停", async () => {
+      let finishDownload!: () => void;
+      const update = createUpdate({
+        download: vi.fn(() => new Promise<void>((resolve) => { finishDownload = resolve; })),
+      });
+
+      const done = downloadAndInstallUpdate(update as never);
+      await vi.waitFor(() => expect(update.download).toHaveBeenCalledOnce());
+      expect(stopWebAccessMock).not.toHaveBeenCalled();
+      expect(stopTerminalDaemonMock).not.toHaveBeenCalled();
+
+      finishDownload();
+      await done;
+
+      const installOrder = update.install.mock.invocationCallOrder[0];
+      expect(stopWebAccessMock.mock.invocationCallOrder[0]).toBeLessThan(installOrder);
+      expect(stopTerminalDaemonMock.mock.invocationCallOrder[0]).toBeLessThan(installOrder);
+      expect(relaunch).toHaveBeenCalledOnce();
+    });
+
+    it("下载失败时保留后台服务和会话，不安装也不重启", async () => {
+      const update = createUpdate({
+        download: vi.fn(() => Promise.reject(new Error("request timed out"))),
+      });
+
+      await expect(downloadAndInstallUpdate(update as never)).rejects.toThrow("request timed out");
+
+      expect(stopWebAccessMock).not.toHaveBeenCalled();
+      expect(stopTerminalDaemonMock).not.toHaveBeenCalled();
+      expect(update.install).not.toHaveBeenCalled();
+      expect(relaunch).not.toHaveBeenCalled();
     });
 
     it("为中英文返回可读网络错误提示", () => {
