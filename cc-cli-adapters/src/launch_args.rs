@@ -101,6 +101,8 @@ pub struct LaunchArgsInput<'a> {
     pub mcp_config_path: Option<String>,
     /// Claude：只用 `--mcp-config` 里的 server。
     pub isolate_mcp: bool,
+    /// Claude：项目是远程工作空间的占位目录，换掉碰本机文件 / 命令的内置工具。
+    pub remote_workspace: bool,
     /// Gemini：本次允许连接的 server 名（逗号分隔）；None = 不限制。
     pub allowed_mcp_servers: Option<String>,
     /// Codex：MCP 注入的 `-c` 片段（端点随运行时不同，由调用方生成）。
@@ -133,6 +135,7 @@ impl<'a> LaunchArgsInput<'a> {
             settings_path: None,
             mcp_config_path: None,
             isolate_mcp: false,
+            remote_workspace: false,
             allowed_mcp_servers: None,
             mcp_args: Vec::new(),
             mcp_isolation_args: Vec::new(),

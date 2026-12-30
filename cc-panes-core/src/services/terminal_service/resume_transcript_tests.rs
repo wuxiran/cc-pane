@@ -50,3 +50,21 @@ fn blank_values_count_as_unset() {
     );
     assert_eq!(dir, Some(PathBuf::from("/home/me/.claude")));
 }
+
+#[test]
+fn wrapper_resumes_by_path_and_falls_back_to_the_id() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("projects").join("-repo");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("abc.jsonl");
+    std::fs::write(&file, "{}").unwrap();
+    let roots = [home.path().join("projects")];
+
+    let mut args = vec!["--resume".to_string(), "abc".to_string()];
+    assert!(resume_wrapper_by_path(&mut args, "abc", None, &roots));
+    assert_eq!(args[1], file.to_str().unwrap());
+
+    let mut args = vec!["--resume".to_string(), "gone".to_string()];
+    assert!(!resume_wrapper_by_path(&mut args, "gone", None, &roots));
+    assert_eq!(args[1], "gone");
+}

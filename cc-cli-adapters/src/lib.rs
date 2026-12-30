@@ -9,7 +9,7 @@
 mod session_fork;
 pub use session_fork::{
     fork_source, is_valid_fork_session_id, push_claude_session_args, push_codex_session_args,
-    supports_session_fork,
+    resume_claude_by_transcript, supports_session_fork,
 };
 
 mod antigravity;
@@ -53,6 +53,7 @@ pub mod project_mcp_dialects;
 pub mod project_mcp_files;
 mod project_skill_leases;
 pub mod project_skills;
+pub mod remote_workspace;
 mod resume_id;
 pub use resume_id::{
     resume_id_strategy_for, resume_needs_local_transcript_for, ResumeIdRuntimes, ResumeIdStrategy,

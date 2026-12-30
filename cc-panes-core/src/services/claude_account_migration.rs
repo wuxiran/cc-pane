@@ -337,6 +337,22 @@ pub fn ensure_resume_transcript(
     }
 }
 
+/// 这个会话最新的一份 transcript（`hint` + `roots` 里按修改时间取最新）；找不到或 id 不合法为 `None`。
+pub fn newest_transcript(
+    resume_id: &str,
+    hint: Option<&Path>,
+    roots: &[PathBuf],
+) -> Option<PathBuf> {
+    let resume_id = resume_id.trim();
+    if !is_safe_component(resume_id) {
+        return None;
+    }
+    hint.and_then(|hint| validated_hint(hint, resume_id))
+        .into_iter()
+        .chain(transcript_candidates(roots, resume_id, Path::new("")))
+        .max_by_key(|path| modified(path))
+}
+
 /// 本机查找用的 `projects/` 根：进程环境、`~/.claude`、额外账号目录、登录账号。
 pub fn lookup_projects_roots() -> Vec<PathBuf> {
     store("claude")

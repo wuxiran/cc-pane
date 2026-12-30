@@ -835,6 +835,14 @@
       "uncertain": "无法确认审批结果。请刷新核实，避免重复提交。"
     },
     "localWorkspaces": "本机工作空间",
+    "localClaude": {
+      "open": "用本机 Claude 打开",
+      "needsSsh": "用本机 Claude 打开（需先添加这台电脑的 SSH 主机）",
+      "choose": "选择供应商与账号…",
+      "directory": "远程目录",
+      "directoryPlaceholder": "如 D:\\work\\app 或 ~/app",
+      "directoryHint": "也可以经 SSH 用本机 Claude 打开目录："
+    },
     "thisComputer": "本机",
     "switchDevice": "切换电脑",
     "launchProject": "在 {{name}} 新建会话",

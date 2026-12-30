@@ -13,12 +13,18 @@ vi.mock("@/services/apiClient", async (importOriginal) => {
   };
 });
 
+const confirmMock = vi.hoisted(() => vi.fn());
+vi.mock("@/services/nativeDialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/nativeDialog")>()),
+  nativeConfirm: confirmMock,
+}));
+
 import { terminalService } from "@/services";
 import { usePanesStore } from "@/stores/usePanesStore";
 import { createPanel } from "@/lib/paneTree";
 import { resetTestDataCounter } from "@/test/utils/testData";
 import type { Panel, TerminalPaneLeaf } from "@/types";
-import { relaunchClaudeTerminals } from "./relaunchClaudeTerminals";
+import { relaunchClaudeTerminals, switchClaudeLaunchProfile } from "./relaunchClaudeTerminals";
 
 function addClaudeTerminal(sessionId: string, resumeId?: string) {
   const paneId = usePanesStore.getState().rootPane.id;
@@ -104,5 +110,54 @@ describe("relaunchClaudeTerminals", () => {
     expect(leafOf(okTab).launchAttempt).toBe(1);
     expect(leafOf(failTab).sessionId).toBe("s-2");
     expect(leafOf(failTab).restoring).toBe(false);
+  });
+
+  describe("switchClaudeLaunchProfile", () => {
+    const profile = { id: "p-new", name: "新配置" };
+
+    function withOldAccount(tabId: string) {
+      usePanesStore.setState((state) => {
+        const leaf = (state.rootPane as Panel).tabs.find((tab) => tab.id === tabId)!.terminalRootPane!;
+        if (leaf.type !== "leaf") throw new Error("expected leaf");
+        leaf.launchProfileId = "p-old";
+        leaf.providerId = "provider-old";
+        leaf.providerAccountId = "account-old";
+      });
+    }
+
+    it("换上新配置、清掉旧账号并保留 resumeId 原位重开", async () => {
+      const tabId = addClaudeTerminal("s-1", "r-1");
+      withOldAccount(tabId);
+      confirmMock.mockResolvedValue(true);
+      const kill = vi.spyOn(terminalService, "killSession").mockResolvedValue(undefined);
+
+      await switchClaudeLaunchProfile(tabId, profile);
+
+      expect(kill).toHaveBeenCalledWith("s-1", "relaunch");
+      expect(leafOf(tabId)).toMatchObject({ launchProfileId: "p-new", resumeId: "r-1", launchAttempt: 1, sessionId: null });
+      expect(leafOf(tabId).providerId).toBeUndefined();
+      expect(leafOf(tabId).providerAccountId).toBeUndefined();
+      expect(prepareMock).not.toHaveBeenCalled();
+    });
+
+    it("kill 失败时原会话和原配置都不变", async () => {
+      const tabId = addClaudeTerminal("s-1", "r-1");
+      withOldAccount(tabId);
+      confirmMock.mockResolvedValue(true);
+      vi.spyOn(terminalService, "killSession").mockRejectedValue(new Error("kill failed"));
+
+      await switchClaudeLaunchProfile(tabId, profile);
+
+      expect(leafOf(tabId)).toMatchObject({ launchProfileId: "p-old", providerId: "provider-old", sessionId: "s-1" });
+    });
+
+    it("取消确认，或还没有可续接的对话时，不关会话", async () => {
+      const kill = vi.spyOn(terminalService, "killSession").mockResolvedValue(undefined);
+      confirmMock.mockResolvedValue(false);
+      await switchClaudeLaunchProfile(addClaudeTerminal("s-1", "r-1"), profile);
+      confirmMock.mockResolvedValue(true);
+      await switchClaudeLaunchProfile(addClaudeTerminal("s-2"), profile);
+      expect(kill).not.toHaveBeenCalled();
+    });
   });
 });
