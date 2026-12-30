@@ -6,11 +6,15 @@
 
 ## 0.14.0 - Unreleased
 
+### Added
+- Antigravity (`agy`) can now be dispatched as a worker: another session can start it with a task, and it reports back and wakes that session when done. The first time it runs in a folder, `agy` still asks whether you trust it, and the task waits for your answer.
+
 ### Changed
 - The terminal status bar shows what each session was actually launched with: the launcher and the config directory it uses. Hover for the full paths.
 - **The experimental ghostty terminal engine is switched off for now.** Its core can loop forever after a terminal changes width, freezing the whole window. If you had chosen ghostty, new terminals use xterm instead; the core has been replaced with a fixed version, and the engine will return once that has proven itself in real use.
 
 ### Fixed
+- The first Antigravity session in a folder no longer saves project files into a temporary CC-Panes folder. Until you trust the folder, that session runs without CC-Panes' built-in skills, system prompt and resume tracking.
 - Resuming Claude tabs after switching launchers no longer fails with "No conversation found": the conversation is copied from the old config directory into the one the current launcher reads.
 - Disk cleanup protects registered projects in all folders and skips dependency folders with nested Git repositories or unreadable subfolders.
 - Turning off remote callers blocks existing guest grants even on all-interface listeners.

@@ -19,7 +19,7 @@ project_hooks、resume、system_prompt、verbose）只在本机运行时生效**
 | supports_resume | ✅ | `--conversation <id>`，id 来自 SessionStart hook 的 `conversationId` | 续接后模型记得上一轮内容 |
 | supports_system_prompt | ✅ | SessionStart hook 输出 `injectSteps[].systemMessage` | `-p`、交互、续接会话里模型都照做了注入的标记指令 |
 | supports_verbose_option | ✅ | `--settings {"verbosity":"high"}`，与密钥账号的 settings 合成一个参数 | `/config` 里 Verbosity 随之变为 high，不传为 medium |
-| supports_orchestrated_launch | ❌ | 见下 | 部分 |
+| supports_orchestrated_launch | ✅ | 见「编排启动」 | agy 派 agy：回报、唤醒都走通（macOS） |
 | supports_issued_session_id | ❌ | agy 没有预先指定会话 id 的参数（未知 id 只警告） | — |
 | supports_rpc / supports_structured_result | ❌ | `agy acp` 已作为「对 agent 说」引擎接入，终端启动面不走它 | — |
 | supports_max_turns_option | ❌ | agy 没有最大轮数参数 | — |
@@ -115,14 +115,27 @@ agy ≥1.4.0 会先探测终端是否支持 OSC 7501，CC-Panes 的 PTY 不应�
 来源限定：agy 会话的 PTY 收带 `app=antigravity` 或不带 app 的；shell 标签页只收 `app=antigravity`；别的
 CLI 的 PTY 一概不收。shell 里命令结束（`133;D`）清掉这次运行的 7501 状态。
 
-## 编排启动（未开启）
+## 编排启动
 
-已验证的 CLI 侧前提：`-i` 初始 prompt 进交互会话并照常执行；一轮结束 / 等待输入经 hooks 与 OSC 7501
-上报到假 orchestrator；`conversationId` 回报；`--conversation` 续接；YOLO 参数。
+2026-12-30 用 agy 1.5.22 在 macOS 上实测（隔离的数据目录、端口与 HOME，daemon 当编排宿主）：agy leader
+经 ccpanes MCP `register_plan_leader` + `dispatch_task` 派出 agy worker → worker 写文件并把绑定标成
+completed → leader 收到 `[worker-report]` 被唤醒并继续执行。worker 那次选了用 `$CC_PANES_CTL` 而不是
+MCP 工具来更新绑定，效果相同。
 
-未验证：在真实 CC-Panes 实例里走一遍 `launch_task` → worker 经 ccpanes MCP（ctl stdio 代理）
-`report_to_leader` → leader 被唤醒。agy 的全局 MCP 文件里 ccpanes 条目在 CC-Panes 外运行会连到正在用的
-CC-Panes，本次没有跑。补上这一步再把 `supports_orchestrated_launch` 置 true。
+实测发现并处理的两点：
+
+- **任务只走 `--prompt-interactive`**（`requires_launch_arg_prompt`）。daemon 当宿主时，多行任务原本等
+  终端就绪后粘贴；agy 上会等满 10 秒再重启会话，worker 的任务有时直接丢失；停在「Trust this
+  folder?」时，粘贴带的回车还会替用户点「信任」。走启动参数时，任务会等用户确认后才执行。
+- **目录没被信任时不挂 staging**（`launch_dir_trusted`，读 `settings.json` 的 `trustedWorkspaces`，只认同一
+  目录，信任不继承给子目录）。确认框期间 agy 只把 `--add-dir` 目录当工作区，确认后的第一轮会把项目文件
+  写进 staging（会话结束后被清理）；staging 里的 hooks 也会在确认框期间触发，把「等待输入」盖成
+  「空闲」。代价：这一次会话没有内置技能、系统提示词、hooks，也拿不到续接用的 `conversationId`，
+  状态只靠 OSC 7501。
+  - 不能改成显式 `--add-dir <启动目录>`：文件位置会对，但 agy 会**直接跳过信任确认**。
+  - 只在会话提示词里说明项目目录也不够：5 次里仍有 1 次写进 staging。
+
+未验证：Windows、WSL；桌面当宿主时的完整链路（任务投递与 daemon 相同，都走启动参数）。
 
 ## 风险
 

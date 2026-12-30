@@ -208,7 +208,7 @@ CC-Panes はあらゆるターミナル CLI を実行できます。ファース
 | Claude Code | `claude` | ✓ | ✓ | ✓ | ✓ |
 | Codex CLI | `codex` | ✓ | ✓ | ✓ | ✓ |
 | Gemini CLI | `gemini` | ✓ | | ✓ | |
-| Antigravity | `agy` | ✓ | | ✓ | |
+| Antigravity | `agy` | ✓ | ✓ | ✓ | ✓ |
 | Grok CLI | `grok` | ✓ | ✓ | ✓ | ✓ |
 | Kimi CLI | `kimi` | ✓ | | ✓ | |
 | Cursor CLI | `cursor-agent` | ✓ | ✓ | ✓ | ✓ |

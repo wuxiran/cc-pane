@@ -158,6 +158,12 @@ pub trait CliToolAdapter: Send + Sync {
         false
     }
 
+    /// 多行首条任务也只能走启动参数，不能等终端就绪后粘贴。启动时会弹确认框（如目录信任）的
+    /// CLI 应返回 `true`：粘贴带的回车会替用户点掉确认框，任务文字也随之丢失。
+    fn requires_launch_arg_prompt(&self) -> bool {
+        false
+    }
+
     /// 是否会替用户信任「已登记的目录」。为 false 时调用方不必收集登记信息。
     fn trusts_registered_directories(&self) -> bool {
         false

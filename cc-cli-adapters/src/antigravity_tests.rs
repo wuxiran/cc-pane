@@ -430,7 +430,7 @@ fn project_hooks_are_staged_per_session_through_add_dir() {
         json!("synced"),
     );
 
-    let result = adapter.build_command(&ctx).unwrap();
+    let result = adapter.build_command_with_trust(&ctx, true).unwrap();
 
     let staging = data.path().join("skill-staging").join("session-1");
     assert_eq!(
@@ -479,7 +479,7 @@ fn workspace_all_off_does_not_fall_back_to_the_project_cache() {
     ctx.adapter_options
         .insert(crate::HOOK_BINARY_OPTION.to_string(), json!(binary));
 
-    let result = adapter.build_command(&ctx).unwrap();
+    let result = adapter.build_command_with_trust(&ctx, true).unwrap();
 
     let staging = data.path().join("skill-staging").join("session-1");
     assert!(
@@ -506,7 +506,7 @@ fn launch_dir_cache_is_recorded_for_uninstall() {
     ctx.project_path = workspace.path().to_string_lossy().into_owned();
     ctx.data_dir = data.path().to_path_buf();
 
-    adapter.build_command(&ctx).unwrap();
+    adapter.build_command_with_trust(&ctx, true).unwrap();
 
     let (removed, _) = crate::antigravity_hooks::cleanup_recorded_hook_caches(data.path());
     assert_eq!(
@@ -537,7 +537,7 @@ fn failed_or_skipped_launch_sync_does_not_read_a_stale_cache() {
         ctx.adapter_options
             .insert(crate::PROJECT_HOOKS_SYNC_OPTION.to_string(), json!(outcome));
 
-        let result = adapter.build_command(&ctx).unwrap();
+        let result = adapter.build_command_with_trust(&ctx, true).unwrap();
 
         assert!(result.args.is_empty(), "{outcome}: {:?}", result.args);
     }
@@ -569,7 +569,7 @@ fn hook_commands_come_from_the_current_install_not_the_cache() {
         json!("/new/install/cc-panes-cli-hook"),
     );
 
-    adapter.build_command(&ctx).unwrap();
+    adapter.build_command_with_trust(&ctx, true).unwrap();
 
     let staged = std::fs::read_to_string(
         data.path()
@@ -587,7 +587,9 @@ fn system_prompt_is_injected_by_a_session_start_hook_in_the_staging() {
     ctx.data_dir = data.path().to_path_buf();
     ctx.append_system_prompt = Some("Follow the repository instructions".to_string());
 
-    let result = AntigravityAdapter::new().build_command(&ctx).unwrap();
+    let result = AntigravityAdapter::new()
+        .build_command_with_trust(&ctx, true)
+        .unwrap();
 
     let staging = data.path().join("skill-staging").join("session-1");
     assert_eq!(
@@ -686,7 +688,8 @@ fn capabilities_match_v1_integration_surface() {
     assert!(!caps.supports_issued_session_id);
     assert!(!caps.supports_rpc);
     assert!(!caps.supports_structured_result);
-    assert!(!caps.supports_orchestrated_launch);
+    assert!(caps.supports_orchestrated_launch);
+    assert!(adapter.requires_launch_arg_prompt());
     assert!(caps.supports_effort_option);
     assert!(caps.supports_verbose_option);
     assert!(!caps.supports_max_turns_option);
@@ -694,4 +697,39 @@ fn capabilities_match_v1_integration_surface() {
     // 拿到了 ccpanes MCP（全局文件 + ctl 代理），可以回报结果
     assert!(adapter.can_report_task_result());
     assert!(adapter.global_skills_dir().is_none());
+}
+
+/// 目录没被 agy 信任时不能挂 staging：确认后的第一轮会把项目文件写进去（docs/122）。
+#[test]
+fn staging_is_only_mounted_once_agy_trusts_the_launch_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let nested = project.join("nested");
+    let settings = root.path().join("gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let mut ctx = context();
+    ctx.data_dir = root.path().join("data");
+    ctx.append_system_prompt = Some("Follow the repository instructions".to_string());
+    ctx.provider = Some(gemini_provider(root.path().join("gemini").to_str()));
+    let mounts = |ctx: &CliAdapterContext| {
+        let result = AntigravityAdapter::new().build_command(ctx).unwrap();
+        result.args.iter().any(|arg| arg == "--add-dir")
+    };
+
+    ctx.project_path = project.to_string_lossy().into_owned();
+    assert!(!mounts(&ctx), "no settings file yet");
+    assert!(!ctx.data_dir.join("skill-staging").exists());
+
+    let trusted = json!({ "trustedWorkspaces": [project.to_string_lossy()] });
+    std::fs::write(&settings, trusted.to_string()).unwrap();
+    assert!(mounts(&ctx));
+
+    // 信任不继承给子目录
+    ctx.project_path = nested.to_string_lossy().into_owned();
+    assert!(!mounts(&ctx));
+
+    // 读不出设置：保持原有的挂载行为
+    std::fs::write(&settings, "{").unwrap();
+    assert!(mounts(&ctx));
 }

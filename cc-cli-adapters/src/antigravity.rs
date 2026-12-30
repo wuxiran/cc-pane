@@ -198,6 +198,21 @@ fn effort_level_index(requested: &str) -> Option<usize> {
 /// - `Ok(None)`：文件不存在或没有 `model` 键（agy 用默认模型）；
 /// - `Err`：读失败 / JSON 解析失败（调用方记日志并不传 `--effort`）。
 fn selected_model(provider: Option<&crate::CliProvider>) -> Result<Option<String>, String> {
+    let Some(settings) = read_user_settings(provider)? else {
+        return Ok(None);
+    };
+    Ok(settings
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string))
+}
+
+/// 用户级 `settings.json`；`Ok(None)` = 没有数据目录或文件不存在。
+fn read_user_settings(
+    provider: Option<&crate::CliProvider>,
+) -> Result<Option<serde_json::Value>, String> {
     let Some(dir) = crate::antigravity_mcp::gemini_dir(provider) else {
         return Ok(None);
     };
@@ -207,14 +222,35 @@ fn selected_model(provider: Option<&crate::CliProvider>) -> Result<Option<String
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("read {}: {error}", path.display())),
     };
-    let settings: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|error| format!("parse {}: {error}", path.display()))?;
-    Ok(settings
-        .get("model")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string))
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|error| format!("parse {}: {error}", path.display()))
+}
+
+/// 用户是否已在 agy 里信任启动目录（settings.json 的 `trustedWorkspaces`）。只认同一目录：
+/// 1.5.22 实测信任不继承给子目录。读不出设置时按已信任处理，保持原有的挂载行为。
+fn launch_dir_trusted(ctx: &CliAdapterContext) -> bool {
+    let settings = match read_user_settings(ctx.provider.as_ref()) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => return false,
+        Err(error) => {
+            tracing::warn!(session_id = %ctx.session_id, %error, "antigravity: folder trust unreadable");
+            return true;
+        }
+    };
+    let launch_dir = std::path::Path::new(ctx.launch_dir());
+    let canonical = std::fs::canonicalize(launch_dir).ok();
+    settings
+        .get("trustedWorkspaces")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(std::path::Path::new)
+        .any(|trusted| {
+            trusted == launch_dir
+                || (canonical.is_some() && std::fs::canonicalize(trusted).ok() == canonical)
+        })
 }
 
 /// extraArgs 里给的模型（`--model X` / `--model=X` / `-m X` / `-m=X`，后出现的胜出）：
@@ -485,10 +521,7 @@ impl AntigravityAdapter {
                 supports_structured_result: false,
                 // --dangerously-skip-permissions（官方文档明确）
                 supports_yolo: true,
-                // CLI 侧前提已实测（-i 初始 prompt、hooks / OSC 7501 的一轮结束与等待输入、
-                // conversationId 回报、--conversation 续接），但没在真实 CC-Panes 里走通
-                // launch_task → worker 经 ccpanes MCP 回报 → leader 唤醒，先不放行（docs/122）
-                supports_orchestrated_launch: false,
+                supports_orchestrated_launch: true,
                 // --effort，按选中模型收敛档位（见模块头）
                 supports_effort_option: true,
                 // --settings {"verbosity":"high"}（与密钥账号的 settings 合并成一个参数）
@@ -497,6 +530,76 @@ impl AntigravityAdapter {
                 compatible_provider_types: vec!["gemini".into()],
             },
         }
+    }
+}
+
+impl AntigravityAdapter {
+    /// 启动目录还没被信任时不挂 staging（1.5.22 实测，docs/122「编排启动」）：agy 在确认框期间
+    /// 只把 `--add-dir` 目录当工作区，确认后的第一轮会把项目文件写进随后被清理的 staging；
+    /// staging 里的 hooks 也会在确认框期间触发，盖掉「等待输入」。
+    /// 不能改成显式 `--add-dir <启动目录>`：那会直接跳过信任确认。
+    fn build_command_with_trust(
+        &self,
+        ctx: &CliAdapterContext,
+        trusted: bool,
+    ) -> Result<CliCommandResult> {
+        // 技能挂载（docs/110 批 1）：`--add-dir` 把目录加进工作区（antigravity.google/docs/cli/
+        // reference），agy 读每个工作区根下的 `.agents/skills/<name>/`（docs/skills），故 staging
+        // 里摆一份 `.agents/skills`。
+        let layout = crate::skill_mounts::StagingLayout {
+            cursor_plugin: false,
+            agents_skills: true,
+        };
+        let staging = if trusted {
+            let staging = crate::skill_mounts::stage_session_skills(
+                &ctx.data_dir,
+                &ctx.session_id,
+                &ctx.skill_mount_paths,
+                layout,
+            );
+            // 生命周期 hooks：同一个 staging 根的 `.agents/hooks.json`（见 antigravity_hooks）。
+            stage_session_hooks(ctx, staging)
+        } else {
+            info!(
+                session_id = %ctx.session_id,
+                "antigravity: launch folder not trusted yet; session skills and hooks skipped"
+            );
+            None
+        };
+        let mut input = LaunchArgsInput::local(ctx);
+        input.skill_mounts = staging
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect();
+        input.selected_model = selected_model_for_launch(ctx);
+        let args = build_launch_args(self, &ctx.session_id, &input)?.args;
+
+        // MCP：agy 只读全局 `<gemini 目录>/config/mcp_config.json`（见模块头与 antigravity_mcp）。
+        let mcp = crate::antigravity_mcp::sync_for_launch(ctx);
+
+        let (command, args) = ctx.resolve_launch(ANTIGRAVITY_EXECUTABLE, args)?;
+
+        info!(
+            session_id = %ctx.session_id,
+            command = %command,
+            args = ?args,
+            "antigravity: building command"
+        );
+
+        Ok(CliCommandResult {
+            command,
+            args,
+            env_remove: Vec::new(),
+            env_inject: {
+                let mut env = mcp.env;
+                env.extend(osc7501_env());
+                env.extend(
+                    explicit_launch_cwd(ctx)
+                        .map(|cwd| (ANTIGRAVITY_LAUNCH_CWD_ENV.to_string(), cwd.to_string())),
+                );
+                env
+            },
+        })
     }
 }
 
@@ -558,6 +661,12 @@ impl CliToolAdapter for AntigravityAdapter {
         // 系统提示词 / hooks / 推理强度 / 多目录 / 详细输出都只在本机生效（docs/122）。
         profile.skills.prompt_fallback = false;
         profile
+    }
+
+    /// `--prompt-interactive` 的任务会等「Trust this folder?」确认后才执行；粘贴则会替用户点
+    /// 「信任」并丢掉任务（1.5.22 实测，docs/122「编排启动」）。
+    fn requires_launch_arg_prompt(&self) -> bool {
+        true
     }
 
     fn terminal_state(&self) -> Option<crate::TerminalStateProtocol> {
@@ -667,55 +776,7 @@ impl CliToolAdapter for AntigravityAdapter {
     }
 
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
-        // 技能挂载（docs/110 批 1）：`--add-dir` 把目录加进工作区（antigravity.google/docs/cli/
-        // reference），agy 读每个工作区根下的 `.agents/skills/<name>/`（docs/skills），故 staging
-        // 里摆一份 `.agents/skills`。
-        let layout = crate::skill_mounts::StagingLayout {
-            cursor_plugin: false,
-            agents_skills: true,
-        };
-        let staging = crate::skill_mounts::stage_session_skills(
-            &ctx.data_dir,
-            &ctx.session_id,
-            &ctx.skill_mount_paths,
-            layout,
-        );
-        // 生命周期 hooks：同一个 staging 根的 `.agents/hooks.json`（见 antigravity_hooks）。
-        let staging = stage_session_hooks(ctx, staging);
-        let mut input = LaunchArgsInput::local(ctx);
-        input.skill_mounts = staging
-            .iter()
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .collect();
-        input.selected_model = selected_model_for_launch(ctx);
-        let args = build_launch_args(self, &ctx.session_id, &input)?.args;
-
-        // MCP：agy 只读全局 `<gemini 目录>/config/mcp_config.json`（见模块头与 antigravity_mcp）。
-        let mcp = crate::antigravity_mcp::sync_for_launch(ctx);
-
-        let (command, args) = ctx.resolve_launch(ANTIGRAVITY_EXECUTABLE, args)?;
-
-        info!(
-            session_id = %ctx.session_id,
-            command = %command,
-            args = ?args,
-            "antigravity: building command"
-        );
-
-        Ok(CliCommandResult {
-            command,
-            args,
-            env_remove: Vec::new(),
-            env_inject: {
-                let mut env = mcp.env;
-                env.extend(osc7501_env());
-                env.extend(
-                    explicit_launch_cwd(ctx)
-                        .map(|cwd| (ANTIGRAVITY_LAUNCH_CWD_ENV.to_string(), cwd.to_string())),
-                );
-                env
-            },
-        })
+        self.build_command_with_trust(ctx, launch_dir_trusted(ctx))
     }
 }
 

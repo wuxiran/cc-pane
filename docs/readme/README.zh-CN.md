@@ -208,7 +208,7 @@ CC-Panes 能运行任何终端 CLI。一等适配器会在 CLI 支持的前提�
 | Claude Code | `claude` | ✓ | ✓ | ✓ | ✓ |
 | Codex CLI | `codex` | ✓ | ✓ | ✓ | ✓ |
 | Gemini CLI | `gemini` | ✓ | | ✓ | |
-| Antigravity | `agy` | ✓ | | ✓ | |
+| Antigravity | `agy` | ✓ | ✓ | ✓ | ✓ |
 | Grok CLI | `grok` | ✓ | ✓ | ✓ | ✓ |
 | Kimi CLI | `kimi` | ✓ | | ✓ | |
 | Cursor CLI | `cursor-agent` | ✓ | ✓ | ✓ | ✓ |

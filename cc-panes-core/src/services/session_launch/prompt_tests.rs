@@ -7,6 +7,7 @@ fn launch_prompt_selection_defers_only_in_process_multiline_text() {
         "task",
         Some("first\nsecond".to_string()),
         TerminalBackendKind::InProcess,
+        false,
     );
     assert_eq!(multiline.initial_prompt, None);
     assert_eq!(multiline.deferred_prompt.as_deref(), Some("first\nsecond"));
@@ -16,6 +17,7 @@ fn launch_prompt_selection_defers_only_in_process_multiline_text() {
         "task",
         Some("single line".to_string()),
         TerminalBackendKind::InProcess,
+        false,
     );
     assert_eq!(single_line.initial_prompt.as_deref(), Some("single line"));
     assert_eq!(single_line.deferred_prompt, None);
@@ -25,9 +27,23 @@ fn launch_prompt_selection_defers_only_in_process_multiline_text() {
         "task",
         Some("first\nsecond".to_string()),
         TerminalBackendKind::Daemon,
+        false,
     );
     assert_eq!(daemon.initial_prompt.as_deref(), Some("first\nsecond"));
     assert_eq!(daemon.deferred_prompt, None);
+}
+
+#[test]
+fn launch_prompt_selection_never_pastes_when_cli_requires_launch_arg() {
+    let delivery = prepare_launch_prompt(
+        "/tmp/project",
+        "task",
+        Some("first\nsecond".to_string()),
+        TerminalBackendKind::InProcess,
+        true,
+    );
+    assert_eq!(delivery.initial_prompt.as_deref(), Some("first\nsecond"));
+    assert_eq!(delivery.deferred_prompt, None);
 }
 
 #[test]
@@ -40,6 +56,7 @@ fn launch_prompt_selection_keeps_long_prompt_externalization() {
         "long-task",
         Some(prompt.clone()),
         TerminalBackendKind::InProcess,
+        false,
     );
 
     assert_eq!(delivery.deferred_prompt, None);

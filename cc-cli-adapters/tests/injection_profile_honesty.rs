@@ -60,6 +60,7 @@ impl Sandbox {
         seed_skill_mount(&skill_mount);
         let proxy_cmd = root.path().join("bin").join("guard-cc-panes-ctl");
         seed_user_configs(&home);
+        seed_antigravity_trust(&home, &project);
         // SAFETY 等价：edition 2021 的 set_var 是安全函数；ENV_LOCK 保证本二进制内串行。
         std::env::set_var("HOME", &home);
         std::env::set_var("CODEX_HOME", home.join(".codex"));
@@ -130,6 +131,17 @@ fn seed_user_configs(home: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
+}
+
+/// agy 只在启动目录已被用户信任时才挂 staging（docs/122「编排启动」）。
+fn seed_antigravity_trust(home: &Path, project: &Path) {
+    let settings = home.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        settings,
+        json!({ "trustedWorkspaces": [project] }).to_string(),
+    )
+    .unwrap();
 }
 
 fn full_context(sandbox: &Sandbox, cli_id: &str, use_proxy: bool) -> CliAdapterContext {
