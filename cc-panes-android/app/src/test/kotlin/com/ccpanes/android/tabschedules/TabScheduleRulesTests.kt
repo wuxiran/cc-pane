@@ -10,7 +10,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
-import java.util.Locale
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -20,8 +19,7 @@ import org.junit.Test
 
 /** 解码、规则 ↔ 草稿、摘要、目标匹配、关闭提醒（都是纯函数）。 */
 class TabScheduleRulesTests {
-    private val zh = TabScheduleText(zh = true)
-    private val en = TabScheduleText(zh = false)
+    private val text = TabScheduleText
     private val today = LocalDate.of(2026, 12, 30)
     private val now = Instant.parse("2026-12-30T01:00:00Z")
     private val shanghai = ZoneId.of("Asia/Shanghai")
@@ -52,7 +50,7 @@ class TabScheduleRulesTests {
         assertTrue(schedule.active)
         assertNull(schedule.closedAt)
         assertEquals("继续检查 CI", schedule.title)
-        assertEquals("上次 失败 · 今天 08:30：标签没打开", zh.lastRun(schedule.recentRuns.single(), now, shanghai))
+        assertEquals("上次 失败 · 今天 08:30：标签没打开", text.lastRun(schedule.recentRuns.single(), now, shanghai))
     }
 
     @Test
@@ -105,48 +103,59 @@ class TabScheduleRulesTests {
     }
 
     @Test
-    fun testSummaryInBothLanguages() {
+    fun testSummary() {
         val interval = TabScheduleRule("interval", every = 30, unit = "minutes", days = emptyList())
-        assertEquals("每 30 分钟", zh.summary(interval, TabScheduleOptions()))
-        assertEquals("Every 30 min", en.summary(interval, TabScheduleOptions()))
+        assertEquals("每 30 分钟", text.summary(interval, TabScheduleOptions()))
         val options = TabScheduleOptions(window = TabScheduleWindow("09:00", "18:00"), endDate = "2027-02-01", maxRuns = 5)
         val workdays = interval.copy(days = listOf(5, 4, 3, 2, 1))
-        assertEquals("工作日 每 30 分钟 · 09:00–18:00 · 至 2027-02-01 · 最多 5 次", zh.summary(workdays, options))
-        assertEquals("Weekdays every 30 min · 09:00–18:00 · until 2027-02-01 · at most 5 runs", en.summary(workdays, options))
-        assertEquals("每天 09:00、18:00", zh.summary(TabScheduleRule("daily", times = listOf("18:00", "09:00")), TabScheduleOptions()))
-        assertEquals("周一、周三 09:00", zh.summary(TabScheduleRule("weekly", days = listOf(3, 1), times = listOf("09:00")), TabScheduleOptions()))
-        assertEquals("Weekends 09:00", en.summary(TabScheduleRule("weekly", days = listOf(6, 0), times = listOf("09:00")), TabScheduleOptions()))
-        assertEquals("每月 3 日 09:00", zh.summary(TabScheduleRule("monthly", day = 3, times = listOf("09:00")), TabScheduleOptions()))
-        assertEquals("仅一次 2027-01-02 09:00", zh.summary(TabScheduleRule("once", at = "2027-01-02T01:00:00Z"), TabScheduleOptions(), zone = shanghai))
-        assertEquals("cron */20 * * * *", en.summary(TabScheduleRule("cron", expr = " */20 * * * * "), TabScheduleOptions()))
-        assertEquals("电脑给的摘要", zh.summary(schedule(TabScheduleRule("lunar")).copy(summary = "电脑给的摘要")))
+        assertEquals("工作日 每 30 分钟 · 09:00–18:00 · 至 2027-02-01 · 最多 5 次", text.summary(workdays, options))
+        assertEquals("每天 09:00、18:00", text.summary(TabScheduleRule("daily", times = listOf("18:00", "09:00")), TabScheduleOptions()))
+        assertEquals("周一、周三 09:00", text.summary(TabScheduleRule("weekly", days = listOf(3, 1), times = listOf("09:00")), TabScheduleOptions()))
+        assertEquals("每月 3 日 09:00", text.summary(TabScheduleRule("monthly", day = 3, times = listOf("09:00")), TabScheduleOptions()))
+        assertEquals("仅一次 2027-01-02 09:00", text.summary(TabScheduleRule("once", at = "2027-01-02T01:00:00Z"), TabScheduleOptions(), zone = shanghai))
+        assertEquals("电脑给的摘要", text.summary(schedule(TabScheduleRule("lunar")).copy(summary = "电脑给的摘要")))
     }
 
     @Test
     fun testStateLine() {
         val base = decode(contractJson)
-        assertEquals("下次 今天 18:00", zh.state(base, now, shanghai))
-        assertEquals("Next: today 18:00", en.state(base, now, shanghai))
-        assertEquals("下次 1月4日 周一 09:00", zh.state(base.copy(nextRunAt = "2027-01-04T01:00:00Z"), now, shanghai))
-        assertEquals("已暂停", zh.state(base.copy(enabled = false), now, shanghai))
-        assertEquals("标签已关闭，重新打开后恢复", zh.state(base.copy(enabled = false, closedAt = "2026-12-30T00:00:00Z"), now, shanghai))
-        assertEquals("不会再触发", zh.state(base.copy(nextRunAt = null), now, shanghai))
-        assertEquals("排队中，空闲后发送", zh.state(base.copy(queuedFor = "2026-12-30T00:00:00Z"), now, shanghai))
+        assertEquals("下次 今天 18:00", text.state(base, now, shanghai))
+        assertEquals("下次 1月4日 周一 09:00", text.state(base.copy(nextRunAt = "2027-01-04T01:00:00Z"), now, shanghai))
+        assertEquals("已暂停", text.state(base.copy(enabled = false), now, shanghai))
+        assertEquals("标签已关闭，重新打开后恢复", text.state(base.copy(enabled = false, closedAt = "2026-12-30T00:00:00Z"), now, shanghai))
+        assertEquals("不会再触发", text.state(base.copy(nextRunAt = null), now, shanghai))
+        assertEquals("排队中，空闲后发送", text.state(base.copy(queuedFor = "2026-12-30T00:00:00Z"), now, shanghai))
     }
 
     @Test
     fun testEndWarningListsEachActiveSchedule() {
-        assertNull(zh.endWarning(emptyList()), "没有定时就不加提醒")
+        val tab = TabScheduleTarget(TabScheduleTarget.TERMINAL, "tab-1", "s1", "t")
+        assertNull(text.endWarning(tab, emptyList()), "没有定时就不加提醒")
         val a = decode(contractJson)
         val b = a.copy(id = "b", name = "日报", rule = TabScheduleRule("daily", times = listOf("18:00")))
         assertEquals(
             "这里有 2 个定时任务，关闭后会停下：\n• 继续检查 CI（每 30 分钟，下次 今天 18:00）\n• 日报（每天 18:00，下次 今天 18:00）\n" +
                 "在电脑上重新打开这个标签后会恢复。",
-            zh.endWarning(listOf(a, b), now, shanghai),
+            text.endWarning(tab, listOf(a, b), now, shanghai),
         )
+    }
+
+    @Test
+    fun testEndWarningDependsOnWhetherTheTabCloses() {
+        val a = decode(contractJson)
+        val tab = TabScheduleTarget(TabScheduleTarget.TERMINAL, "tab-1", "s1", "t")
+        val line = "\n• 继续检查 CI（每 30 分钟，下次 今天 18:00）"
+        val pane = tab.copy(paneId = "left")
+        assertEquals("这个标签有 1 个定时任务。只关这一格，它们会继续，整个标签关掉才停：$line", text.endWarning(pane, listOf(a), now, shanghai))
         assertEquals(
-            "1 scheduled task here will stop:\n• 继续检查 CI (Every 30 min, Next: today 18:00)\nThey resume if the tab is reopened on the computer.",
-            en.endWarning(listOf(a), now, shanghai),
+            "这个标签有 1 个定时任务。只关这一格，它们会继续，整个标签关掉才停：$line\n其中指定发到这一格的，这一格关掉后到点会失败。",
+            text.endWarning(pane, listOf(a.copy(paneId = "left")), now, shanghai),
+        )
+        val stops = "这里有 1 个定时任务，关闭后会停下：$line\n在电脑上重新打开这个标签后会恢复。"
+        assertEquals(stops, text.endWarning(TabScheduleTarget.chat("tab-1", "t", "claude"), listOf(a), now, shanghai))
+        assertEquals(
+            "这里有 1 个定时任务，如果标签也随之关闭，它们会停下：$line\n在电脑上重新打开这个标签后会恢复。",
+            text.endWarning(tab.copy(tabId = null), listOf(a), now, shanghai),
         )
     }
 
@@ -158,11 +167,11 @@ class TabScheduleRulesTests {
         assertEquals("tab-1", target.tabId)
         assertEquals("修 bug", target.title)
         assertFalse(target.isShell)
-        assertEquals("到点发送的话", zh.prompt(target))
+        assertEquals("到点发送的话", text.prompt(target))
         val shell = TabScheduleTarget.of(card.copy(cliTool = "none"))
         assertTrue(shell.isShell)
         assertNull(shell.cliTool)
-        assertEquals("要执行的命令", zh.prompt(shell))
+        assertEquals("要执行的命令", text.prompt(shell))
         val unknown = TabScheduleTarget.terminal("s9", "会话", listOf(card))
         assertNull(unknown.tabId)
         assertEquals("s9", unknown.sessionId)
@@ -184,11 +193,5 @@ class TabScheduleRulesTests {
         assertTrue(left.owns(s), "没指定格的定时算在每一格上")
         assertTrue(left.owns(s.copy(paneId = "left")))
         assertFalse(left.owns(s.copy(paneId = "right")))
-    }
-
-    @Test
-    fun testLanguageFollowsLocale() {
-        assertEquals("定时任务", TabScheduleText.of(Locale.TRADITIONAL_CHINESE).menu)
-        assertEquals("Scheduled tasks", TabScheduleText.of(Locale.US).menu)
     }
 }

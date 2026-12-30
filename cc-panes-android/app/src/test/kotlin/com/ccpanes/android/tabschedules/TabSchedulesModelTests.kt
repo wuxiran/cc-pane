@@ -178,21 +178,20 @@ class TabSchedulesModelTests {
         assertFalse(model.save(TabScheduleDraft(prompt = "p"), target))
         assertFalse(model.saving)
         val error = assertNotNull(model.actionError)
-        assertTrue(TabScheduleText(zh = true).describe(error).startsWith("电脑开启了远程只读，不能修改定时任务"))
-        assertTrue(TabScheduleText(zh = false).describe(error).startsWith("This computer is read-only"))
+        assertTrue(TabScheduleText.describe(error).startsWith("电脑开启了远程只读，不能修改定时任务"))
         model.clearActionError()
         assertNull(model.actionError)
     }
 
     @Test
     fun testServerErrorsAreExplained() = test { model ->
-        val zh = TabScheduleText(zh = true)
+        val text = TabScheduleText
         enqueue(400, """{"code":"WORKBENCH_SCHEDULE_INVALID","message":"cron 无效"}""")
         assertFalse(model.save(TabScheduleDraft(prompt = "p"), target))
-        assertEquals("设置有问题：cron 无效", zh.describe(assertNotNull(model.actionError)))
+        assertEquals("设置有问题：cron 无效", text.describe(assertNotNull(model.actionError)))
         enqueue(404, """{"code":"TAB_NOT_FOUND","message":"x"}""")
         assertFalse(model.save(TabScheduleDraft(prompt = "p"), target.copy(tabId = null)))
-        assertEquals("电脑上找不到这个会话的标签，暂时不能加定时任务。", zh.describe(assertNotNull(model.actionError)))
+        assertEquals("电脑上找不到这个会话的标签，暂时不能加定时任务。", text.describe(assertNotNull(model.actionError)))
         enqueue(401, "")
         assertFalse(model.runNow("a"))
         assertIs<APIError.Unauthorized>(model.actionError)

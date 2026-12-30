@@ -46,11 +46,13 @@ import com.ccpanes.core.design.DK
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.delay
 
+private val text = TabScheduleText
+
 /** 会话行上的小时钟：这个会话有还会触发的定时。 */
 @Composable
 fun TabScheduleMark(modifier: Modifier = Modifier, size: Dp = 14.dp) {
     Icon(
-        Icons.Filled.Schedule, contentDescription = rememberTabScheduleText().mark,
+        Icons.Filled.Schedule, contentDescription = text.mark,
         tint = DK.colors.secondary, modifier = modifier.size(size),
     )
 }
@@ -59,7 +61,7 @@ fun TabScheduleMark(modifier: Modifier = Modifier, size: Dp = 14.dp) {
 @Composable
 fun TabScheduleMenuItem(onClick: () -> Unit) {
     DropdownMenuItem(
-        text = { Text(rememberTabScheduleText().menu) },
+        text = { Text(text.menu) },
         leadingIcon = { Icon(Icons.Filled.Schedule, contentDescription = null) },
         onClick = onClick,
     )
@@ -67,8 +69,6 @@ fun TabScheduleMenuItem(onClick: () -> Unit) {
 
 /**
  * 一个终端 / 对话的「定时任务」面板：列表 ⇄ 编辑在同一张 sheet 里切换。
- *
- * @param chatNotOpen 对话没有在电脑的标签里打开（到点会失败），面板里提示一句。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,9 +77,7 @@ fun TabSchedulesSheet(
     target: TabScheduleTarget,
     canWrite: Boolean,
     onDismiss: () -> Unit,
-    chatNotOpen: Boolean = false,
 ) {
-    val text = rememberTabScheduleText()
     var draft by remember { mutableStateOf<TabScheduleDraft?>(null) }
     var deleting by remember { mutableStateOf<TabSchedule?>(null) }
 
@@ -100,13 +98,13 @@ fun TabSchedulesSheet(
         BackHandler(enabled = editing != null) { draft = null }
         if (editing != null) {
             TabScheduleEditorView(
-                draft = editing, onDraftChange = { draft = it }, target = target, model = model, text = text,
+                draft = editing, onDraftChange = { draft = it }, target = target, model = model,
                 onCancel = { draft = null },
                 onSave = { model.requestSave(editing, target) { draft = null } },
             )
         } else {
             TabScheduleList(
-                model, target, canWrite, chatNotOpen, text, onDismiss,
+                model, target, canWrite, onDismiss,
                 onAdd = { draft = TabScheduleDraft.new() },
                 onEdit = { schedule -> TabScheduleDraft.of(schedule)?.let { draft = it } },
                 onDelete = { deleting = it },
@@ -143,8 +141,6 @@ private fun TabScheduleList(
     model: TabSchedulesModel,
     target: TabScheduleTarget,
     canWrite: Boolean,
-    chatNotOpen: Boolean,
-    text: TabScheduleText,
     onDismiss: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (TabSchedule) -> Unit,
@@ -168,7 +164,6 @@ private fun TabScheduleList(
         ) {
             val notes = buildList {
                 if (!canWrite) add(text.readOnly)
-                if (chatNotOpen) add(text.chatNotOpen)
                 model.loadError?.let { add(text.describe(it)) }
             }
             for (note in notes) {
@@ -180,7 +175,7 @@ private fun TabScheduleList(
                 }
                 schedules.forEachIndexed { index, schedule ->
                     if (index > 0) RowDivider()
-                    TabScheduleRow(schedule, model, canWrite, text, onEdit, onDelete)
+                    TabScheduleRow(schedule, model, canWrite, onEdit, onDelete)
                 }
             }
             if (canWrite) {
@@ -200,7 +195,6 @@ private fun TabScheduleRow(
     schedule: TabSchedule,
     model: TabSchedulesModel,
     canWrite: Boolean,
-    text: TabScheduleText,
     onEdit: (TabSchedule) -> Unit,
     onDelete: (TabSchedule) -> Unit,
 ) {

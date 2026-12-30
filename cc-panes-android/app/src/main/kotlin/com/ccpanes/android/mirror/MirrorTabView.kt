@@ -70,7 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ccpanes.android.launch.MacPrivacyHintRow
-import com.ccpanes.android.tabschedules.rememberTabScheduleText
+import com.ccpanes.android.tabschedules.TabScheduleText
 import com.ccpanes.android.tabschedules.TabScheduleMenuItem
 import com.ccpanes.android.tabschedules.TabSchedulesModel
 import com.ccpanes.android.tabschedules.TabSchedulesSheet
@@ -281,7 +281,7 @@ fun MirrorTabView(
         val schedules = linkOf(computerId)?.schedules
         // 列表可能是十几秒前的：弹框时再拉一次
         LaunchedEffect(schedules) { schedules?.reload() }
-        val warning = schedules?.let { rememberTabScheduleText().endWarning(it.active(TabScheduleTarget.of(card))) }
+        val warning = TabScheduleTarget.of(card).let { target -> schedules?.let { TabScheduleText.endWarning(target, it.active(target)) } }
         AlertDialog(
             onDismissRequest = { pendingKill = null },
             title = { Text("关闭会话？") },

@@ -70,6 +70,8 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
+private val text = TabScheduleText
+
 /** 预览的结果；[blocksSave] = 电脑明确说这条规则不行（网络错不算，保存时再由电脑校验）。 */
 private data class PreviewResult(val message: String, val blocksSave: Boolean)
 
@@ -80,7 +82,6 @@ fun TabScheduleEditorView(
     onDraftChange: (TabScheduleDraft) -> Unit,
     target: TabScheduleTarget,
     model: TabSchedulesModel,
-    text: TabScheduleText,
     onCancel: () -> Unit,
     onSave: () -> Unit,
     modifier: Modifier = Modifier,
@@ -135,7 +136,7 @@ fun TabScheduleEditorView(
                     Modifier.fillMaxWidth().padding(16.dp), singleLine = true,
                 )
             }
-            FormSection(text.schedule, footer = text.computerTime) { RuleFields(draft, onDraftChange, text) }
+            FormSection(text.schedule, footer = text.computerTime) { RuleFields(draft, onDraftChange) }
             FormSection(null) {
                 Text(text.summary(rule, options), style = IosText.body, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp))
                 val result = preview
@@ -155,7 +156,7 @@ fun TabScheduleEditorView(
                 }
                 if (more) {
                     RowDivider()
-                    OptionFields(draft, onDraftChange, text)
+                    OptionFields(draft, onDraftChange)
                 }
             }
         }
@@ -163,7 +164,7 @@ fun TabScheduleEditorView(
 }
 
 @Composable
-private fun RuleFields(draft: TabScheduleDraft, onChange: (TabScheduleDraft) -> Unit, text: TabScheduleText) {
+private fun RuleFields(draft: TabScheduleDraft, onChange: (TabScheduleDraft) -> Unit) {
     PickerRow(text.repeat, TabScheduleKind.entries.map { PickerOption(it, text.kind(it)) }, draft.kind) { onChange(draft.copy(kind = it)) }
     RowDivider()
     when (draft.kind) {
@@ -174,10 +175,10 @@ private fun RuleFields(draft: TabScheduleDraft, onChange: (TabScheduleDraft) -> 
                 text.unit, listOf(PickerOption("minutes", text.minutes), PickerOption("hours", text.hours)), draft.unit,
             ) { onChange(draft.copy(unit = it)) }
             RowDivider()
-            DaysField(text.onlyDays, draft.intervalDays, text) { onChange(draft.copy(intervalDays = it)) }
+            DaysField(text.onlyDays, draft.intervalDays) { onChange(draft.copy(intervalDays = it)) }
         }
         TabScheduleKind.Weekly -> {
-            DaysField(text.days, draft.days, text) { onChange(draft.copy(days = it)) }
+            DaysField(text.days, draft.days) { onChange(draft.copy(days = it)) }
             RowDivider()
         }
         TabScheduleKind.Monthly -> {
@@ -188,9 +189,9 @@ private fun RuleFields(draft: TabScheduleDraft, onChange: (TabScheduleDraft) -> 
         }
         TabScheduleKind.Once -> {
             val at = parseOnceAt(draft.onceAt) ?: LocalDateTime.now().plusDays(1).withHour(9).withMinute(0)
-            DateRow(text.date, at.toLocalDate(), text) { onChange(draft.copy(onceAt = localDateTimeText(it.atTime(at.toLocalTime())))) }
+            DateRow(text.date, at.toLocalDate()) { onChange(draft.copy(onceAt = localDateTimeText(it.atTime(at.toLocalTime())))) }
             RowDivider()
-            TimeRow(text.time, timeText(at.toLocalTime()), text) { time ->
+            TimeRow(text.time, timeText(at.toLocalTime())) { time ->
                 parseTimeText(time)?.let { onChange(draft.copy(onceAt = localDateTimeText(at.toLocalDate().atTime(it)))) }
             }
         }
@@ -200,11 +201,11 @@ private fun RuleFields(draft: TabScheduleDraft, onChange: (TabScheduleDraft) -> 
         )
         TabScheduleKind.Daily, TabScheduleKind.Workdays -> Unit
     }
-    if (draft.usesTimes) TimesField(draft.times, text) { onChange(draft.copy(times = it)) }
+    if (draft.usesTimes) TimesField(draft.times) { onChange(draft.copy(times = it)) }
 }
 
 @Composable
-private fun OptionFields(draft: TabScheduleDraft, onChange: (TabScheduleDraft) -> Unit, text: TabScheduleText) {
+private fun OptionFields(draft: TabScheduleDraft, onChange: (TabScheduleDraft) -> Unit) {
     if (draft.kind != TabScheduleKind.Once) {
         Row(
             Modifier
@@ -218,16 +219,16 @@ private fun OptionFields(draft: TabScheduleDraft, onChange: (TabScheduleDraft) -
         }
         RowDivider()
         if (draft.windowOn) {
-            TimeRow(text.windowStart, draft.windowStart, text) { onChange(draft.copy(windowStart = it)) }
+            TimeRow(text.windowStart, draft.windowStart) { onChange(draft.copy(windowStart = it)) }
             RowDivider()
-            TimeRow(text.windowEnd, draft.windowEnd, text) { onChange(draft.copy(windowEnd = it)) }
+            TimeRow(text.windowEnd, draft.windowEnd) { onChange(draft.copy(windowEnd = it)) }
             RowDivider()
         }
-        DateRow(text.startDate, parseDateText(draft.startDate), text, onClear = { onChange(draft.copy(startDate = "")) }) {
+        DateRow(text.startDate, parseDateText(draft.startDate), onClear = { onChange(draft.copy(startDate = "")) }) {
             onChange(draft.copy(startDate = it.toString()))
         }
         RowDivider()
-        DateRow(text.endDate, parseDateText(draft.endDate), text, onClear = { onChange(draft.copy(endDate = "")) }) {
+        DateRow(text.endDate, parseDateText(draft.endDate), onClear = { onChange(draft.copy(endDate = "")) }) {
             onChange(draft.copy(endDate = it.toString()))
         }
         RowDivider()
@@ -298,7 +299,7 @@ private fun NumberRow(label: String, value: String, placeholder: String, onChang
 }
 
 @Composable
-private fun DaysField(label: String, selected: Set<Int>, text: TabScheduleText, onChange: (Set<Int>) -> Unit) {
+private fun DaysField(label: String, selected: Set<Int>, onChange: (Set<Int>) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = IosText.body)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -324,11 +325,11 @@ private fun DaysField(label: String, selected: Set<Int>, text: TabScheduleText, 
 }
 
 @Composable
-private fun TimesField(times: List<String>, text: TabScheduleText, onChange: (List<String>) -> Unit) {
+private fun TimesField(times: List<String>, onChange: (List<String>) -> Unit) {
     var adding by remember { mutableStateOf(false) }
     times.forEachIndexed { index, time ->
         TimeRow(
-            text.time, time, text,
+            text.time, time,
             onRemove = if (times.size > 1) ({ onChange(times.filterIndexed { i, _ -> i != index }) }) else null,
         ) { next -> onChange(times.toMutableList().also { it[index] = next }) }
         RowDivider()
@@ -338,20 +339,20 @@ private fun TimesField(times: List<String>, text: TabScheduleText, onChange: (Li
         modifier = Modifier.fillMaxWidth().clickable { adding = true }.padding(horizontal = 16.dp, vertical = 12.dp),
     )
     if (adding) {
-        TimeDialog("12:00", text, onDismiss = { adding = false }) { onChange((times + it).distinct()) }
+        TimeDialog("12:00", onDismiss = { adding = false }) { onChange((times + it).distinct()) }
     }
 }
 
 @Composable
-private fun TimeRow(label: String, time: String, text: TabScheduleText, onRemove: (() -> Unit)? = null, onChange: (String) -> Unit) {
+private fun TimeRow(label: String, time: String, onRemove: (() -> Unit)? = null, onChange: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     ValueRow(label, time, text.removeTime, onRemove) { open = true }
-    if (open) TimeDialog(time, text, onDismiss = { open = false }, onPick = onChange)
+    if (open) TimeDialog(time, onDismiss = { open = false }, onPick = onChange)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DateRow(label: String, date: LocalDate?, text: TabScheduleText, onClear: (() -> Unit)? = null, onChange: (LocalDate) -> Unit) {
+private fun DateRow(label: String, date: LocalDate?, onClear: (() -> Unit)? = null, onChange: (LocalDate) -> Unit) {
     var open by remember { mutableStateOf(false) }
     ValueRow(label, date?.toString() ?: text.none, text.clear, onClear.takeIf { date != null }) { open = true }
     if (open) {
@@ -390,7 +391,7 @@ private fun ValueRow(label: String, value: String, removeLabel: String, onRemove
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TimeDialog(time: String, text: TabScheduleText, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+private fun TimeDialog(time: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     val initial = parseTimeText(time) ?: LocalTime.of(9, 0)
     val state = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute, is24Hour = true)
     AlertDialog(
