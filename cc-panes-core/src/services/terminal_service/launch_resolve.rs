@@ -380,6 +380,19 @@ impl TerminalService {
                 Err(error) => return Err(error),
             }
         }
+        // 远程工作空间的工具由 cc-panes-ctl 提供；缺了它适配器会拒绝启动，不会退回本机工具。
+        if ssh.is_none()
+            && cc_cli_adapters::remote_workspace::read_marker(Path::new(project_path))?.is_some()
+        {
+            if let Some(ctl) =
+                super::super::ctl_sidecar::ctl_binary_path(sidecar_resource_dir.as_deref())
+            {
+                adapter_options.insert(
+                    cc_cli_adapters::remote_workspace::CTL_OPTION.to_string(),
+                    serde_json::json!(ctl.to_string_lossy()),
+                );
+            }
+        }
         let shared_mcp_service = self.shared_mcp_service.read().clone();
         // daemon 进程不经手配置修改，内存里的副本可能是旧的；远程 MCP 的请求头只存在文件里
         let shared_mcp_config = shared_mcp_service

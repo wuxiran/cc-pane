@@ -1,11 +1,13 @@
 // 远程数据始终留在设备快照里，不参与本机的路径匹配、分组、拖放和归档。
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Loader2, RefreshCw } from "lucide-react";
+import { LocalClaudeDirectoryForm } from "@/components/devices/LocalClaudeDirectoryForm";
 import { deviceStatus, joinSessions, visibleCliTools } from "@/components/devices/devicesModel";
 import { RemoteProjectRow, RemoteSessionButton, useDeviceSessionActions } from "@/components/devices/RemoteWorkspaceRows";
 import { useDevicesStore } from "@/stores/useDevicesStore";
 import { useExplorerSectionsStore } from "@/stores/useExplorerSectionsStore";
+import { useSshMachinesStore } from "@/stores/useSshMachinesStore";
 import type { DeviceSnapshot, DeviceSummary } from "@/types/device";
 import { startVisibleInterval } from "@/utils/visibleInterval";
 import { sidebarSectionHeaderClass } from "./sidebarStyles";
@@ -21,6 +23,12 @@ export default function RemoteWorkspaceSection({ device, active }: { device: Dev
   const refreshing = useDevicesStore((s) => s.refreshing[device.id]);
   const refresh = useDevicesStore((s) => s.refresh);
   const status = deviceStatus(snapshot);
+
+  // 主机清单平时由「设备」页加载；直接进侧栏时可能还没有
+  useEffect(() => {
+    const store = useSshMachinesStore.getState();
+    if (!store.machines.length) void store.load();
+  }, []);
 
   useEffect(() => {
     if (collapsed || !active) return;
@@ -47,8 +55,18 @@ export default function RemoteWorkspaceSection({ device, active }: { device: Dev
       </div>
       {!collapsed && (snapshot?.online
         ? <RemoteTree device={device} snapshot={snapshot} />
-        : <p role="status" title={snapshot?.error ?? undefined} className="px-2 py-1 text-xs text-[var(--app-text-tertiary)]">{t(`devices.status.${status}`)}</p>)}
+        : <OfflineDevice device={device}><p role="status" title={snapshot?.error ?? undefined} className="px-2 py-1 text-xs text-[var(--app-text-tertiary)]">{t(`devices.status.${status}`)}</p></OfflineDevice>)}
     </section>
+  );
+}
+
+function OfflineDevice({ device, children }: { device: DeviceSummary; children: ReactNode }) {
+  const actions = useDeviceSessionActions(device);
+  return (
+    <>
+      {children}
+      {actions.machine && <LocalClaudeDirectoryForm key={actions.machine.id} machine={actions.machine} actions={actions} />}
+    </>
   );
 }
 

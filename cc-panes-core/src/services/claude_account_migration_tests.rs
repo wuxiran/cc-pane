@@ -269,3 +269,37 @@ mod ensure_resume {
         );
     }
 }
+
+#[test]
+fn newest_transcript_prefers_the_latest_copy_and_rejects_bad_input() {
+    let home = tempfile::tempdir().unwrap();
+    let write = |root: &str, secs: u64| {
+        let dir = home.path().join(root).join("projects").join("-repo");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("abc.jsonl");
+        fs::write(&file, root).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+        file
+    };
+    let old = write("a", 1_000);
+    let new = write("b", 2_000);
+    let roots = [home.path().join("a/projects")];
+
+    // 索引给的那份更新：用它；反过来提示是旧的，也不能盖过更新的那份。
+    assert_eq!(
+        newest_transcript("abc", Some(&new), &roots),
+        Some(new.clone())
+    );
+    let roots = [home.path().join("b/projects")];
+    assert_eq!(newest_transcript("abc", Some(&old), &roots), Some(new));
+    // 提示指向不存在的文件（hook 在首条消息前会报一个还没有的路径）时退回目录查找。
+    let missing = home.path().join("c/projects/-repo/abc.jsonl");
+    assert!(newest_transcript("abc", Some(&missing), &roots).is_some());
+    assert_eq!(newest_transcript("../abc", None, &roots), None);
+    assert_eq!(newest_transcript("nope", None, &roots), None);
+}

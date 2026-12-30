@@ -22,7 +22,7 @@ export const useSshMachinesStore = create<SshMachinesState>((set, get) => ({
   load: async () => {
     try {
       const machines = await sshMachineService.listSshMachines();
-      set({ machines });
+      set({ machines: Array.isArray(machines) ? machines : [] });
     } catch (e) {
       handleErrorSilent(e, "load ssh machines");
     }

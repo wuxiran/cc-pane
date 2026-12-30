@@ -39,6 +39,7 @@ import type { Tab } from "@/types";
 import type { TFunction } from "i18next";
 import CommandMenuItem from "@/components/commands/CommandMenuItem";
 import RestoreClosedTabsMenu from "./RestoreClosedTabsMenu";
+import SwitchLaunchProfileMenu from "./SwitchLaunchProfileMenu";
 import TabQuickCommandsMenu from "./TabQuickCommandsMenu";
 import { handleError } from "@/utils/errorHandler";
 import CodexMenuItems from "@/components/agentchat/CodexMenuItems";
@@ -165,6 +166,9 @@ export default function TabContextMenuContent({
         </ContextMenuItem>
         {forkSource && !forkSource.ssh && (
           <ContextMenuItem onClick={() => setForkOpen(true)}><GitFork /> {t("forkChat")}</ContextMenuItem>
+        )}
+        {menuOpen && forkSource?.cliTool === "claude" && forkSource.resumeId && !forkSource.ssh && !forkSource.wsl && tab.sessionId && (
+          <SwitchLaunchProfileMenu tab={tab} />
         )}
         {purityProvider && (
           <ContextMenuItem onClick={() => setPurityOpen(true)}><ShieldCheck /> {t("checkChannelPurity")}</ContextMenuItem>
