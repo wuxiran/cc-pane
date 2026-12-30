@@ -607,6 +607,7 @@ impl CliToolAdapter for ClaudeAdapter {
             prompt_id: text_field(payload, &["prompt_id"]),
             transcript_path: text_field(payload, &["transcript_path"]),
             last_reply: text_field(payload, &["last_assistant_message"]),
+            compact: compact_phase(payload),
             ..crate::HookInfo::default()
         }
         .with_claude_style_tool(payload)
@@ -666,6 +667,18 @@ impl CliToolAdapter for ClaudeAdapter {
             ToolKind::Custom => return None,
         };
         Some(tool_str.to_string())
+    }
+}
+
+/// PreCompact 带 `trigger`（manual / auto）；压缩完是 `source: "compact"` 的 SessionStart。
+fn compact_phase(payload: &serde_json::Value) -> Option<crate::CompactPhase> {
+    use crate::CompactPhase;
+    let field = |key: &str| payload.get(key).and_then(serde_json::Value::as_str);
+    match field("hook_event_name")? {
+        "PreCompact" if field("trigger") == Some("manual") => Some(CompactPhase::ManualStart),
+        "PreCompact" => Some(CompactPhase::AutoStart),
+        "SessionStart" if field("source") == Some("compact") => Some(CompactPhase::Finished),
+        _ => None,
     }
 }
 

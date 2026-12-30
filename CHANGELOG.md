@@ -31,6 +31,8 @@
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed
+- A Claude session that compacts its context while idle no longer shows as running for up to 10 minutes afterwards, on the phone and on the desktop. After a manual `/compact`, the session goes back to idle.
+- The phone can load earlier messages of sessions started by a custom launcher that keeps Claude's data in its own directory. No extra directories need to be set. If an account switch left several copies of a conversation, the newest one is read.
 - "Start on boot" in settings had no effect. It now opens CC-Panes when you log in, and is called "Open at login". If you had turned it on before, it takes effect after you run this version once; turn it off in General settings if you don't want it.
 - Frequent launches in empty panes now show the launch profile name and launch with that profile, instead of silently switching back to the default.
 - AI panels in installed builds show their styles and respond to their buttons again. The app's own security policy was blocking both.

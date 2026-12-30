@@ -1,6 +1,16 @@
 //! 一条 hook 载荷的内容：各 CLI 字段名不同，由 adapter 归一，通用代码只认 [`HookInfo`]。
 use serde_json::Value;
 
+/// 上下文压缩进行到哪一步。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactPhase {
+    /// 用户自己敲的压缩命令，开始。
+    ManualStart,
+    /// CLI 自动压缩，开始。空闲时也会发生（Claude Code 的 idleCompaction）。
+    AutoStart,
+    Finished,
+}
+
 /// 字段都可缺：CLI 没带、或该事件不含这一项时为 `None`。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookInfo {
@@ -17,6 +27,7 @@ pub struct HookInfo {
     /// 工具在做什么，一行短文（界面显示用）。
     pub tool_summary: Option<String>,
     pub error_type: Option<String>,
+    pub compact: Option<CompactPhase>,
 }
 
 impl HookInfo {

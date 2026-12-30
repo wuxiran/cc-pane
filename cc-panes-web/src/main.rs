@@ -459,6 +459,9 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     let runner_repo = Arc::new(RunnerRepository::new(database.clone()));
     let usage_stats_repo = Arc::new(UsageStatsRepository::new(database.clone()));
     let session_index_repo = Arc::new(SessionIndexRepository::new(database.clone()));
+    cc_panes_core::services::session_index_roots::register_learned_roots_source(
+        &session_index_repo,
+    );
     let workspace_service = Arc::new(WorkspaceService::new(app_paths.workspaces_dir()));
     let project_service = Arc::new(ProjectService::new(project_repo));
     let todo_service = Arc::new(TodoService::new(todo_repo));
