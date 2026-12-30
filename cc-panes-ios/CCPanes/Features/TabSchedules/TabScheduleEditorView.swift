@@ -81,8 +81,9 @@ struct TabScheduleEditorView: View {
                     TextField("间隔", value: $draft.every, format: .number.grouping(.never))
                         .keyboardType(.numberPad)
                         .multilineTextAlignment(.center)
+                        .padding(.vertical, 6)
                         .frame(width: 64)
-                        .textFieldStyle(.roundedBorder)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                     Picker("单位", selection: $draft.unit) {
                         Text("分钟").tag(TabScheduleRule.Unit.minutes)
                         Text("小时").tag(TabScheduleRule.Unit.hours)
