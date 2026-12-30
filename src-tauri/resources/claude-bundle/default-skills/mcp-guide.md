@@ -134,6 +134,13 @@ message_tab(tabId, message, submit?)
 - 用户说「发到我手机」「传给我」，或你生成了报告 / 截图 / 安装包这类要用户在手机上看的产物时用；`path` 用绝对路径（相对路径按当前项目目录解析）。
 - 返回 `pairedDevices: 0` 时说明还没配对手机，照 `hint` 告诉用户去哪配对，不要说「已发到手机」。
 
+Agent Chat 对话标签（不是终端）的回复里可以直接放图，不用调工具：
+
+- ` ```html-preview ` 围栏放一段静态 HTML 或内联 `<svg>`（图表、示意图、对比表、界面样稿），写完即内嵌显示；流程图、时序图用 ` ```mermaid `。
+- 不运行脚本，也不加载网络图片 / 字体 / CDN；样式写在 `<style>` 或 `style=` 里，图片用 `data:`。单块不超过 256 KB。
+- 颜色用 `var(--app-text-primary)`、`var(--app-text-secondary)`、`var(--app-border)`、`var(--app-panel-bg)`、`var(--app-accent)`、`var(--app-status-success|warning|danger)`，深浅主题都看得清。
+- 给用户看源码时仍用普通 ` ```html ` / ` ```svg `，它默认是代码，旁边有「预览」按钮。需要按钮回传时才用 AI 面板。
+
 AI 面板（`open_ai_panel` / `update_ai_panel` / `close_ai_panel` / `claim_ai_panel` / `get_ai_panel_events` / `list_ai_panel_history`）
 
 - `display`：`auto`（默认，听用户偏好）/ `dialog`（请求弹框）/ `dock`（请求右侧 Dock）/ `silent`（只标未读）。`dialog` / `dock` 可盖过用户的自动打开偏好，但受「允许 AI 请求弹出面板」总闸约束。

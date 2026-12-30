@@ -1,0 +1,20 @@
+{
+  "preview": "预览",
+  "code": "代码",
+  "showCode": "查看代码",
+  "showPreview": "预览",
+  "copy": "复制源码",
+  "expand": "放大",
+  "expandHint": "放大查看这个预览",
+  "expandedPreview": "放大的预览",
+  "load": "显示预览",
+  "retry": "重试",
+  "noScripts": "预览里不运行脚本。",
+  "noRemote": "已拦截网络图片和文件。",
+  "error": {
+    "tooLarge": "内容超过 256 KB，无法预览。",
+    "empty": "这段内容没有可显示的东西。",
+    "unsafe": "这段标记格式有误，无法安全预览。",
+    "failed": "预览没有加载出来。"
+  }
+}

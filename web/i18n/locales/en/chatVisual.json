@@ -1,0 +1,20 @@
+{
+  "preview": "Preview",
+  "code": "Code",
+  "showCode": "Show code",
+  "showPreview": "Preview",
+  "copy": "Copy source",
+  "expand": "Expand",
+  "expandHint": "Larger view of this preview",
+  "expandedPreview": "Expanded preview",
+  "load": "Show preview",
+  "retry": "Try again",
+  "noScripts": "Scripts don't run in previews.",
+  "noRemote": "Images and files from the web are blocked.",
+  "error": {
+    "tooLarge": "Too large to preview (over 256 KB).",
+    "empty": "Nothing to show in this preview.",
+    "unsafe": "This markup is malformed and can't be previewed safely.",
+    "failed": "The preview didn't load."
+  }
+}
