@@ -89,10 +89,12 @@ async fn cancellation_fences_late_questions_and_admits_the_next_turn() {
         .register("s2".into(), json!(2), form(), |_| async { unreachable!() })
         .await
         .unwrap());
+    assert_eq!(pending.pending_count().await, 1);
     assert_eq!(
         pending.cancel_request(&json!(2)).await,
         Some("s2".to_string())
     );
+    assert_eq!(pending.pending_count().await, 0);
     assert!(pending
         .respond("s2", json!({"action":"decline"}), |_, _| async {
             unreachable!()

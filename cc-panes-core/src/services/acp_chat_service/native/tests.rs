@@ -145,6 +145,13 @@ impl Fixture {
             )
             .await
     }
+    /// 唯一一个活对话在列表里的（待审批，待回答）数。
+    async fn live_pending(&self) -> (u64, u64) {
+        let rows = serde_json::to_value(self.service.list_live_chats().await).unwrap();
+        let count = |key: &str| rows[0][key].as_u64().unwrap();
+        (count("pendingPermissions"), count("pendingQuestions"))
+    }
+
     async fn event(&self, kind: &str) -> Value {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -242,6 +249,7 @@ async fn native_permission_question_cancel_and_resume_are_real_protocol_paths() 
         .unwrap();
     let permission = f.event("permission_request").await;
     let key = permission["requestKey"].as_str().unwrap();
+    assert_eq!(f.live_pending().await, (1, 0));
     assert!(f
         .service
         .respond_permission("chat", key.into(), Some("acceptForSession".into()))
@@ -258,6 +266,7 @@ async fn native_permission_question_cancel_and_resume_are_real_protocol_paths() 
         .await
         .unwrap();
     let question = f.event("elicitation_request").await;
+    assert_eq!(f.live_pending().await, (0, 1));
     f.service
         .respond_elicitation(
             "chat",
