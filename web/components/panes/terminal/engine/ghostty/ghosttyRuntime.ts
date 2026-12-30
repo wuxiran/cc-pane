@@ -28,7 +28,7 @@ export interface GhosttyRuntime {
   createGhostty(): Promise<GhosttyWebModule.Ghostty>;
   /**
    * 同步版本（`new WebAssembly.Instance`）：TerminalEngineFactory.create 必须同步构造。
-   * 模块已预编译且只有 ~420KB，远低于浏览器主线程同步实例化的 8MB 限制。
+   * 模块已预编译且不到 1MB，远低于浏览器主线程同步实例化的 8MB 限制。
    */
   createGhosttySync(): GhosttyWebModule.Ghostty;
 }

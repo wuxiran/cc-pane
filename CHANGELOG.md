@@ -7,7 +7,7 @@
 ## 0.14.0 - Unreleased
 
 ### Changed
-- **The experimental ghostty terminal engine is switched off for now.** Its core can loop forever after a terminal changes width, freezing the whole window. If you had chosen ghostty, new terminals use xterm instead; it will return once the fixed core has been adopted.
+- **The experimental ghostty terminal engine is switched off for now.** Its core can loop forever after a terminal changes width, freezing the whole window. If you had chosen ghostty, new terminals use xterm instead; the core has been replaced with a fixed version, and the engine will return once that has proven itself in real use.
 
 ### Fixed
 - Disk cleanup protects registered projects in all folders and skips dependency folders with nested Git repositories or unreadable subfolders.

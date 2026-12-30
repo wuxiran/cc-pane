@@ -7,7 +7,7 @@ import type { GhosttyRuntime } from "./ghosttyRuntime";
 import { snapshotGrid, readViewportLines, type GridSource, type GridTextSnapshot } from "./ghosttyGrid";
 import { defaultsFromColors, serializeGridToAnsi } from "./ghosttyAnsiSnapshot";
 import { VtSequenceHooks } from "./vtSequenceHooks";
-import { scrollbackLinesToBytes } from "./ghosttyScrollback";
+import { scrollbackLineBudget } from "./ghosttyScrollback";
 
 export type TerminalWriteData = string | Uint8Array;
 
@@ -34,7 +34,7 @@ export function feedThroughHooks(
 export interface GhosttyVtCoreOptions {
   cols: number;
   rows: number;
-  /** 回滚行数（xterm 口径），内部换算成字节上限。 */
+  /** 回滚行数（xterm 口径）。 */
   scrollback?: number;
 }
 
@@ -51,7 +51,7 @@ export class GhosttyVtCore {
 
   constructor(ghostty: Ghostty, options: GhosttyVtCoreOptions) {
     this.terminal = ghostty.createTerminal(options.cols, options.rows, {
-      scrollbackLimit: scrollbackLinesToBytes(options.scrollback ?? 10_000, options.cols),
+      scrollbackLimit: scrollbackLineBudget(options.scrollback ?? 10_000),
     });
   }
 

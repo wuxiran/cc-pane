@@ -144,8 +144,9 @@ describe("GhosttyVtCore (real WASM)", () => {
     const term = await GhosttyVtCore.create(runtime, { cols: 100, rows: 30, scrollback: 2000 });
     for (let i = 0; i < 6000; i++) term.write(`line ${i}\r\n`);
     const kept = term.terminal.getScrollbackLength();
-    expect(kept).toBeGreaterThanOrEqual(2000);
-    expect(kept).toBeLessThan(6000);
+    // 按 page 粒度裁剪，保留行数是近似值。
+    expect(kept).toBeGreaterThanOrEqual(1800);
+    expect(kept).toBeLessThan(3000);
     term.dispose();
   });
 

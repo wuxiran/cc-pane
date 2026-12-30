@@ -1,4 +1,4 @@
-// ghostty-web 0.4.0 的按键编码与 xterm 不一致的部分，在这里按 xterm 口径补齐：
+// ghostty-web 的按键编码与 xterm 不一致的部分，在这里按 xterm 口径补齐：
 //   - 只按 Shift 时它丢掉修饰键（Shift+Tab 变成 Tab、Shift+Home 变成 Home）；
 //   - Ctrl+Enter / Ctrl+[ 等发出 modifyOtherKeys / CSI u 序列，而应用没有协商过这些协议，
 //     程序会当成乱码（vim 的 Ctrl+[ 不再是 Esc）；

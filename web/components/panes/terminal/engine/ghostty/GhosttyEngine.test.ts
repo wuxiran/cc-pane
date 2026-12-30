@@ -270,6 +270,19 @@ describe("GhosttyEngine (real ghostty-web + WASM)", () => {
     expect(lines(engine).join("\n")).toContain("AFTER");
   });
 
+  // 0.4.0 自带的内核在这组操作里会死循环（coder/ghostty-web#240），卡死整个窗口。
+  it("survives width changes over many colours and hyperlinks", () => {
+    const engine = open(119, 45);
+    const line = (n: number) =>
+      `\x1b[38;2;${(n * 31) % 256};${(n >> 8) % 256};22ma\x1b[0m \x1b]8;;https://example.com/${n}\x07link-${n}\x1b]8;;\x07\r\n`;
+    for (let n = 0; n < 1000; n++) engine.write(line(n));
+    for (const cols of [118, 57, 40, 210, 119]) {
+      engine.resize(cols, 45);
+      for (let n = 0; n < 250; n++) engine.write(line(n));
+    }
+    expect(engine.snapshot()).toContain("link-249");
+  });
+
   describe("text input surface", () => {
     function openWithData(cols = 20, rows = 4) {
       const engine = open(cols, rows);
@@ -291,34 +304,27 @@ describe("GhosttyEngine (real ghostty-web + WASM)", () => {
       expect(document.activeElement).toBe(textarea);
     });
 
-    it("shows the composition at the cursor and commits it exactly once", async () => {
-      const { engine, sent, textarea, root } = openWithData();
-      Object.defineProperty(root, "clientWidth", { value: 1000 });
-      Object.defineProperty(root, "clientHeight", { value: 1000 });
+    it("commits a composition exactly once and leaves nothing behind in the textarea", async () => {
+      const { engine, sent, textarea } = openWithData();
       await writeAndWait(engine, "\r\n> abc");
       engine.focus();
       textarea.dispatchEvent(composition("compositionstart"));
       textarea.dispatchEvent(composition("compositionupdate", "sxs"));
-      const preedit = root.querySelector<HTMLElement>(".cc-ghostty-preedit");
-      const cell = engine.getCellSize();
-      expect(preedit?.textContent).toBe("sxs");
-      expect(preedit?.style.display).toBe("block");
-      expect(parseFloat(textarea.style.left)).toBeCloseTo(5 * (cell?.width ?? 0));
-      expect(parseFloat(textarea.style.top)).toBeCloseTo(cell?.height ?? 0);
-      expect(preedit?.style.left).toBe(textarea.style.left);
-
+      expect(sent).toEqual([]);
+      textarea.value = "陕西省";
       textarea.dispatchEvent(new InputEvent("input", { inputType: "insertFromComposition", data: "陕西省", bubbles: true }));
       textarea.dispatchEvent(composition("compositionend", "陕西省"));
       expect(sent).toEqual(["陕西省"]);
-      expect(preedit?.style.display).toBe("none");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(textarea.value).toBe("");
     });
 
     it("sends text inserted without a composition (CJK punctuation, dictation)", () => {
       const { sent, textarea } = openWithData();
       const before = new InputEvent("beforeinput", { inputType: "insertText", data: "，", bubbles: true, cancelable: true });
       textarea.dispatchEvent(before);
-      expect(before.defaultPrevented).toBe(false);
-      textarea.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "，", bubbles: true }));
+      // ghostty-web 自己发送并取消默认行为，浏览器就不会再触发 input。
+      expect(before.defaultPrevented).toBe(true);
       expect(sent).toEqual(["，"]);
       expect(textarea.value).toBe("");
     });
@@ -332,6 +338,20 @@ describe("GhosttyEngine (real ghostty-web + WASM)", () => {
       textarea.dispatchEvent(event);
       expect(sent).toHaveLength(1);
       expect(event.defaultPrevented).toBe(false);
+    });
+
+    it("hands the context menu to the app without touching the textarea or focus", () => {
+      const { textarea, root } = openWithData();
+      const style = textarea.style.cssText;
+      const onMenu = vi.fn((event: Event) => event.preventDefault());
+      root.parentElement?.addEventListener("contextmenu", onMenu);
+      const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 12 });
+      root.querySelector("canvas")?.dispatchEvent(event);
+      expect(onMenu).toHaveBeenCalledTimes(1);
+      expect(onMenu.mock.calls[0][0]).toMatchObject({ clientX: 40, clientY: 12, button: 2 });
+      expect(event.defaultPrevented).toBe(true);
+      expect(textarea.style.cssText).toBe(style);
+      expect(document.activeElement).not.toBe(textarea);
     });
 
     it("pastes with carriage returns", () => {
