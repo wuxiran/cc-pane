@@ -26,6 +26,7 @@
 
 ### Fixed
 - Frequent launches in empty panes now show the launch profile name and launch with that profile, instead of silently switching back to the default.
+- AI panels in installed builds show their styles and respond to their buttons again. The app's own security policy was blocking both.
 
 ## 0.14.0 - 2026-12-30
 

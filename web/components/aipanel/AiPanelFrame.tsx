@@ -12,9 +12,12 @@ const ACTION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 let nextBridgeSequence = 1;
 
-function bridgeScript(bridgeId: string): string {
-  return `(() => {
-  const bridgeId = ${JSON.stringify(bridgeId)};
+/**
+ * iframe 继承主窗口 CSP，正式版只放行 tauri.conf.json 里列出的脚本哈希，所以内容必须固定，
+ * bridgeId 从 `<html>` 上读。改动后要同步 AI_PANEL_BRIDGE_HASH 与 tauri.conf.json（测试会校验）。
+ */
+export const AI_PANEL_BRIDGE = `(() => {
+  const bridgeId = document.documentElement.dataset.bridgeId;
   const actionPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   const maxPayloadBytes = 4096;
   document.addEventListener("click", (event) => {
@@ -42,11 +45,12 @@ function bridgeScript(bridgeId: string): string {
     }, "*");
   });
 })();`;
-}
+
+export const AI_PANEL_BRIDGE_HASH = "'sha256-gySTWjqpE1GxsBSXvK8+z21RiYWPoi7Tu4lNIvQF3/c='";
 
 export function buildAiPanelSrcDoc(content: string, bridgeId: string): string {
   return `<!doctype html>
-<html>
+<html data-bridge-id="${bridgeId}">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${sandboxFrameCsp("'unsafe-inline'")}">
@@ -55,7 +59,7 @@ export function buildAiPanelSrcDoc(content: string, bridgeId: string): string {
 :root{${sandboxFrameThemeCss()}color:var(--app-text-primary);background:var(--app-content);font-family:Inter,system-ui,sans-serif}
 *{box-sizing:border-box}html,body{min-height:100%;margin:0}body{padding:16px}button,input,select,textarea{font:inherit}
 </style>
-<script>${bridgeScript(bridgeId)}</script>
+<script>${AI_PANEL_BRIDGE}</script>
 </head>
 <body>${content}</body>
 </html>`;
