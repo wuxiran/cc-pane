@@ -12,6 +12,9 @@ struct SessionIndexEntry: Decodable, Sendable, Equatable {
     var lastSummary: String
     var mtimeMs: Int64
 
+    /// Claude 的子任务记录（`agent-…`）不是会话，续接必然失败，不列给用户。
+    var isResumable: Bool { !(cliTool.lowercased() == "claude" && sessionId.hasPrefix("agent-")) }
+
     init(sessionId: String, cliTool: String, cwd: String, projectName: String = "", workspaceName: String? = nil,
          firstPrompt: String = "", title: String? = nil, lastSummary: String = "", mtimeMs: Int64 = 0) {
         self.sessionId = sessionId
@@ -53,8 +56,11 @@ struct SessionIndexEntry: Decodable, Sendable, Equatable {
 
 extension APIClient {
     func sessionIndex(limit: Int = 200) async throws -> [SessionIndexEntry] {
-        try await get("/api/session-index", query: [URLQueryItem(name: "scope", value: "all"),
-                                                   URLQueryItem(name: "limit", value: String(limit))])
+        // 旧版电脑端会把子任务记录混进来（能占七成），多取一些再筛，免得真正的会话被挤掉。
+        let all: [SessionIndexEntry] = try await get("/api/session-index", query: [
+            URLQueryItem(name: "scope", value: "all"), URLQueryItem(name: "limit", value: String(limit * 3)),
+        ])
+        return Array(all.filter(\.isResumable).prefix(limit))
     }
 }
 

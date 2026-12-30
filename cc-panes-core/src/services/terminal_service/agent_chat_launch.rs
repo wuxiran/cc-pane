@@ -168,7 +168,21 @@ impl TerminalService {
         overlay.env.extend(generated);
         match cli_tool {
             CliTool::Codex => codex_overlay(&mut overlay, &plan, &launch_env, &adapter_options),
-            _ => claude_overlay(&mut overlay, &plan, &adapter_options),
+            _ => {
+                claude_overlay(&mut overlay, &plan, &adapter_options);
+                // 运行配置 / 供应商指定的启动命令；都没有时启动层再看全局设置。
+                overlay.env.extend(
+                    super::launch_options::effective_executable_override(
+                        Some(profile),
+                        plan.provider.as_ref(),
+                        cli_tool.as_id(),
+                        None,
+                    )
+                    .and_then(|command| {
+                        crate::services::acp_engine::claude_executable_env(&command)
+                    }),
+                );
+            }
         }
         // 用户在供应商 / 账号上填的变量最后应用：优先于自动生成的（与终端同口径）。
         let mut custom: Vec<(String, String)> = launch_env.custom_env_map().into_iter().collect();

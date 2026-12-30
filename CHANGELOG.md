@@ -22,6 +22,8 @@
 ### Fixed
 - Frequent launches in empty panes now show the launch profile name and launch with that profile, instead of silently switching back to the default.
 - Phone: reading back in a chat no longer jumps to the bottom when new text arrives, unsent text and attachments are kept when you leave or the app is closed, chats with history no longer sometimes open blank, and one slow computer no longer holds up the others.
+- Phone: the session list no longer fills up with internal subagent records, which could not be started. The desktop session list is cleaned up too.
+- Agent Chat, automations and bots with Claude now use the Claude command set in Settings, like terminals do. Before, they ran the stock Claude and could fail with "Authentication required".
 
 ## 0.14.0 - 2026-12-30
 

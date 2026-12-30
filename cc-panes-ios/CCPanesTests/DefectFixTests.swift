@@ -347,4 +347,10 @@ final class HubAndCountTests: XCTestCase {
         XCTAssertEqual(hub.link("fast")?.failures, 2)
         XCTAssertEqual(hub.link("slow")?.failures, 0, "慢的同时只有一轮在跑")
     }
+
+    func testSubagentRecordsAreNotResumable() {
+        XCTAssertFalse(SessionIndexEntry(sessionId: "agent-a977bfe92d2a1cd50", cliTool: "claude", cwd: "/p").isResumable)
+        XCTAssertTrue(SessionIndexEntry(sessionId: "26a63c09-c1ef-42ae-a8cd-fc35de62366a", cliTool: "claude", cwd: "/p").isResumable)
+        XCTAssertTrue(SessionIndexEntry(sessionId: "agent-x", cliTool: "codex", cwd: "/p").isResumable)
+    }
 }

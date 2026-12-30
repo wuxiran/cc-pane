@@ -207,6 +207,10 @@ use list_items;
 
 pub(crate) trait IndexReader: Sync {
     fn parse(&self, path: &Path) -> Result<ParsedSessionTranscript, String>;
+    /// 会话根下的这个文件是不是一个能续接的会话（而不是子任务记录之类的附属文件）。
+    fn is_session_file(&self, _root: &Path, _path: &Path) -> bool {
+        true
+    }
     /// 从 hook 上报的一条转录路径反推它所在的会话根；不是这个 CLI 的布局返回 `None`。
     fn root_of_transcript(&self, _path: &Path) -> Option<PathBuf> {
         None
