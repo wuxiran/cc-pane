@@ -44,6 +44,7 @@ import { isTauriRuntime } from "@/services/runtime";
 import SessionWorkspaceMenu from "./SessionWorkspaceMenu";
 import RemoteTargetChip from "./RemoteTargetChip";
 import { remoteLaunchOf } from "./remoteTarget";
+import ChatLimitBanner from "./ChatLimitBanner";
 import ChatPermissionQueue from "./ChatPermissionQueue";
 import ChatQuestionQueue from "./ChatQuestionQueue";
 import { startConfiguredChat } from "./startConfiguredChat";
@@ -55,7 +56,6 @@ import { useBotChatBootstrap } from "@/components/bots/useBotChatBootstrap";
 const ChatForkDialog = lazyWithRetry(() => import("@/components/chatfork/ChatForkDialog"), "ChatForkDialog");
 const ForkReviewDialog = lazyWithRetry(() => import("@/components/chatfork/ForkReviewDialog"), "ForkReviewDialog");
 const CodexHandoffDialog = lazyWithRetry(() => import("./CodexHandoffDialog"), "CodexHandoffDialog");
-
 
 /**
  * compact：右侧面板里的窄版。只留对话本体和输入框——会话顶栏、时间线导航、
@@ -453,7 +453,7 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
       <ChatPermissionQueue chatId={tab.id} />
       {handoff && <Suspense fallback={null}><CodexHandoffDialog cwd={handoff.cwd} chatId={tab.id} selection={handoff.selection} lastReply={handoff.lastReply} onClose={() => setHandoff(null)} /></Suspense>}
       <ChatQuestionQueue chatId={tab.id} />
-
+      <ChatLimitBanner chatId={tab.id} />
       {ended ? (
         <div className="agent-chat-ended px-3 pb-3 pt-1">
           {setupRecovery ? (

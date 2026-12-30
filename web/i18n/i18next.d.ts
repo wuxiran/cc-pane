@@ -10,6 +10,7 @@ import type sessionBind from "./locales/zh-CN/sessionBind.json";
 import type tabContextMenu from "./locales/zh-CN/tabContextMenu.json";
 import type codexIntegration from "./locales/zh-CN/codexIntegration.json";
 import type chatVisual from "./locales/zh-CN/chatVisual.json";
+import type chatLimit from "./locales/zh-CN/chatLimit.json";
 
 type BaseResources = (typeof resources)["zh-CN"];
 
@@ -25,6 +26,7 @@ declare module "i18next" {
       browserAnnotations: typeof browserAnnotations;
       codexIntegration: typeof codexIntegration;
       chatVisual: typeof chatVisual;
+      chatLimit: typeof chatLimit;
     };
   }
 }

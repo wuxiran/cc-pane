@@ -5,7 +5,7 @@ import { useChatQueueStore, type QueuedChatMessage } from "@/stores/useChatQueue
 import { handleErrorSilent } from "@/utils/errorHandler";
 import { submitReservedPrompt } from "./submitReservedPrompt";
 
-const isIdle = (chat: AgentChatSessionState | undefined): boolean =>
+export const isIdle = (chat: AgentChatSessionState | undefined): boolean =>
   Boolean(chat && chat.snapshot?.phase === "ready" && !chat.pendingPrompt && !chat.setup && !chat.replay);
 
 /** 现在按 Enter 应该排队而不是直接发。队列暂停且会话空闲时，新消息直接发，不带动旧队列。 */

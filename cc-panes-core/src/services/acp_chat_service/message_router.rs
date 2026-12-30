@@ -95,6 +95,7 @@ async fn handle_notification(session: &Arc<AcpChatSession>, method: &str, params
         sync_mode_update_into_snapshot(session, &params).await;
         sync_config_options_into_snapshot(session, &params).await;
         remember_tool_kind(session, &params);
+        session.rate_limits().observe(&params);
         session
             .edits
             .lock()

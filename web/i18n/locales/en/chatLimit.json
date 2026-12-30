@@ -1,0 +1,15 @@
+{
+  "reached": "Usage limit reached.",
+  "resetsAt": "Resets {{time}}.",
+  "resetUnknown": "Reset time unknown.",
+  "resetPassed": "It should have reset by now.",
+  "keepOpen": "To resume at reset, keep CC-Panes open.",
+  "armed": "Will continue automatically after the reset. Keep CC-Panes open.",
+  "ended": "The session has ended. Restart it to continue.",
+  "sendFailed": "The continue message may not have been sent. Check the chat before you continue.",
+  "resumeAtReset": "Resume at reset",
+  "cancel": "Cancel",
+  "continue": "Continue",
+  "dismiss": "Dismiss",
+  "prompt": "The previous turn stopped because the usage limit was reached. The limit should have reset, so continue where you left off. If an action was interrupted, first check whether it already took effect before repeating it."
+}
