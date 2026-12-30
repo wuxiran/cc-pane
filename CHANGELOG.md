@@ -6,6 +6,9 @@
 
 ## 0.14.0 - Unreleased
 
+### Changed
+- **The experimental ghostty terminal engine is switched off for now.** Its core can loop forever after a terminal changes width, freezing the whole window. If you had chosen ghostty, new terminals use xterm instead; it will return once the fixed core has been adopted.
+
 ### Fixed
 - Disk cleanup protects registered projects in all folders and skips dependency folders with nested Git repositories or unreadable subfolders.
 - Turning off remote callers blocks existing guest grants even on all-interface listeners.

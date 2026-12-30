@@ -2,12 +2,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const ghosttyLoad = vi.hoisted(() => vi.fn());
 vi.mock("./ghostty/ghosttyEngineFactory", () => ({ loadGhosttyEngineFactory: ghosttyLoad }));
+const availability = vi.hoisted(() => ({ GHOSTTY_ENGINE_ENABLED: true }));
+vi.mock("./engineAvailability", () => availability);
 const xtermFactory = vi.hoisted(() => ({ kind: "xterm", capabilities: {}, create: vi.fn() }));
 vi.mock("./xterm/xtermRuntime", () => ({ loadXtermRuntime: vi.fn(async () => xtermFactory) }));
 
 import { isTerminalEngineKind, loadPreferredTerminalEngineFactory, loadTerminalEngineFactory } from "./index";
 
-afterEach(() => ghosttyLoad.mockReset());
+afterEach(() => {
+  ghosttyLoad.mockReset();
+  availability.GHOSTTY_ENGINE_ENABLED = true;
+});
 
 describe("terminal engine registry", () => {
   it("knows both engine kinds", () => {
@@ -38,5 +43,13 @@ describe("terminal engine registry", () => {
     const onFallback = vi.fn();
     await expect(loadPreferredTerminalEngineFactory("ghostty", onFallback)).resolves.toBe(xtermFactory);
     expect(onFallback).toHaveBeenCalledWith("ghostty", error);
+  });
+
+  it("uses xterm silently for a saved ghostty choice while the engine is switched off", async () => {
+    availability.GHOSTTY_ENGINE_ENABLED = false;
+    const onFallback = vi.fn();
+    await expect(loadPreferredTerminalEngineFactory("ghostty", onFallback)).resolves.toBe(xtermFactory);
+    expect(ghosttyLoad).not.toHaveBeenCalled();
+    expect(onFallback).not.toHaveBeenCalled();
   });
 });
