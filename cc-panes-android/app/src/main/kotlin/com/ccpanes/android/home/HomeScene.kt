@@ -35,6 +35,8 @@ import com.ccpanes.android.ComputerSheetPage
 import com.ccpanes.android.HomeDestination
 import com.ccpanes.android.HomeTab
 import com.ccpanes.android.Screen
+import com.ccpanes.android.tabschedules.chatScheduleExtras
+import com.ccpanes.android.tabschedules.terminalScheduleAction
 import com.ccpanes.android.TerminalRoute
 import com.ccpanes.android.automations.AutomationsComputer
 import com.ccpanes.android.automations.AutomationsPhoneView
@@ -357,6 +359,7 @@ private fun TerminalEntry(container: AppContainer, session: AppSession, route: T
         TerminalScreen(
             sessionId = route.sessionId, title = route.title, api = api, canWrite = link.canWrite,
             onClose = pop, keyBarMode = TerminalKeyBarMode.current(container.prefs),
+            extraMenu = terminalScheduleAction(link, route.sessionId, route.title),
         )
     }
 }
@@ -380,6 +383,7 @@ private fun ChatEntry(session: AppSession, route: ChatRoute, push: (Screen) -> U
             desktopTabExists = link.hasDesktopChatTab(route.chatId), onBack = pop,
             // 换引擎后的新对话在同一台电脑上
             onOpen = { next -> push(Screen.Chat(if (next.computerId.isEmpty()) next.copy(computerId = link.id) else next)) },
+            extras = chatScheduleExtras(link, route),
         )
     }
 }
@@ -403,8 +407,11 @@ private fun ContactEntry(session: AppSession, route: ContactRoute, push: (Screen
         onBack = pop,
     ) { chatRoute, service ->
         // Bot 所在电脑只读时对话也只读；电脑不在 hub 里（mock 通讯录）按可写
-        val canWrite = hub.contacts.contact(route.contactId)?.let { hub.link(it.nodeId)?.canWrite } ?: true
-        ChatScreenHost(route = chatRoute, service = service, canWrite = canWrite, desktopTabExists = false, onBack = pop)
+        val link = hub.contacts.contact(route.contactId)?.let { hub.link(it.nodeId) }
+        ChatScreenHost(
+            route = chatRoute, service = service, canWrite = link?.canWrite ?: true, desktopTabExists = false, onBack = pop,
+            extras = chatScheduleExtras(link, chatRoute),
+        )
     }
 }
 

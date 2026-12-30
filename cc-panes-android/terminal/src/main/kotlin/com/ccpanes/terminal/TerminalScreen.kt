@@ -44,6 +44,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -57,6 +58,9 @@ import com.ccpanes.core.APIClient
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
+/** 外壳加进终端页菜单的一项。 */
+data class TerminalMenuAction(val title: String, val icon: ImageVector, val onClick: () -> Unit)
+
 /**
  * 终端页：顶栏（返回 / 标题 /「适配本机」/ 菜单）+ 状态条 + 终端。
  *
@@ -68,6 +72,7 @@ import kotlinx.coroutines.delay
  * @param onImmersiveChange 进入 / 离开终端页时回调 true / false：外层据此隐藏底部 tab 栏与状态条。
  * @param focusRequest / onFocusConsumed / onTouch 多窗格用，见 [TerminalHost]。
  * @param keyBarMode 设置 →「按键栏」（[TerminalKeyBarMode.current]）。
+ * @param extraMenu 外壳加进菜单的一项（定时任务）；null = 不显示。
  */
 @Composable
 fun TerminalScreen(
@@ -83,6 +88,7 @@ fun TerminalScreen(
     onTouch: (() -> Unit)? = null,
     keyBarPlacement: TerminalKeyBarPlacement = TerminalKeyBarPlacement.KeyboardAccessory,
     keyBarMode: TerminalKeyBarMode = TerminalKeyBarMode.Auto,
+    extraMenu: TerminalMenuAction? = null,
 ) {
     val scope = rememberCoroutineScope()
     val session = remember(sessionId, api, canWrite) { TerminalSession(sessionId, api, canWrite, scope) }
@@ -97,6 +103,7 @@ fun TerminalScreen(
         onTouch = onTouch,
         keyBarPlacement = keyBarPlacement,
         keyBarMode = keyBarMode,
+        extraMenu = extraMenu,
     )
 }
 
@@ -114,6 +121,7 @@ fun TerminalScreen(
     onTouch: (() -> Unit)? = null,
     keyBarPlacement: TerminalKeyBarPlacement = TerminalKeyBarPlacement.KeyboardAccessory,
     keyBarMode: TerminalKeyBarMode = TerminalKeyBarMode.Auto,
+    extraMenu: TerminalMenuAction? = null,
 ) {
     // 调试：TerminalDebug.terminalFocus 进页即弹键盘（截图验证按键栏）
     val effectiveFocusRequest = if (focusRequest == 0 && TerminalDebug.terminalFocus) 1 else focusRequest
@@ -142,7 +150,7 @@ fun TerminalScreen(
                         Text("适配本机", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
-                TerminalMenu(session)
+                TerminalMenu(session, extraMenu)
             },
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Black,
@@ -204,7 +212,7 @@ fun TerminalScreen(
 }
 
 @Composable
-private fun TerminalMenu(session: TerminalSession) {
+private fun TerminalMenu(session: TerminalSession, extra: TerminalMenuAction?) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "更多") }
@@ -229,6 +237,16 @@ private fun TerminalMenu(session: TerminalSession) {
                     expanded = false
                 },
             )
+            if (extra != null) {
+                DropdownMenuItem(
+                    text = { Text(extra.title) },
+                    leadingIcon = { Icon(extra.icon, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        extra.onClick()
+                    },
+                )
+            }
             session.ptyGeometry?.let { g ->
                 DropdownMenuItem(
                     text = { Text("PTY ${g.cols}×${g.rows}${if (session.fitsLocal) " · 本机" else ""}") },

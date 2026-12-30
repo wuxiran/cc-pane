@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -68,6 +70,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ccpanes.android.launch.MacPrivacyHintRow
+import com.ccpanes.android.tabschedules.rememberTabScheduleText
+import com.ccpanes.android.tabschedules.TabScheduleMenuItem
+import com.ccpanes.android.tabschedules.TabSchedulesModel
+import com.ccpanes.android.tabschedules.TabSchedulesSheet
+import com.ccpanes.android.tabschedules.TabScheduleTarget
 import com.ccpanes.core.APIError
 import com.ccpanes.core.DeviceInfo
 import com.ccpanes.core.KeyValueStore
@@ -101,6 +108,7 @@ import kotlinx.coroutines.launch
  * @param mirror 该电脑的镜像模型（未连上为 null）。
  * @param canWrite 可否关闭会话（`link.canWrite`）。
  * @param info `/api/device/info`（macOS 完全磁盘访问提示用）。
+ * @param schedules 标签定时任务；电脑端不支持为 null（不出入口）。
  */
 data class MirrorTabComputer(
     val id: String,
@@ -113,6 +121,7 @@ data class MirrorTabComputer(
     val mirror: MirrorModel? = null,
     val canWrite: Boolean = false,
     val info: DeviceInfo? = null,
+    val schedules: TabSchedulesModel? = null,
 )
 
 /** 「终端」tab 的界面状态（范围 + 选择器开关）。外壳想跨 tab 切换保留就自己持有一份传进来。 */
@@ -170,6 +179,7 @@ fun MirrorTabView(
     val coroutines = rememberCoroutineScope()
     var pendingKill by remember { mutableStateOf<Pair<MirrorCard, String>?>(null) }
     var killError by remember { mutableStateOf<String?>(null) }
+    var scheduling by remember { mutableStateOf<Pair<MirrorCard, String>?>(null) }
 
     val mirrored = mirrorComputers(computers, extraComputers)
     val resolved = resolveMirrorScope(state.scope, mirrored, preferredLayoutName)
@@ -201,6 +211,7 @@ fun MirrorTabView(
                     onRefresh = onRefresh, onOpen = onOpen,
                     onSelectLayout = { state.scope = state.scope.paging(it) },
                     onKill = { card, computerId -> pendingKill = card to computerId },
+                    onSchedules = { card, computerId -> scheduling = card to computerId },
                 )
             }
             if (ids.size > 1) {
@@ -257,11 +268,29 @@ fun MirrorTabView(
         )
     }
 
+    scheduling?.let { (card, computerId) ->
+        val link = linkOf(computerId)
+        val schedules = link?.schedules
+        if (schedules == null) {
+            scheduling = null
+        } else {
+            TabSchedulesSheet(schedules, TabScheduleTarget.of(card), link.canWrite, onDismiss = { scheduling = null })
+        }
+    }
     pendingKill?.let { (card, computerId) ->
+        val schedules = linkOf(computerId)?.schedules
+        // 列表可能是十几秒前的：弹框时再拉一次
+        LaunchedEffect(schedules) { schedules?.reload() }
+        val warning = schedules?.let { rememberTabScheduleText().endWarning(it.active(TabScheduleTarget.of(card))) }
         AlertDialog(
             onDismissRequest = { pendingKill = null },
             title = { Text("关闭会话？") },
-            text = { Text("将终止「${card.displayTitle}」及其整棵进程树。") },
+            text = {
+                Text(
+                    listOfNotNull("将终止「${card.displayTitle}」及其整棵进程树。", warning).joinToString("\n\n"),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     pendingKill = null
@@ -325,6 +354,7 @@ private fun MirrorPage(
     onOpen: (MirrorRoute) -> Unit,
     onSelectLayout: (String) -> Unit,
     onKill: (MirrorCard, String) -> Unit,
+    onSchedules: (MirrorCard, String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -384,6 +414,8 @@ private fun MirrorPage(
                             killable = link?.canWrite == true && !row.card.isAgentChat,
                             onOpen = { onOpen(MirrorRoute.of(row.card, row.computerId)) },
                             onKill = { onKill(row.card, row.computerId) },
+                            scheduled = link?.schedules?.active(TabScheduleTarget.of(row.card))?.isNotEmpty() == true,
+                            onSchedules = if (link?.schedules != null) ({ onSchedules(row.card, row.computerId) }) else null,
                         )
                     }
                 }
@@ -425,7 +457,16 @@ private fun SectionHeader(group: MirrorGroup, modifier: Modifier, onClick: () ->
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun CardRow(card: MirrorCard, mirror: MirrorModel?, killable: Boolean, onOpen: () -> Unit, onKill: () -> Unit) {
+private fun CardRow(
+    card: MirrorCard,
+    mirror: MirrorModel?,
+    killable: Boolean,
+    onOpen: () -> Unit,
+    onKill: () -> Unit,
+    scheduled: Boolean,
+    onSchedules: (() -> Unit)?,
+) {
+    val hasMenu = killable || onSchedules != null
     var menu by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -449,20 +490,29 @@ private fun CardRow(card: MirrorCard, mirror: MirrorModel?, killable: Boolean, o
                 .clip(DK.cardShape)
                 .combinedClickable(
                     interactionSource = interaction, indication = null,
-                    onLongClick = if (killable) ({ menu = true }) else null,
-                    onLongClickLabel = if (killable) "更多操作" else null,
+                    onLongClick = if (hasMenu) ({ menu = true }) else null,
+                    onLongClickLabel = if (hasMenu) "更多操作" else null,
                     onClick = onOpen,
                 ),
+            scheduled = scheduled,
         )
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(
-                text = { Text("关闭会话", color = DK.colors.red) },
-                leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = DK.colors.red) },
-                onClick = {
+            if (onSchedules != null) {
+                TabScheduleMenuItem {
                     menu = false
-                    onKill()
-                },
-            )
+                    onSchedules()
+                }
+            }
+            if (killable) {
+                DropdownMenuItem(
+                    text = { Text("关闭会话", color = DK.colors.red) },
+                    leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = DK.colors.red) },
+                    onClick = {
+                        menu = false
+                        onKill()
+                    },
+                )
+            }
         }
     }
 }
