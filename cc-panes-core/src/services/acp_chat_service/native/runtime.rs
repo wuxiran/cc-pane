@@ -132,6 +132,54 @@ impl Session {
         }
     }
 
+    /// `turn/steer`：不开新回合，把输入交给正在跑的这一轮。
+    pub(in crate::services::acp_chat_service) async fn steer(
+        &self,
+        blocks: Vec<Value>,
+        user: UserPrompt,
+    ) -> AppResult<SteerOutcome> {
+        let input = protocol::input(&blocks)?;
+        // Codex 只在 turn/start 时加载技能，插话里的 `$技能` 会被当成普通文字。
+        if steer::mentions_skill(&blocks) {
+            return Ok(SteerOutcome::Deferred);
+        }
+        let _control = self.control.lock().await;
+        let thread = self.thread_id().await?;
+        let active = {
+            let active = self.active.lock().unwrap_or_else(|p| p.into_inner());
+            active
+                .as_ref()
+                .filter(|active| !active.cancelled)
+                .and_then(|active| Some((active.run_id.clone(), active.turn_id.clone()?)))
+        };
+        let Some((run_id, turn)) = active else {
+            return Ok(SteerOutcome::Deferred);
+        };
+        let reply = self
+            .client
+            .request(
+                "turn/steer",
+                json!({"threadId":thread,"expectedTurnId":turn,"input":input}),
+            )
+            .await;
+        match reply {
+            Ok(_) => {}
+            // 服务端明确拒绝 = 没收下（回合刚结束，或这类回合不接受插话）。
+            Err(error) if error.code() == Some("CODEX_APP_SERVER_RPC_ERROR") => {
+                tracing::info!(%error, "Codex declined to steer the active turn");
+                return Ok(SteerOutcome::Deferred);
+            }
+            Err(error) => return Err(error),
+        }
+        self.journal
+            .event(&run_id, "user_prompt", &json!({"prompt":blocks}));
+        self.emit_live(
+            event_log::USER_PROMPT_KIND,
+            json!({"promptId":user.prompt_id,"blocks":blocks,"origin":user.origin}),
+        );
+        Ok(SteerOutcome::Accepted)
+    }
+
     pub(in crate::services::acp_chat_service) async fn cancel(&self) -> AppResult<()> {
         let _control = self.control.lock().await;
         let thread = self.thread_id().await?;

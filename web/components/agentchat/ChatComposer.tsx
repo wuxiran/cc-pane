@@ -17,6 +17,9 @@ import { handleErrorSilent } from "@/utils/errorHandler";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { buildPromptBlocks } from "./chatPrompt";
 import { submitReservedPrompt } from "./submitReservedPrompt";
+import { sendQueuedNow, shouldQueue } from "./chatQueue";
+import ChatQueueList from "./ChatQueueList";
+import { useChatQueueStore } from "@/stores/useChatQueueStore";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { readClipboardText } from "@/components/panes/terminalClipboard";
 import ChatVoiceButton from "./ChatVoiceButton";
@@ -237,17 +240,21 @@ export default function ChatComposer({
     historyIndexRef.current = null;
   }, [botRoute, mentions, knownBots, attachments, cwd, chatId, draftToken, draft, setDraft, clearAttachments, t]);
 
-  const send = useCallback(() => {
+  /** 空闲时直接发；生成中排队，`steer` 则插进当前回合。 */
+  const send = useCallback((steer = false) => {
     if (botRoute) {
       sendToBot();
       return;
     }
     const text = draft.trim();
-    if ((!text && attachments.length === 0) || phase !== "ready") return;
+    if (!text && attachments.length === 0) return;
 
-    const blocks = buildPromptBlocks(text, attachments, cwd, mentionTokens(mentions, knownBots));
-    const token = useAgentChatStore.getState().beginPrompt(chatId, { text, attachments, promptBlocks: blocks });
-    if (token === null) return;
+    const excluded = mentionTokens(mentions, knownBots);
+    const blocks = buildPromptBlocks(text, attachments, cwd, excluded);
+    const prompt = { text, attachments, promptBlocks: blocks };
+    const queuedId = shouldQueue(chatId) ? useChatQueueStore.getState().enqueue(chatId, prompt, excluded) : null;
+    const token = queuedId === null && phase === "ready" ? useAgentChatStore.getState().beginPrompt(chatId, prompt) : null;
+    if (queuedId === null && token === null) return;
 
     setDraft("");
     clearAttachments();
@@ -255,7 +262,8 @@ export default function ChatComposer({
     historyIndexRef.current = null;
     if (text) useAgentChatDraftStore.getState().rememberSent(chatId, draftToken, text);
     useBotAskStore.getState().clearMentions(chatId);
-    void submitReservedPrompt(chatId, token, blocks).catch((error) => handleErrorSilent(error, "submit acp prompt"));
+    if (token !== null) void submitReservedPrompt(chatId, token, blocks).catch((error) => handleErrorSilent(error, "submit acp prompt"));
+    else if (queuedId !== null && steer) void sendQueuedNow(chatId, queuedId);
   }, [botRoute, sendToBot, draft, attachments, phase, chatId, cwd, draftToken, setDraft, clearAttachments, onBeforeSend, mentions, knownBots]);
 
   const recallHistory = useCallback(
@@ -281,6 +289,8 @@ export default function ChatComposer({
   );
 
   const cancel = useCallback(() => {
+    // 用户喊停：排队的消息留着，但不接着发。
+    useChatQueueStore.getState().pause(chatId);
     void agentChatService.cancel(chatId).catch((error) => {
       handleErrorSilent(error, "cancel acp chat turn");
     });
@@ -302,9 +312,9 @@ export default function ChatComposer({
 
   const platform = detectAppPlatform();
   const canCapture = platform === "macos" || platform === "windows";
-  const canSend = botRoute
-    ? Boolean(botRoute.message)
-    : phase === "ready" && !submissionBlocked && (Boolean(draft.trim()) || attachments.length > 0);
+  const hasContent = Boolean(draft.trim()) || attachments.length > 0;
+  const canSend = botRoute ? Boolean(botRoute.message) : hasContent && (generating || (phase === "ready" && !submissionBlocked));
+  const steerKey = platform === "macos" ? "⌘↵" : "Ctrl+Enter";
   const captureScreenshot = () => void screenshotService.trigger().catch((error) => {
     handleErrorSilent(error, "capture chat screenshot");
     if (isChatDraftCurrent(chatId, draftToken)) useAgentChatStore.getState().pushNotice(chatId, error instanceof Error ? error.message : String(error));
@@ -315,6 +325,7 @@ export default function ChatComposer({
       <div className={look.column}>
         <BotAskCards chatId={chatId} cwd={cwd} />
         {header}
+        <ChatQueueList chatId={chatId} cwd={cwd} generating={generating} />
         <ComposerSuggestionMenu
           items={suggestions.items}
           activeIndex={suggestions.index}
@@ -388,7 +399,7 @@ export default function ChatComposer({
               }
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                send();
+                send(event.metaKey || event.ctrlKey);
                 return;
               }
               // Esc 停止正在生成的这一轮（与 Claude Code 终端一致）。补全菜单打开时上面已经
@@ -397,6 +408,15 @@ export default function ChatComposer({
                 event.preventDefault();
                 cancel();
                 return;
+              }
+              // Alt+↑：改最后一条排队消息。
+              if (event.key === "ArrowUp" && event.altKey) {
+                const last = useChatQueueStore.getState().queues[chatId]?.messages.filter((item) => item.status !== "steering").pop();
+                if (last) {
+                  event.preventDefault();
+                  useChatQueueStore.getState().setEditing(chatId, { id: last.id, text: last.prompt.text });
+                  return;
+                }
               }
               // 输入历史：仅在光标位于首/末行时响应，避免抢占多行编辑。
               const target = event.currentTarget;
@@ -413,7 +433,7 @@ export default function ChatComposer({
                 if (recallHistory(1)) event.preventDefault();
               }
             }}
-            placeholder={t("agentChatSendPlaceholder")}
+            placeholder={generating ? t("agentChatQueuePlaceholder", { key: steerKey }) : t("agentChatSendPlaceholder")}
             rows={2}
             className={`${look.input} max-h-48 w-full resize-none bg-transparent leading-relaxed text-[var(--app-text-primary)] outline-none placeholder:text-[var(--app-text-tertiary)]`}
           />
@@ -452,17 +472,18 @@ export default function ChatComposer({
                 >
                   <Square className="h-3 w-3 fill-current" />
                 </IconTooltipButton>
-              ) : (
+              ) : null}
+              {!generating || botRoute || hasContent ? (
                 <IconTooltipButton
-                  label={t("agentChatSend")}
+                  label={t(generating && !botRoute ? "agentChatQueueAdd" : "agentChatSend")}
                   kbd="Enter"
                   disabled={!canSend}
                   className={`${look.button} bg-[var(--app-text-primary)] text-[var(--app-panel-bg)] hover:bg-[var(--app-text-primary)] hover:text-[var(--app-panel-bg)] hover:opacity-85 disabled:opacity-30`}
-                  onClick={send}
+                  onClick={() => send()}
                 >
                   <ArrowUp className="h-4 w-4" strokeWidth={2.5} />
                 </IconTooltipButton>
-              )}
+              ) : null}
             </div>
           </div>
         </div>
