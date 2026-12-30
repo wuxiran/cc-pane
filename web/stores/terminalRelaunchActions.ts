@@ -93,7 +93,7 @@ export function createTerminalRelaunchActions(
       return previousSessionId;
     },
 
-    finishTerminalRelaunch: (tabId, terminalPaneId, previousSessionId, succeeded) => {
+    finishTerminalRelaunch: (tabId, terminalPaneId, previousSessionId, succeeded, launchProfileId) => {
       set((state) => {
         const tab = findTab(state, tabId)?.tab;
         if (!tab || tab.contentType !== "terminal" || !tab.terminalRootPane) return;
@@ -105,6 +105,16 @@ export function createTerminalRelaunchActions(
           leaf.restoring = false;
           syncTab(tab);
           return;
+        }
+        if (launchProfileId) {
+          leaf.launchProfileId = launchProfileId;
+          leaf.launchProfileSnapshot = undefined;
+          // 上次启动解析出的供应商 / 账号 / 模型会写回 leaf，优先级高于运行配置：
+          // 不清掉，换了配置仍会用旧账号。
+          leaf.providerId = undefined;
+          leaf.providerAccountId = undefined;
+          leaf.modelId = undefined;
+          leaf.providerSelection = undefined;
         }
         // 与 resetTerminalLeafForRelaunch 同一份清单，但保留 leaf.id（原位重开）。
         leaf.launchId = generateId("launch");

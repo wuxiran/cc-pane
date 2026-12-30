@@ -414,12 +414,16 @@ export interface PanesState extends BrowserTabActions, ReviewTabActions {
     terminalPaneId: string,
     expectedSessionId?: string,
   ) => string | null;
-  /** kill 完成后提交（递增 launchAttempt 原位重开）或回滚（接回旧 sessionId）。 */
+  /**
+   * kill 完成后提交（递增 launchAttempt 原位重开）或回滚（接回旧 sessionId）。
+   * 传 launchProfileId = 改用这份运行配置重开；回滚时不生效。
+   */
   finishTerminalRelaunch: (
     tabId: string,
     terminalPaneId: string,
     previousSessionId: string,
     succeeded: boolean,
+    launchProfileId?: string,
   ) => void;
   /** Detach a blocked legacy-daemon session before explicitly cold-restoring it. */
   beginTerminalColdRestore: (tabId: string, terminalPaneId: string) => string | null;
