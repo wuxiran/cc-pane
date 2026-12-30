@@ -128,6 +128,65 @@ final class TranscriptPagerFlowTests: XCTestCase {
         XCTAssertEqual(pager.status, .end)
     }
 
+    func testScrollingBackFillsMessagesThatArrivedWhilePageWasOpen() async {
+        TranscriptStubProtocol.handler = { _ in (200, Self.page(1...5, hasEarlier: false)) }
+        let pager = makePager()
+        var rows: [ReflowLine] = []
+        pager.onReplace = { rows = $0 }
+        await pager.start()
+        TranscriptStubProtocol.handler = { _ in (200, Self.page(1...8, hasEarlier: false)) }
+        let now = Date.now
+        await pager.refreshLatest(now: now)
+        let text = rows.map(\.text.string)
+        XCTAssertTrue(text.contains("第 7 条"), "页面开着期间新出的对话要补上")
+        XCTAssertTrue(text.last?.contains("以下是终端当前画面") == true)
+        XCTAssertEqual(TranscriptStubProtocol.requests.count, 2)
+        // 连续滚动只取一次；没有新内容不重排
+        await pager.refreshLatest(now: now.addingTimeInterval(1))
+        XCTAssertEqual(TranscriptStubProtocol.requests.count, 2)
+        rows = []
+        await pager.refreshLatest(now: now.addingTimeInterval(10))
+        XCTAssertEqual(TranscriptStubProtocol.requests.count, 3)
+        XCTAssertTrue(rows.isEmpty)
+    }
+
+    func testSwitchedConversationReloads() async {
+        TranscriptStubProtocol.handler = { _ in (200, Self.page(1...5, hasEarlier: false)) }
+        let pager = makePager()
+        await pager.start()
+        var rows: [ReflowLine] = []
+        pager.onReplace = { rows = $0 }
+        TranscriptStubProtocol.handler = { _ in (200, Self.page(21...22, hasEarlier: false)) }
+        pager.update(meta: SessionShareMeta(resumeId: "next", cliTool: "claude", cwd: "/p"))
+        await pager.refreshLatest()
+        XCTAssertTrue(rows.contains { $0.text.string == "第 21 条" })
+        XCTAssertFalse(rows.contains { $0.text.string == "第 1 条" })
+    }
+
+    func testFillingInKeepsReadingPosition() throws {
+        func rows(_ count: Int, tail: String) -> [ReflowLine] {
+            (0..<count).map { i in
+                ReflowLine(id: -i - 1, text: NSAttributedString(string: "\(i) " + String(repeating: "长文字", count: i % 7 * 6)),
+                           isRule: false)
+            } + [ReflowLine(id: -9999, text: NSAttributedString(string: tail), isRule: false)]
+        }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        let view = ReflowTableView(frame: window.bounds)
+        window.addSubview(view)
+        window.isHidden = false
+        view.layoutIfNeeded()
+        view.setTranscript(rows(200, tail: "分隔"))
+        view.apply((0..<50).map { ReflowLine(id: $0, text: NSAttributedString(string: "终端 \($0)"), isRule: false) })
+        for row in [60, 150] {
+            view.scrollTranscript(to: row)
+            let before = try XCTUnwrap(view.topVisible)
+            view.setTranscript(rows(200 + row, tail: "分隔"))
+            let after = try XCTUnwrap(view.topVisible)
+            XCTAssertEqual(after.text, before.text)
+            XCTAssertEqual(after.offset, before.offset, accuracy: 1)
+        }
+    }
+
     func testCursorExpiredRefetchesLatest() async {
         TranscriptStubProtocol.handler = { before in
             before == nil ? (200, Self.page(101...200, hasEarlier: true)) : (200, Self.error("cursorExpired"))
