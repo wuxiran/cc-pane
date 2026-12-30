@@ -7,6 +7,7 @@
 ## 0.14.0 - Unreleased
 
 ### Changed
+- The terminal status bar shows what each session was actually launched with: the launcher and the config directory it uses. Hover for the full paths.
 - **The experimental ghostty terminal engine is switched off for now.** Its core can loop forever after a terminal changes width, freezing the whole window. If you had chosen ghostty, new terminals use xterm instead; the core has been replaced with a fixed version, and the engine will return once that has proven itself in real use.
 
 ### Fixed

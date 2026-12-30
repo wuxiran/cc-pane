@@ -46,6 +46,8 @@ pub(super) struct LaunchCommand {
     pub(super) command: String,
     pub(super) args: Vec<String>,
     pub(super) env_remove: Vec<String>,
+    /// 只有本机 CLI 启动才有值。
+    pub(super) launch_env: Option<SessionLaunchEnv>,
     /// 应用内 SSH2 通道要执行的远端命令与带外环境变量；其余情况为空。
     pub(super) ssh_remote_command: Option<(String, Vec<(String, String)>)>,
     pub(super) wsl: WslLaunchOutcome,
@@ -476,6 +478,7 @@ impl TerminalService {
             command: cmd,
             args: cmd_args,
             env_remove,
+            launch_env: None,
             ssh_remote_command: None,
             wsl: outcome,
         })
@@ -537,6 +540,7 @@ impl TerminalService {
         let cli_tool_id = cli_tool.as_id();
 
         // 命令：根据 cli_tool 分发（通过 Registry 适配器层）
+        let mut launch_env = None;
         let (cmd, cmd_args, cmd_env_remove) = if cli_tool_id == "none" {
             let (c, shell_args) = resolve_shell(shell_id.as_deref());
             // 纯 shell 标签页注入 OSC 133/7 集成脚本（失败时透传）
@@ -724,20 +728,21 @@ impl TerminalService {
                 disable_unlisted_mcp_servers.then_some(&mut allowed_mcp_server_ids),
             );
 
+            let executable_override = super::launch_options::effective_executable_override(
+                resolved_profile.as_ref(),
+                provider_plan.provider.as_ref(),
+                cli_tool_id,
+                self.settings_service
+                    .get_settings()
+                    .cli_launchers
+                    .command_for(cli_tool_id),
+            );
             let ctx = CliAdapterContext {
                 session_id: session_id.clone(),
                 project_path: project_path.to_string(),
                 workspace_path: workspace_path.map(|s| s.to_string()),
                 provider: provider.clone(),
-                executable_override: super::launch_options::effective_executable_override(
-                    resolved_profile.as_ref(),
-                    provider_plan.provider.as_ref(),
-                    cli_tool_id,
-                    self.settings_service
-                        .get_settings()
-                        .cli_launchers
-                        .command_for(cli_tool_id),
-                ),
+                executable_override: executable_override.clone(),
                 adapter_options: local_adapter_options,
                 resume_id: resume_id.map(|s| s.to_string()),
                 issued_session_id: issued_session_id.clone(),
@@ -835,6 +840,13 @@ impl TerminalService {
                     );
                 }
             }
+            launch_env = SessionLaunchEnv::for_local(
+                cli_tool_id,
+                executable_override.as_deref(),
+                &result.command,
+                env_vars,
+                &result.env_remove,
+            );
             (result.command, result.args, result.env_remove)
         };
         Ok(LaunchCommand {
@@ -842,6 +854,7 @@ impl TerminalService {
             command: cmd,
             args: cmd_args,
             env_remove: cmd_env_remove,
+            launch_env,
             ..Default::default()
         })
     }

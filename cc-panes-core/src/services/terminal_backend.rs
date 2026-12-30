@@ -203,6 +203,13 @@ pub trait TerminalBackend: Send + Sync {
     fn get_terminal_flow_diagnostics(&self, _session_id: &str) -> Option<OutputFlowDiagnostics> {
         None
     }
+    /// 会话实际用的启动程序与配置目录。默认 None：本地没有会话的后端不知道。
+    fn get_session_launch_env(
+        &self,
+        _session_id: &str,
+    ) -> Option<crate::services::terminal_service::SessionLaunchEnv> {
+        None
+    }
     /// 脱敏网关的会话统计（docs/117）。`None` = 该会话不经网关。默认 None：
     /// 网关跟会话在同一进程，本地没有会话的后端也就没有账。
     fn get_redaction_stats(

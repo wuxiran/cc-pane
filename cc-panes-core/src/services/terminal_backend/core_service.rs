@@ -148,6 +148,13 @@ impl TerminalBackend for TerminalService {
             .flatten()
     }
 
+    fn get_session_launch_env(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::services::terminal_service::SessionLaunchEnv> {
+        TerminalService::get_session_launch_env(self, session_id)
+    }
+
     fn get_redaction_stats(
         &self,
         session_id: &str,

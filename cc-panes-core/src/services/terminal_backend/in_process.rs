@@ -198,6 +198,13 @@ impl TerminalBackend for InProcessTerminalBackend {
         )
     }
 
+    fn get_session_launch_env(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::services::terminal_service::SessionLaunchEnv> {
+        self.service.get_session_launch_env(session_id)
+    }
+
     fn get_redaction_stats(
         &self,
         session_id: &str,

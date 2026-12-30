@@ -338,6 +338,7 @@ fn ssh_password_reply_reaches_writer_while_user_input_lock_is_held() {
                 project_path: cwd.clone(),
                 runtime_kind: "ssh".to_string(),
                 wsl_distro: None,
+                launch_env: None,
                 cli_tool: CliTool::None,
                 status: Arc::clone(&io.meta.status),
                 hook_updated_at: Arc::clone(&io.meta.hook_updated_at),

@@ -273,6 +273,11 @@ impl WorkbenchService {
         Ok(())
     }
 
+    /// 会话当前写的转录文件路径；hook 还没报过时为 `None`。
+    pub fn transcript_path(&self, session_id: &str) -> Option<String> {
+        self.repo.current_segment(session_id).ok()??.transcript_path
+    }
+
     /// 转录末尾最后一条 AI 回复的原文；不知道转录在哪、或 CLI 的格式读不了时为 `None`。
     pub fn transcript_last_reply(&self, session_id: &str) -> Option<String> {
         let segment = self.repo.current_segment(session_id).ok()??;

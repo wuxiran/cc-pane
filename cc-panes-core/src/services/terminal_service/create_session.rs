@@ -337,6 +337,7 @@ impl TerminalService {
             command,
             args,
             env_remove,
+            launch_env,
             ssh_remote_command,
             wsl:
                 WslLaunchOutcome {
@@ -507,6 +508,7 @@ impl TerminalService {
                     project_path: project_path.to_string(),
                     runtime_kind: runtime_kind.to_string(),
                     wsl_distro: effective_wsl_distro.clone(),
+                    launch_env: launch_env.clone(),
                     cli_tool,
                     status: io.meta.status,
                     hook_updated_at: io.meta.hook_updated_at,

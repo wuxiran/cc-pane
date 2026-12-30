@@ -34,6 +34,19 @@ pub(super) async fn get_terminal_flow_diagnostics(
     ))
 }
 
+/// 会话实际用的启动程序与配置目录；没有这份信息的会话返回 `null`。
+pub(super) async fn get_session_launch_env(
+    State(config): State<DaemonConfig>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<
+    Json<Option<cc_panes_core::services::terminal_service::SessionLaunchEnv>>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    authorize(&headers, config.token())?;
+    Ok(Json(config.terminal_backend().get_session_launch_env(&id)))
+}
+
 /// 脱敏网关的会话统计（docs/117）。不经网关的会话返回 `null`；旧 daemon 无此路由（404）。
 pub(super) async fn get_redaction_stats(
     State(config): State<DaemonConfig>,
