@@ -42,6 +42,7 @@ import { isTauriRuntime } from "@/services/runtime";
 import WorktreeManager from "@/components/WorktreeManager";
 import { useWorkspaceActions } from "./useWorkspaceActions";
 import WorkspaceDialogs from "./WorkspaceDialogs";
+import WorkspaceDeviceSwitcher from "./WorkspaceDeviceSwitcher";
 import WorkspaceItem from "./WorkspaceItem";
 import WorkspaceFilterBar from "./WorkspaceFilterBar";
 import WorkspaceGroupDropZone from "./WorkspaceGroupDropZone";
@@ -124,7 +125,8 @@ function SortableWorkspaceItem(props: SortableWorkspaceItemProps) {
 export default function WorkspaceTree({ onOpenTerminal, renderSectionHeader, collapsed = false }: WorkspaceTreeProps) {
   const { t } = useTranslation(["sidebar", "common"]);
   const hasDevices = useDevicesStore((s) => s.devices.length > 0);
-  const sectionTitle = hasDevices && isTauriRuntime() ? t("devices.localWorkspaces") : t("workspaces");
+  const showDeviceSwitcher = hasDevices && isTauriRuntime();
+  const sectionTitle = t("workspaces");
   const workspaces = useWorkspacesStore((s) => s.workspaces);
   const loading = useWorkspacesStore((s) => s.loading);
   const showLoadingSkeleton = useDelayedLoading(loading && workspaces.length === 0);
@@ -316,9 +318,11 @@ export default function WorkspaceTree({ onOpenTerminal, renderSectionHeader, col
       ) : (
       <>
       <div className={sidebarSectionHeaderClass}>
+        {showDeviceSwitcher ? <WorkspaceDeviceSwitcher device={null} /> : (
         <button type="button" aria-expanded={!sectionCollapsed} onClick={toggleSection} className={`${sidebarSectionTitleClass} -ml-1 flex items-center rounded px-1 hover:text-[var(--app-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]`}>
           {sectionTitle}
         </button>
+        )}
         <div className="flex items-center gap-0.5">
           <IconTooltipButton
             label={t("workspaceFilterToggle")}
@@ -341,7 +345,7 @@ export default function WorkspaceTree({ onOpenTerminal, renderSectionHeader, col
           >
             <FolderTree className="size-3.5" />
           </IconTooltipButton>
-          {/* 折叠箭头放最右：标题本身也可点击折叠 */}
+          {/* 折叠箭头放最右：没有其他设备时标题本身也可点击折叠，有设备时标题用来切换电脑 */}
           <button
             type="button"
             aria-label={sectionTitle}

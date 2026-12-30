@@ -76,13 +76,15 @@ describe("ExplorerView", () => {
       hasChanges: null,
       message: null,
     });
-    useExplorerSectionsStore.setState({ explorerMode: "workspaces" });
+    useExplorerSectionsStore.setState({ explorerMode: "workspaces", workspaceDeviceId: null });
   });
 
-  it("shows device groups beside the local tree only in workspaces mode", async () => {
+  it("shows the selected device instead of the local tree, only in workspaces mode", async () => {
+    useExplorerSectionsStore.setState({ workspaceDeviceId: "win" });
     renderView();
     const device = await screen.findByText("Windows 5090");
     expect(device).toBeVisible();
+    expect(screen.getByText("workspace-tree-stub")).not.toBeVisible();
     fireEvent.click(screen.getByRole("tab", { name: "explorer.modeTasks" }));
     expect(device).not.toBeVisible();
   });

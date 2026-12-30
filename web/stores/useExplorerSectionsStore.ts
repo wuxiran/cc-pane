@@ -23,11 +23,15 @@ interface ExplorerSectionsState {
   recentCollapsed: boolean;
   /** 无选中项目时「启动终端 / 新聊天」的上下文工作空间名；空则取首个用户工作空间 */
   preferredContextWorkspaceName: string | null;
+  /** 工作空间分区显示哪台设备；null = 本机 */
+  workspaceDeviceId: string | null;
   setWorkspaceTreeMode: (mode: WorkspaceTreeMode) => void;
   setExplorerMode: (mode: ExplorerMode) => void;
   toggleWorkspacesCollapsed: () => void;
   toggleRecentCollapsed: () => void;
   setPreferredContextWorkspace: (name: string | null) => void;
+  /** 切换设备并展开分区（收起时切换也要能看到结果） */
+  selectWorkspaceDevice: (id: string | null) => void;
 }
 
 export const useExplorerSectionsStore = create<ExplorerSectionsState>()(
@@ -38,11 +42,13 @@ export const useExplorerSectionsStore = create<ExplorerSectionsState>()(
       workspacesCollapsed: false,
       recentCollapsed: false,
       preferredContextWorkspaceName: null,
+      workspaceDeviceId: null,
       setWorkspaceTreeMode: (mode) => set({ workspaceTreeMode: mode }),
       setExplorerMode: (mode) => set({ explorerMode: mode }),
       toggleWorkspacesCollapsed: () => set((state) => ({ workspacesCollapsed: !state.workspacesCollapsed })),
       toggleRecentCollapsed: () => set((state) => ({ recentCollapsed: !state.recentCollapsed })),
       setPreferredContextWorkspace: (name) => set({ preferredContextWorkspaceName: name }),
+      selectWorkspaceDevice: (id) => set({ workspaceDeviceId: id, workspacesCollapsed: false }),
     }),
     {
       name: "cc-panes-explorer-sections",
@@ -53,6 +59,7 @@ export const useExplorerSectionsStore = create<ExplorerSectionsState>()(
         workspacesCollapsed: s.workspacesCollapsed,
         recentCollapsed: s.recentCollapsed,
         preferredContextWorkspaceName: s.preferredContextWorkspaceName,
+        workspaceDeviceId: s.workspaceDeviceId,
       }),
       // v0 可能持久化了已下线的 files/git，落回 workspaces；v1 → v2 补 workspaceTreeMode；
       // v3 → v4 丢掉简洁模式的字段（explorerMode / pinnedSessionKeys / collapsedSimpleProjects）

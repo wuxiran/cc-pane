@@ -13,6 +13,9 @@
 ### Changed
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
 
+### Changed
+- The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
+
 ## 0.14.0 - 2026-12-30
 
 Antigravity can now be dispatched as a worker. The rest is mostly fixes: the ghostty terminal engine that could freeze the window is switched off, in-app updates no longer cut off terminals while downloading, and disk cleanup, remote caller grants and session logs get several fixes.

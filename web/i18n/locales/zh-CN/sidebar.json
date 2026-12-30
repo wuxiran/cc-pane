@@ -835,6 +835,8 @@
       "uncertain": "无法确认审批结果。请刷新核实，避免重复提交。"
     },
     "localWorkspaces": "本机工作空间",
+    "thisComputer": "本机",
+    "switchDevice": "切换电脑",
     "launchProject": "在 {{name}} 新建会话",
     "workspacesUnavailable": "无法获取远程工作空间",
     "refresh": "刷新",
