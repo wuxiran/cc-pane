@@ -206,7 +206,7 @@ struct TabSchedule: Codable, Identifiable, Equatable, Sendable {
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
         active = try c.decodeIfPresent(Bool.self, forKey: .active)
-            ?? (enabled && closedAt == nil && (nextRunAt != nil || queuedFor != nil))
+            ?? (enabled && closedAt == nil && (nextRunAt != nil || queuedFor != nil || runRequestedAt != nil))
         summary = nonEmpty(try c.decodeIfPresent(String.self, forKey: .summary))
         recentRuns = (try? c.decodeIfPresent(LossyArray<TabScheduleRun>.self, forKey: .recentRuns))?.items ?? []
     }
@@ -240,6 +240,21 @@ struct TabScheduleTarget: Identifiable, Hashable, Sendable {
     var cliTool: String? = nil
 
     var id: String { [computerId, tabId ?? "", sessionId ?? "", paneId ?? ""].joined(separator: "|") }
+
+    /// 从手机结束这个会话 / 对话，对标签上的定时意味着什么（整个标签关掉才会停，docs/127 §1）。
+    enum EndEffect: Hashable, Sendable {
+        /// 标签跟着关，定时停下。
+        case tabCloses
+        /// 只结束分屏标签里的一格，标签还在，定时不停。
+        case paneOnly
+        /// 不知道它在哪个标签里。
+        case unknown
+    }
+
+    var endEffect: EndEffect {
+        if paneId != nil { return .paneOnly }
+        return tabId == nil ? .unknown : .tabCloses
+    }
 
     /// 普通 shell：到点就是执行这条命令。
     var isShell: Bool {
@@ -336,14 +351,18 @@ enum TabScheduleText {
             .joined(separator: " ")
     }
 
-    /// 结束会话 / 对话前的说明：原来的话 + 会停下的定时逐条列出。没有就只有原来的话。
-    static func endWarning(_ base: String, schedules: [TabSchedule], now: Date = .now,
-                           calendar: Calendar = .current) -> String {
+    /// 结束会话 / 对话前的说明：原来的话 + 还会触发的定时逐条列出，并说清它们会不会停。没有就只有原来的话。
+    static func endWarning(_ base: String, schedules: [TabSchedule], effect: TabScheduleTarget.EndEffect) -> String {
         let active = schedules.filter(\.active)
         guard !active.isEmpty else { return base }
         let lines = active.map { "• \($0.summaryText)：\(clip($0.title))" }
-        return ([base, "", "这里还有 \(active.count) 条定时任务，结束后都会停下："] + lines
-            + ["在电脑上重新打开这个标签，它们会自动恢复。"]).joined(separator: "\n")
+        let count = "\(active.count) 条定时任务"
+        let (head, tail) = switch effect {
+        case .tabCloses: ("这里还有 \(count)，结束后都会停下：", "在电脑上重新打开这个标签，它们会自动恢复。")
+        case .paneOnly: ("这里还有 \(count)：", "这次只结束分屏里的一格，定时不会停；关掉整个标签才会停下。")
+        case .unknown: ("这里还有 \(count)：", "如果标签也跟着关闭，它们会停下；在电脑上重新打开后自动恢复。")
+        }
+        return ([base, "", head] + lines + [tail]).joined(separator: "\n")
     }
 
     static func clip(_ text: String, _ limit: Int = 40) -> String {

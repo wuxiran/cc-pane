@@ -166,9 +166,10 @@ extension ComputerLink {
 
     var schedulesSupported: Bool { tabSchedules?.supported == true }
 
-    /// 结束会话 / 对话前的说明，列出会停下的定时。
+    /// 结束会话 / 对话前的说明，列出还会触发的定时。
     func endWarning(_ base: String, for target: TabScheduleTarget?) -> String {
-        TabScheduleText.endWarning(base, schedules: target.flatMap { tabSchedules?.schedules(for: $0) } ?? [])
+        guard let target else { return base }
+        return TabScheduleText.endWarning(base, schedules: tabSchedules?.schedules(for: target) ?? [], effect: target.endEffect)
     }
 }
 

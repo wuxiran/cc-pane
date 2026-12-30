@@ -233,8 +233,8 @@ final class TabScheduleTests: XCTestCase {
         var paused = try schedule(Self.json(id: "ts-2"))
         paused.enabled = false
         paused.active = false
-        XCTAssertEqual(TabScheduleText.endWarning("将终止「修 bug」。", schedules: [paused]), "将终止「修 bug」。")
-        let text = TabScheduleText.endWarning("将终止「修 bug」。", schedules: [active, paused])
+        XCTAssertEqual(TabScheduleText.endWarning("将终止「修 bug」。", schedules: [paused], effect: .tabCloses), "将终止「修 bug」。")
+        let text = TabScheduleText.endWarning("将终止「修 bug」。", schedules: [active, paused], effect: .tabCloses)
         XCTAssertEqual(text, """
         将终止「修 bug」。
 
@@ -242,6 +242,23 @@ final class TabScheduleTests: XCTestCase {
         • 每 30 分钟：继续检查 CI
         在电脑上重新打开这个标签，它们会自动恢复。
         """)
+    }
+
+    func testEndWarningForSplitPaneAndUnknownTab() throws {
+        var target = TabScheduleTarget(computerId: "c", tabId: "tab-1", sessionId: "s-1", title: "", kind: .terminal)
+        XCTAssertEqual(target.endEffect, .tabCloses)
+        target.paneId = "leaf-1"
+        XCTAssertEqual(target.endEffect, .paneOnly)
+        let pane = TabScheduleText.endWarning("x", schedules: [try schedule()], effect: target.endEffect)
+        XCTAssertTrue(pane.contains("• 每 30 分钟：继续检查 CI"))
+        XCTAssertTrue(pane.contains("定时不会停"))
+        XCTAssertFalse(pane.contains("结束后都会停下"))
+        target.paneId = nil
+        target.tabId = nil
+        XCTAssertEqual(target.endEffect, .unknown)
+        let unknown = TabScheduleText.endWarning("x", schedules: [try schedule()], effect: target.endEffect)
+        XCTAssertTrue(unknown.contains("如果标签也跟着关闭"))
+        XCTAssertFalse(unknown.contains("结束后都会停下"))
     }
 
     func testBotAndLocalChatsHaveNoTarget() {

@@ -156,7 +156,8 @@ UI 测试：`CCPanesUITests/MoreKeysUITests`（演示模式）。
 - 数据：`TabSchedulesModel`（每台电脑一份，挂在 `ComputerLink.tabSchedules`），随连接轮询节流刷新（15 秒）。
   旧版电脑端回 404（没有约定的 `code`）→ `supported == false`，入口全部隐藏、不报错，5 分钟后再问一次。
 - 目标：布局镜像认得就带 `tabId`（对话标签 = chatId；分屏标签另带 `paneId`），否则只给 `sessionId`。Bot / 本机对话没有标签，不提供。
-- 结束会话 / 对话的确认框（首页、终端 tab、iPad 侧栏、对话页）逐条列出会停下的定时：`TabScheduleText.endWarning`。
+- 结束会话 / 对话的确认框（首页、终端 tab、iPad 侧栏、对话页）逐条列出还会触发的定时，并说清会不会停：`TabScheduleText.endWarning`
+  （关掉整个标签才停；只结束分屏里的一格不停）。
 - 规则按电脑的本地时间填写（原样发送，不做时区换算）；下次运行 / 预览是绝对时刻，显示成手机的时区。
 
 ## 配对与电脑地址簿（docs/112 §4）
