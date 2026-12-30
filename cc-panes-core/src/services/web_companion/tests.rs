@@ -319,7 +319,7 @@ fn a_generic_settings_save_is_never_a_headless_web_request() {
         .update_desktop_settings(
             settings.clone(),
             serde_json::from_str(r#"{"host":"auto"}"#).unwrap(),
-            |_| Ok(()),
+            |_, _| Ok(()),
         )
         .unwrap();
     assert!(std::fs::read_to_string(&path)
@@ -334,12 +334,12 @@ fn a_generic_settings_save_is_never_a_headless_web_request() {
     assert!(!Policy::read(&path).unwrap().auto);
     let grant: BackgroundChanges = serde_json::from_str(r#"{"web":true}"#).unwrap();
     service
-        .update_desktop_settings(service.get_settings(), grant, |_| Ok(()))
+        .update_desktop_settings(service.get_settings(), grant, |_, _| Ok(()))
         .unwrap();
     assert!(Policy::read(&path).unwrap().auto);
     let revoke: BackgroundChanges = serde_json::from_str(r#"{"web":false}"#).unwrap();
     service
-        .update_desktop_settings(service.get_settings(), revoke, |_| Ok(()))
+        .update_desktop_settings(service.get_settings(), revoke, |_, _| Ok(()))
         .unwrap();
     assert!(!Policy::read(&path).unwrap().auto);
     // A stale snapshot that still holds the grant cannot resurrect it.

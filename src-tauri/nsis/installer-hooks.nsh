@@ -120,6 +120,14 @@ ccpanes_rename_done:
   DetailPrint "Could not remove the CC-Panes login startup entry."
 ccpanes_login_checked:
   ClearErrors
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.desktop"
+  IfErrors ccpanes_app_login_checked
+  StrCmp $0 '"$INSTDIR\${MAINBINARYNAME}.exe" --login-launch' 0 ccpanes_app_login_checked
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.desktop"
+  IfErrors 0 ccpanes_app_login_checked
+  DetailPrint "Could not remove the CC-Panes open-at-login entry."
+ccpanes_app_login_checked:
+  ClearErrors
   Pop $0
 
   ; Passive updater and /S uninstall paths must never delete user data.

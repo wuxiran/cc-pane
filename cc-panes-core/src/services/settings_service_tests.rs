@@ -11,7 +11,7 @@ fn explicit_background_changes_merge_under_the_disk_lock() {
     let a = SettingsService::new_with_config_path(path.clone());
     let b = SettingsService::new_with_config_path(path.clone());
     let calls = std::cell::RefCell::new(Vec::new());
-    let register = |on| {
+    let register = |_: LoginItem, on| {
         calls.borrow_mut().push(on);
         Ok(())
     };
@@ -39,7 +39,7 @@ fn explicit_background_changes_merge_under_the_disk_lock() {
     assert_eq!(*calls.borrow(), [true, false]);
     let enable = serde_json::from_str(r#"{"loginStartup":true}"#).unwrap();
     assert!(a
-        .update_desktop_settings(a.get_settings(), enable, |_| anyhow::bail!(
+        .update_desktop_settings(a.get_settings(), enable, |_, _| anyhow::bail!(
             "registration failed"
         ))
         .is_err());
@@ -62,14 +62,14 @@ fn stale_snapshot_update_cannot_resurrect_a_revoked_grant() {
     let keys = r#"{"remoteApproval":B,"preparedEngines":B,"acp":B,"loginStartup":B}"#;
     let grant = serde_json::from_str(&keys.replace('B', "true")).unwrap();
     desktop
-        .update_desktop_settings(desktop.get_settings(), grant, |_| Ok(()))
+        .update_desktop_settings(desktop.get_settings(), grant, |_, _| Ok(()))
         .unwrap();
     daemon.reload_from_disk().unwrap();
     let stale = daemon.get_settings();
     assert!(stale.orchestrator.background.remote_approval);
     let revoke = serde_json::from_str(&keys.replace('B', "false")).unwrap();
     desktop
-        .update_desktop_settings(desktop.get_settings(), revoke, |_| Ok(()))
+        .update_desktop_settings(desktop.get_settings(), revoke, |_, _| Ok(()))
         .unwrap();
     // Within the refresh window the daemon saves an unrelated change.
     let mut next = stale;
@@ -537,4 +537,42 @@ fn get_proxy_env_vars_reflects_enabled_proxy() {
         vars.get("ALL_PROXY"),
         Some(&"http://proxy.local:8080".to_string())
     );
+}
+
+#[test]
+fn open_at_login_registers_on_desktop_saves_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = SettingsService::new_with_config_path(temp_config_path(&dir));
+    let calls = std::cell::RefCell::new(Vec::new());
+    let register = |item: LoginItem, on: bool| {
+        calls.borrow_mut().push((item, on));
+        Ok(())
+    };
+    let with = |on: bool| {
+        let mut settings = service.get_settings();
+        settings.general.auto_start = on;
+        settings
+    };
+    let save = |on: bool| {
+        service
+            .update_desktop_settings(with(on), Default::default(), register)
+            .unwrap()
+    };
+    save(true);
+    save(true);
+    assert_eq!(*calls.borrow(), [(LoginItem::App, true)]);
+
+    // Web and partial saves cannot flip it without registering.
+    service.update_web_settings(with(false)).unwrap();
+    assert!(service.get_settings().general.auto_start);
+
+    save(false);
+    assert_eq!(calls.borrow().last(), Some(&(LoginItem::App, false)));
+    assert!(!service.get_settings().general.auto_start);
+
+    // A refused registration leaves the switch off.
+    let denied =
+        service.update_desktop_settings(with(true), Default::default(), |_, _| anyhow::bail!("no"));
+    assert!(denied.is_err());
+    assert!(!service.get_settings().general.auto_start);
 }

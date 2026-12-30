@@ -59,24 +59,24 @@ fn login_files_are_idempotent_and_removed_without_the_executable() {
     for (relative, render) in [
         (
             "Library/LaunchAgents/background.plist",
-            launch_agent as fn(&str) -> String,
+            launch_agent as fn(&LoginEntry, &str) -> String,
         ),
         ("autostart/background.desktop", desktop_entry),
     ] {
         let path = root.path().join(relative);
-        sync_file(&path, None).unwrap();
+        sync_file(&APP, &path, None).unwrap();
         assert!(!path.parent().unwrap().exists());
         let sibling = path.with_extension("unrelated");
-        let initial = render("/old/CC Panes");
-        sync_file(&path, Some(initial.clone())).unwrap();
+        let initial = render(&APP, "/old/CC Panes");
+        sync_file(&APP, &path, Some(initial.clone())).unwrap();
         fs::write(&sibling, "keep").unwrap();
-        sync_file(&path, Some(initial.clone())).unwrap();
+        sync_file(&APP, &path, Some(initial.clone())).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), initial);
-        let updated = render("/new/CC Panes");
-        sync_file(&path, Some(updated.clone())).unwrap();
+        let updated = render(&APP, "/new/CC Panes");
+        sync_file(&APP, &path, Some(updated.clone())).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), updated);
-        sync_file(&path, None).unwrap();
-        sync_file(&path, None).unwrap();
+        sync_file(&APP, &path, None).unwrap();
+        sync_file(&APP, &path, None).unwrap();
         assert!(!path.exists());
         assert_eq!(fs::read_to_string(sibling).unwrap(), "keep");
     }
@@ -87,9 +87,9 @@ fn refuses_unmanaged_files_and_directories() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("other.desktop");
     fs::write(&path, "[Desktop Entry]\nName=Other").unwrap();
-    assert!(sync_file(&path, Some(desktop_entry("/app"))).is_err());
-    assert!(sync_file(&path, None).is_err());
-    assert!(sync_file(root.path(), None).is_err());
+    assert!(sync_file(&APP, &path, Some(desktop_entry(&APP, "/app"))).is_err());
+    assert!(sync_file(&APP, &path, None).is_err());
+    assert!(sync_file(&APP, root.path(), None).is_err());
     assert_eq!(
         fs::read_to_string(path).unwrap(),
         "[Desktop Entry]\nName=Other"
@@ -102,17 +102,20 @@ fn refuses_even_a_symlink_to_a_managed_entry() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("managed");
     let link = root.path().join("link");
-    fs::write(&path, launch_agent("/app")).unwrap();
+    fs::write(&path, launch_agent(&APP, "/app")).unwrap();
     std::os::unix::fs::symlink(&path, &link).unwrap();
-    assert!(sync_file(&link, None).is_err());
-    assert!(sync_file(&link, Some(launch_agent("/new"))).is_err());
+    assert!(sync_file(&APP, &link, None).is_err());
+    assert!(sync_file(&APP, &link, Some(launch_agent(&APP, "/new"))).is_err());
     assert!(link.is_symlink());
-    assert_eq!(fs::read_to_string(path).unwrap(), launch_agent("/app"));
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        launch_agent(&APP, "/app")
+    );
 }
 
 #[test]
 fn launch_agent_has_two_literal_arguments_without_keepalive() {
-    let body = launch_agent("/A & B/<用户>/CC Panes");
+    let body = launch_agent(&BACKGROUND, "/A & B/<用户>/CC Panes");
     assert!(body.contains(
         "<string>/A &amp; B/&lt;用户&gt;/CC Panes</string><string>--background-startup</string>"
     ));
@@ -123,7 +126,7 @@ fn launch_agent_has_two_literal_arguments_without_keepalive() {
 
 #[test]
 fn desktop_exec_quotes_both_escaping_layers_and_literal_percents() {
-    let body = desktop_entry("/A B/$x/%f/\"slash\\end");
+    let body = desktop_entry(&BACKGROUND, "/A B/$x/%f/\"slash\\end");
     assert!(body.contains(r#"Exec="/A B/\\$x/%%f/\\"slash\\\\end" --background-startup"#));
     assert!(body.contains("Terminal=false"));
 }
@@ -153,36 +156,57 @@ fn nsis_uninstall_matches_only_this_installations_full_run_command() {
     let (before, uninstall) = source.split_once("!macro NSIS_HOOK_POSTUNINSTALL").unwrap();
     assert!(!before.contains("DeleteRegValue"));
     assert!(!uninstall.contains("StrCmpS $0"));
-    let run = r#"HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}.background""#;
+    assert!(uninstall.contains("StrCmp $UpdateMode 1 ccpanes_keep_user_data"));
+    assert_eq!(uninstall.matches("DeleteRegValue").count(), 2);
     let lines: Vec<_> = uninstall.lines().map(str::trim).collect();
-    let read = format!("ReadRegStr $0 {run}");
-    let delete = format!("DeleteRegValue {run}");
-    let index = lines.iter().position(|line| *line == read).unwrap();
-    assert!(lines[..index].contains(&"StrCmp $UpdateMode 1 ccpanes_keep_user_data"));
-    assert_eq!(lines[index + 1], "IfErrors ccpanes_login_checked");
-    let literal = lines[index + 2]
-        // Case-insensitive: Windows paths compare without case.
-        .strip_prefix("StrCmp $0 '")
-        .unwrap()
-        .strip_suffix("' 0 ccpanes_login_checked")
+    for (entry, suffix, done) in [
+        (&BACKGROUND, "background", "ccpanes_login_checked"),
+        (&APP, "desktop", "ccpanes_app_login_checked"),
+    ] {
+        assert!(entry.id.ends_with(&format!(".{suffix}")));
+        let run = format!(
+            r#"HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${{BUNDLEID}}.{suffix}""#
+        );
+        let read = format!("ReadRegStr $0 {run}");
+        let index = lines.iter().position(|line| *line == read).unwrap();
+        assert!(lines[..index].contains(&"StrCmp $UpdateMode 1 ccpanes_keep_user_data"));
+        assert_eq!(lines[index + 1], format!("IfErrors {done}"));
+        let literal = lines[index + 2]
+            // Case-insensitive: Windows paths compare without case.
+            .strip_prefix("StrCmp $0 '")
+            .unwrap()
+            .strip_suffix(&format!("' 0 {done}"))
+            .unwrap();
+        assert_eq!(lines[index + 3], format!("DeleteRegValue {run}"));
+        assert!(lines[index + 4..].contains(&format!("{done}:").as_str()));
+        let dir = r"C:\Apps\A B\用户";
+        let expected = literal
+            .replace("$INSTDIR", dir)
+            .replace("${MAINBINARYNAME}", "cc-panes");
+        let installed = format!(r"{dir}\cc-panes.exe");
+        let mut registered = String::new();
+        sync_run_entry(entry, None, Some(&installed), |command| {
+            registered = command.unwrap().to_owned();
+            Ok(())
+        })
         .unwrap();
-    assert_eq!(lines[index + 3], delete);
-    assert_eq!(uninstall.matches("DeleteRegValue").count(), 1);
-    assert!(lines[index + 4..].contains(&"ccpanes_login_checked:"));
-    let dir = r"C:\Apps\A B\用户";
-    let expected = literal
-        .replace("$INSTDIR", dir)
-        .replace("${MAINBINARYNAME}", "cc-panes");
-    let installed = format!(r"{dir}\cc-panes.exe");
-    let mut registered = String::new();
-    sync_run_entry(None, Some(&installed), |command| {
-        registered = command.unwrap().to_owned();
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(expected, registered);
-    assert_ne!(expected, registered.replace(dir, r"D:\Apps\Other"));
-    assert_ne!(expected, format!("{registered} --other"));
+        assert_eq!(expected, registered);
+        assert_ne!(expected, registered.replace(dir, r"D:\Apps\Other"));
+        assert_ne!(expected, format!("{registered} --other"));
+    }
+}
+
+#[test]
+fn app_and_background_entries_never_touch_each_other() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("entry");
+    sync_file(&APP, &path, Some(launch_agent(&APP, "/app"))).unwrap();
+    assert!(sync_file(&BACKGROUND, &path, None).is_err());
+    let app = r#""C:\cc-panes.exe" --login-launch"#;
+    let reject = |_: Option<&str>| -> AppResult<()> { panic!("must not write") };
+    assert!(sync_run_entry(&BACKGROUND, Some(app), None, reject).is_err());
+    assert_ne!(APP.id, BACKGROUND.id);
+    assert!(launch_agent(&APP, "/app").contains("<string>--login-launch</string>"));
 }
 
 #[test]
@@ -195,16 +219,16 @@ fn windows_run_is_idempotent_and_removes_only_a_managed_command() {
     };
     let exe = r"C:\Program Files\用户\cc-panes.exe";
     let command = r#""C:\Program Files\用户\cc-panes.exe" --background-startup"#;
-    sync_run_entry(None, None, &mut record).unwrap();
-    sync_run_entry(None, Some(exe), &mut record).unwrap();
-    sync_run_entry(Some(command), Some(exe), &mut record).unwrap();
-    sync_run_entry(Some(command), None, &mut record).unwrap();
-    assert!(sync_run_entry(Some("other.exe"), None, &mut record).is_err());
-    assert!(sync_run_entry(Some("other.exe"), Some(exe), &mut record).is_err());
+    sync_run_entry(&BACKGROUND, None, None, &mut record).unwrap();
+    sync_run_entry(&BACKGROUND, None, Some(exe), &mut record).unwrap();
+    sync_run_entry(&BACKGROUND, Some(command), Some(exe), &mut record).unwrap();
+    sync_run_entry(&BACKGROUND, Some(command), None, &mut record).unwrap();
+    assert!(sync_run_entry(&BACKGROUND, Some("other.exe"), None, &mut record).is_err());
+    assert!(sync_run_entry(&BACKGROUND, Some("other.exe"), Some(exe), &mut record).is_err());
     let other = r#""C:\other.exe" --background-startup"#;
-    assert!(sync_run_entry(Some(other), None, &mut record).is_err());
+    assert!(sync_run_entry(&BACKGROUND, Some(other), None, &mut record).is_err());
     let long = format!(r"C:\{}\cc-panes.exe", "a".repeat(261));
-    assert!(sync_run_entry(None, Some(&long), &mut record).is_err());
-    assert!(sync_run_entry(None, Some("bad\"path"), &mut record).is_err());
+    assert!(sync_run_entry(&BACKGROUND, None, Some(&long), &mut record).is_err());
+    assert!(sync_run_entry(&BACKGROUND, None, Some("bad\"path"), &mut record).is_err());
     assert_eq!(commands, [Some(command.to_owned()), None]);
 }

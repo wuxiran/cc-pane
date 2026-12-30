@@ -174,6 +174,12 @@ pub(crate) fn setup_app(
     );
 
     install_tray(app)?;
+    let open_at_login = app
+        .state::<Arc<cc_panes_core::services::SettingsService>>()
+        .get_settings()
+        .general
+        .auto_start;
+    services::background_startup::refresh_app_login_item(open_at_login);
 
     #[cfg(target_os = "macos")]
     configure_titlebar_overlay(app);

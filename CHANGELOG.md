@@ -16,6 +16,7 @@
 - The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
 
 ### Fixed
+- "Start on boot" in settings had no effect. It now opens CC-Panes when you log in, and is called "Open at login". If you had turned it on before, it takes effect after you run this version once; turn it off in General settings if you don't want it.
 - Frequent launches in empty panes now show the launch profile name and launch with that profile, instead of silently switching back to the default.
 
 ## 0.14.0 - 2026-12-30
