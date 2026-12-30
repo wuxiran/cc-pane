@@ -17,4 +17,6 @@ export interface NotificationSettings {
   onComplete: boolean;
   delivery: NotificationDelivery;
   completeAction: NotificationCompleteAction;
+  /** 卡片窗口跟随用户切换桌面 / 屏幕；关 = 只在主窗口所在的桌面出现 */
+  popupFollowDesktop: boolean;
 }

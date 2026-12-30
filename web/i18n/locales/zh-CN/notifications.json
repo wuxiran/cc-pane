@@ -157,6 +157,18 @@
   },
   "mcpArgsUnclosedQuote": "参数中有未闭合的引号，请补齐后再保存。",
   "mcpArgsNul": "参数不能包含空字符（NUL）。",
+  "mute": {
+    "title": "静音",
+    "description": "所有会话都不弹窗、不响，任务继续运行，消息仍进通知历史。",
+    "minutes": "{{count}} 分钟",
+    "hours": "{{count}} 小时",
+    "customLabel": "自定义静音分钟数",
+    "minutesUnit": "分钟",
+    "apply": "开始静音",
+    "activeUntil": "已静音，{{time}} 恢复",
+    "activeIndefinite": "已静音，直到手动恢复",
+    "resume": "恢复提醒"
+  },
   "notifyPopup": {
     "status": {
       "completed": "任务完成",

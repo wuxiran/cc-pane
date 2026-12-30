@@ -8,6 +8,10 @@
 
 ### Added
 - If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
+- Notifications can be muted: notification cards and the notification panel both have a Mute button, from 15 minutes to 2 hours or any number of minutes you enter. While muted there are no popups or sounds, and alerts still go to the history. It is the same switch as the tray's pause menu.
+
+### Changed
+- Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
 
 ## 0.14.0 - 2026-12-30
 

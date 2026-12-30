@@ -14,27 +14,30 @@ function createValue(overrides: Partial<NotificationSettings> = {}): Notificatio
     onComplete: true,
     delivery: "popup",
     completeAction: "card",
+    popupFollowDesktop: false,
     ...overrides,
   };
 }
 
 describe("NotificationSection", () => {
-  it("renders five switches reflecting the current value", () => {
+  it("renders six switches reflecting the current value", () => {
     render(<NotificationSection value={createValue({ onComplete: false })} onChange={vi.fn()} />);
 
     const switches = screen.getAllByRole("switch");
-    expect(switches).toHaveLength(5);
+    expect(switches).toHaveLength(6);
     expect(switches[0]).toBeChecked(); // enabled
-    expect(switches[1]).not.toBeChecked(); // onComplete
-    expect(switches[2]).not.toBeChecked(); // onExit
-    expect(switches[3]).toBeChecked(); // onWaitingInput
-    expect(switches[4]).not.toBeChecked(); // onlyWhenUnfocused
+    expect(switches[1]).not.toBeChecked(); // popupFollowDesktop
+    expect(switches[2]).not.toBeChecked(); // onComplete
+    expect(switches[3]).not.toBeChecked(); // onExit
+    expect(switches[4]).toBeChecked(); // onWaitingInput
+    expect(switches[5]).not.toBeChecked(); // onlyWhenUnfocused
   });
 
   it.each<[number, keyof NotificationSettings]>([
     [0, "enabled"],
-    [1, "onComplete"],
-    [2, "onExit"],
+    [1, "popupFollowDesktop"],
+    [2, "onComplete"],
+    [3, "onExit"],
   ])("emits an immutable update when toggling switch %i (%s)", async (index, key) => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -83,6 +86,7 @@ describe("NotificationSection", () => {
     render(<NotificationSection value={createValue({ delivery: "system" })} onChange={vi.fn()} />);
 
     expect(screen.getByRole("combobox", { name: "完成时" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "卡片跟随我切换桌面" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "通知方式" })).not.toBeDisabled();
   });
 

@@ -9,6 +9,7 @@ interface PreferencesState {
   load: () => Promise<void>;
   setSound: (layoutId: string, sound: LayoutSound) => Promise<void>;
   snooze: (sessionId: string, until: number | null) => Promise<void>;
+  mute: (until: number | null) => Promise<void>;
   prune: () => void;
 }
 let loading: Promise<void> | null = null;
@@ -23,6 +24,7 @@ export const useNotificationPreferencesStore = create<PreferencesState>((set, ge
   },
   setSound: async (layoutId, sound) => { set({ preferences: await notificationPreferencesService.setSound(layoutId, sound) }); },
   snooze: async (sessionId, until) => { set({ preferences: await notificationPreferencesService.snooze(sessionId, until) }); },
+  mute: async (until) => { set({ preferences: await notificationPreferencesService.setMute(until) }); },
   prune: () => set(s => ({ preferences: { ...s.preferences,
     sessionSnoozes: Object.fromEntries(Object.entries(s.preferences.sessionSnoozes).filter(([, until]) => until > Date.now())) } })),
 }));

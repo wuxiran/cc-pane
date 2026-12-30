@@ -155,4 +155,23 @@ describe("NotifyPopupApp", () => {
     expect(screen.getByText("Error: rate_limit")).toBeInTheDocument();
     expect(screen.getByPlaceholderText("输入回复，Enter 发送…")).toBeInTheDocument();
   });
+
+  it("静音：行内选时长，按截止时间调用后端", async () => {
+    await renderWith([makeCard("a")]);
+    await screen.findByText(/任务完成/);
+    fireEvent.click(screen.getByRole("button", { name: "静音" }));
+    const before = Date.now();
+    fireEvent.click(screen.getByRole("button", { name: "30 分钟" }));
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_notification_mute", { until: expect.any(Number) }));
+    const call = vi.mocked(invoke).mock.calls.find(([command]) => command === "set_notification_mute");
+    const { until } = call![1] as { until: number };
+    expect(until - before).toBeGreaterThanOrEqual(30 * 60_000);
+    expect(until - before).toBeLessThan(31 * 60_000);
+  });
+
+  it("没有卡片时不显示静音入口", async () => {
+    await renderWith([]);
+    expect(screen.queryByRole("button", { name: "静音" })).not.toBeInTheDocument();
+  });
 });

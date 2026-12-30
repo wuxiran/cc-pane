@@ -231,6 +231,14 @@ impl NotifyPopupService {
         state.cards.len() != before
     }
 
+    /// 静音时清空：挂着的卡片和等回执的「弹出终端」都不再弹。
+    /// 不返回 id——它们没被看过，在通知历史里要保持未读。
+    pub fn clear(&self) {
+        let mut state = self.lock();
+        state.cards.clear();
+        state.pending_pop_outs.clear();
+    }
+
     /// 收起这些会话的卡片，返回被收起的卡片 id。
     pub fn dismiss_sessions(&self, sessions: &[String]) -> Vec<String> {
         if sessions.is_empty() {

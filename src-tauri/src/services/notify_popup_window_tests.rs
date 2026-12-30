@@ -75,3 +75,11 @@ fn anchor_avoids_system_notification_corner() {
         assert_eq!(default_anchor(), PopupAnchor::TopRight);
     }
 }
+
+#[test]
+fn cards_wait_only_while_main_window_is_on_another_desktop() {
+    assert!(should_hold(false, || true));
+    assert!(!should_hold(false, || false));
+    // 跟随桌面时不受主窗口位置影响，也不必去查
+    assert!(!should_hold(true, || unreachable!()));
+}
