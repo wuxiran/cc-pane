@@ -140,6 +140,20 @@ Orca 架构的必要之恶，不是我们的（docs/55 H6 数量竞赛不追的�
 - 回收：关标签走 `TAB_LIFECYCLE["agent-chat"].onClosed`（组件未挂载路径可
   达），generating 中关闭有 closeGuard 确认。
 
+## 5.0 排队与插话
+
+生成中按 Enter 排队（下一轮发），`⌘↵` / `Ctrl+Enter` 插话；`Alt+↑` 改最后一条排队消息。
+
+- 数据在 `useChatQueueStore`（只存内存），发送时机在 `chatQueue.ts` 的模块级订阅里，标签卸载后照常推进。
+- 插话走 `steer_acp_chat` → `AcpChatService::steer`，返回 `SteerOutcome`：
+  - `accepted`：当前回合已收下，不开新回合。原生 Codex 走 `turn/steer`；在 initialize 里声明
+    `_meta.steering.supported` 的 ACP agent（claude-agent-acp）走扩展请求 `_session/steering`。
+    2026-12-30 实测 claude-agent-acp 0.70.0：正在执行的命令会被中断，模型带着新消息在同一回合重来；
+  - `deferred`：这一轮收不了（回合刚结束、agent 明确拒绝、斜杠命令；Codex 还包括含 `$技能` 的消息，它只在 `turn/start` 加载技能），留到下一轮；
+  - `unsupported`：agent 没声明插话能力（ACP v1 本身没有这个方法），或旧 daemon 不认识该动作，界面改为取消当前回合，结束后马上发。
+  - 超时、断线等说不准是否送达的情况报错，消息放回队列并暂停，**不自动重发**。
+- 用户停止、回合非 `end_turn` 结束、会话退出或发送失败都会暂停队列；为插话而打断的那条（`next`）不受影响。
+
 ## 5.1 输入框里的 `@Bot` / `@引擎`（委托给联系人）
 
 - `@` 补全先列 Bot 联系人（头像 + 名字 + 引擎），再列可用引擎（「默认 Bot」），最后列文件。

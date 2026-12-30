@@ -125,6 +125,13 @@ enum Command {
     /// Run a host stdio MCP server on behalf of a CLI inside WSL (spec comes from the environment).
     #[command(hide = true)]
     McpHostStdio,
+    /// Serve file and command tools of a remote workspace over stdio MCP (used by Claude sessions).
+    #[command(hide = true)]
+    RemoteMcp {
+        /// Local placeholder directory of the remote workspace.
+        #[arg(long, value_name = "DIR")]
+        workspace: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -368,6 +375,9 @@ pub fn execute(cli: Cli) -> Result<(), CliExit> {
             startup_wait_ms,
         } => execute_proxy(&context, launch_id, startup_wait_ms),
         Command::McpHostStdio => commands::host_stdio::run(),
+        Command::RemoteMcp { workspace } => {
+            commands::remote_mcp::run(&single_data_dir(&context, "remote-mcp")?, &workspace)
+        }
     }
 }
 
@@ -376,20 +386,24 @@ fn execute_proxy(
     launch_id: Option<String>,
     startup_wait_ms: u64,
 ) -> Result<(), CliExit> {
-    let mut selected =
-        data_dir_candidates(&context.mode).map_err(|error| CliExit::argument(error.to_string()))?;
-    if selected.len() != 1 {
-        return Err(CliExit::argument(
-            "mcp-proxy 需要唯一数据目录；请使用 --dev、--release、--data-dir，\
-             或设置 CC_PANES_DATA_DIR",
-        ));
-    }
     proxy::run_stdio(
-        selected.remove(0).path,
+        single_data_dir(context, "mcp-proxy")?,
         launch_id.or_else(|| context.launch_id.clone()),
         Duration::from_millis(startup_wait_ms),
     )
     .map_err(|error| CliExit::source(format!("mcp-proxy 失败: {error}")))
+}
+
+fn single_data_dir(context: &CommandContext, command: &str) -> Result<PathBuf, CliExit> {
+    let mut selected =
+        data_dir_candidates(&context.mode).map_err(|error| CliExit::argument(error.to_string()))?;
+    if selected.len() != 1 {
+        return Err(CliExit::argument(format!(
+            "{command} 需要唯一数据目录；请使用 --dev、--release、--data-dir，\
+             或设置 CC_PANES_DATA_DIR"
+        )));
+    }
+    Ok(selected.remove(0).path)
 }
 
 fn data_mode(cli: &Cli) -> DataDirMode {

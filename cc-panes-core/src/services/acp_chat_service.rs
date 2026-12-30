@@ -39,6 +39,8 @@ mod session;
 mod session_settings;
 mod shutdown;
 mod start;
+mod steer;
+pub use steer::SteerOutcome;
 mod stdio;
 mod transcript;
 
@@ -250,6 +252,8 @@ struct AcpChatSession {
     /// Our outgoing JSON-RPC requests awaiting a response, keyed by id.
     pending: Mutex<HashMap<u64, oneshot::Sender<PendingResult>>>,
     next_request_id: AtomicU64,
+    /// agent 在 initialize 里声明了 `_meta.steering.supported`（见 `steer.rs`）。
+    steering: std::sync::atomic::AtomicBool,
     /// Incoming `session/request_permission` request ids awaiting the user.
     /// On cancel we MUST answer them all with the `cancelled` outcome.
     pending_permissions: PendingPermissions,

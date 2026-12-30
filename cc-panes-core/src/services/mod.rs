@@ -8,7 +8,7 @@ pub use acp_chat_service::journal::{EventPage, RunFilter, RunPage};
 pub use acp_chat_service::remote as acp_remote;
 pub use acp_chat_service::{
     AcpChatEvent, AcpChatPhase, AcpChatService, AcpChatSnapshot, AcpLaunchSpec, ChatEventStream,
-    PermissionBinding, PromptAnnouncement, UserPrompt, AUTO_APPROVE_ALL,
+    PermissionBinding, PromptAnnouncement, SteerOutcome, UserPrompt, AUTO_APPROVE_ALL,
 };
 pub mod agent_edit_service;
 mod background_write_gate;
@@ -62,6 +62,7 @@ pub mod device_deploy;
 pub mod device_service;
 pub mod device_token_service;
 mod disk_cleanup_service;
+pub mod remote_workspace;
 pub use disk_cleanup_service::DiskCleanupService;
 pub mod dsh_service;
 pub mod environment_check;

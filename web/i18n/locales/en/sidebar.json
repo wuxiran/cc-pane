@@ -835,6 +835,14 @@
       "uncertain": "The approval result is unknown. Refresh to check before submitting again."
     },
     "localWorkspaces": "Local workspaces",
+    "localClaude": {
+      "open": "Open with Claude on this computer",
+      "needsSsh": "Open with Claude on this computer (add an SSH host for it first)",
+      "choose": "Choose provider and account…",
+      "directory": "Remote folder",
+      "directoryPlaceholder": "e.g. D:\\work\\app or ~/app",
+      "directoryHint": "Or open a folder over SSH with Claude on this computer:"
+    },
     "thisComputer": "This computer",
     "switchDevice": "Switch computer",
     "launchProject": "New session in {{name}}",

@@ -35,7 +35,7 @@ function prepareClaudeRelaunch(resumeIds: string[]): Promise<PrepareClaudeRelaun
   );
 }
 
-async function relaunchOne(target: TerminalRelaunchTarget): Promise<boolean> {
+async function relaunchOne(target: TerminalRelaunchTarget, launchProfileId?: string): Promise<boolean> {
   const panes = usePanesStore.getState();
   const { tabId, terminalPaneId, sessionId } = target;
   const previousSessionId = panes.beginTerminalRelaunch(tabId, terminalPaneId, sessionId);
@@ -51,7 +51,7 @@ async function relaunchOne(target: TerminalRelaunchTarget): Promise<boolean> {
     });
     return false;
   }
-  panes.finishTerminalRelaunch(tabId, terminalPaneId, previousSessionId, true);
+  panes.finishTerminalRelaunch(tabId, terminalPaneId, previousSessionId, true, launchProfileId);
   writeRestoreLog(tabId, terminalPaneId, "relaunch.kill.end", { sessionId: previousSessionId });
   return true;
 }
@@ -127,4 +127,33 @@ export async function confirmAndRelaunchClaudeTerminals(options?: { tabId?: stri
   }
   if (!(await confirmRelaunch(targets.length))) return;
   notifySummary(await relaunchClaudeTerminals(targets));
+}
+
+/**
+ * 换一份运行配置，原位重开标签里当前这个 Claude 会话并续接原对话。
+ * 不用先迁移 transcript：后端启动时会让新的启动程序接着用原来那份记录。
+ */
+export async function switchClaudeLaunchProfile(
+  tabId: string,
+  profile: { id: string; name: string },
+): Promise<void> {
+  const panes = usePanesStore.getState();
+  const activePaneId = panes.findTabAcrossLayouts(tabId)?.tab.activeTerminalPaneId;
+  const targets = panes.collectClaudeRelaunchTargets({ tabId });
+  const target = targets.find((item) => item.terminalPaneId === activePaneId) ?? targets[0];
+  // 没有 resumeId 就续接不上，重开会丢掉当前对话。
+  if (!target?.resumeId) {
+    toastInfo(i18n.t("switchLaunchProfileNoSession", { ns: "panes" }));
+    return;
+  }
+  const confirmed = await nativeConfirm(
+    i18n.t("switchLaunchProfileConfirmBody", { ns: "panes", name: profile.name }),
+    { title: i18n.t("switchLaunchProfile", { ns: "panes" }), kind: "warning" },
+  );
+  if (!confirmed) return;
+  if (await relaunchOne(target, profile.id)) {
+    toastOk(i18n.t("switchLaunchProfileDone", { ns: "panes", name: profile.name }));
+  } else {
+    toastWarn(i18n.t("switchLaunchProfileFailed", { ns: "panes" }));
+  }
 }

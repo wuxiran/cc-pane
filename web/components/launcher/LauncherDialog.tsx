@@ -111,7 +111,9 @@ export default function LauncherDialog() {
         source:
           ctxWorkspace && ctxProject
             ? { kind: "workspace", workspaceId: ctxWorkspace.id, projectId: ctxProject.id }
-            : null,
+            : context?.manualPath
+              ? { kind: "manual", path: context.manualPath }
+              : null,
         targetLayoutId: context?.targetLayoutId,
       });
     setDraft({ ...base, ...cliSwitchPatch(base.cliTool) });

@@ -81,6 +81,7 @@ pub(crate) fn invoke_handler(
         compute_text_diff,
         read_acp_image_attachment,
         prompt_acp_chat,
+        steer_acp_chat,
         cancel_acp_chat,
         open_in_codex,
         respond_acp_permission,
@@ -696,6 +697,7 @@ pub(crate) fn invoke_handler(
         ssh_fs_upload_file,
         ssh_fs_download_file,
         ssh_fs_set_permissions,
+        remote_workspace_prepare,
         // WSL 发现命令
         discover_wsl_distros,
         // Process Monitor 命令

@@ -40,6 +40,8 @@ export interface PendingLaunch {
 export interface LauncherContext {
   workspaceName?: string;
   projectPath?: string;
+  /** 直接预填「手动目录」（不属于任何工作空间，如远程工作空间的占位目录） */
+  manualPath?: string;
   targetLayoutId?: string;
   /** 预选的 CLI（首页 Agent 行「启动」）；非法值回落到设置里的默认 CLI。 */
   cliTool?: string;

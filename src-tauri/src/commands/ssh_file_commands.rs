@@ -1,6 +1,6 @@
 use crate::models::filesystem::{DirListing, FileContent, ImageFileContent};
-use crate::services::{SshFileService, TerminalBackendState};
-use crate::utils::{AppError, AppResult};
+use crate::services::{SshFileService, SshMachineService, TerminalBackendState};
+use crate::utils::{AppError, AppPaths, AppResult};
 use std::sync::Arc;
 use tauri::State;
 use tracing::debug;
@@ -170,4 +170,25 @@ pub async fn ssh_fs_set_permissions(
     debug!(machine_id = %machine_id, path = %path, mode, "cmd::ssh_fs_set_permissions");
     let service = service.inner().clone();
     run_sftp_task(move || service.set_permissions(&machine_id, &path, mode)).await
+}
+
+/// 为「用本机 Claude 打开远端目录」准备本机占位目录，返回它的路径（docs/126）。
+#[tauri::command]
+pub async fn remote_workspace_prepare(
+    machine_id: String,
+    path: String,
+    machines: State<'_, Arc<SshMachineService>>,
+    app_paths: State<'_, Arc<AppPaths>>,
+) -> AppResult<String> {
+    debug!(machine_id = %machine_id, path = %path, "cmd::remote_workspace_prepare");
+    let machine = machines
+        .get(&machine_id)
+        .ok_or_else(|| AppError::from(format!("SSH machine '{machine_id}' not found")))?;
+    let connection = machines.connection_service();
+    let data_dir = app_paths.data_dir().to_path_buf();
+    run_sftp_task(move || {
+        cc_panes_core::services::remote_workspace::prepare(&data_dir, connection, &machine, &path)
+            .map(|dir| dir.to_string_lossy().into_owned())
+    })
+    .await
 }
