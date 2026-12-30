@@ -562,6 +562,10 @@ private struct ReflowList: UIViewRepresentable {
                 guard let pager else { return }
                 Task { await pager.requestEarlier() }
             }
+            view.onScrollBack = { [weak pager] in
+                guard let pager else { return }
+                Task { await pager.refreshLatest() }
+            }
             pager.onPrepend = { [weak view] rows in view?.prependTranscript(rows) }
             pager.onReplace = { [weak view] rows in view?.setTranscript(rows) }
             pager.onStatus = { [weak view] status in view?.setTranscriptStatus(status) }
@@ -593,6 +597,8 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
     private var lines: [ReflowLine] = []
     /// 下拉时触发（加载更早的对话）。
     var onReachTop: (() -> Void)?
+    /// 用户往上翻、离开了底部（补上这期间新出的对话）。
+    var onScrollBack: (() -> Void)?
     /// 长按菜单「下载 xxx」：行里认出的电脑文件路径。
     var onDownload: ((String) -> Void)?
     /// 会话工作目录（补全相对路径）。
@@ -660,19 +666,49 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
     /// 整段对话换成新的（缓存 + 电脑上的新消息）：停在底部就仍在底部，否则保持正在看的内容不跳。
     func setTranscript(_ rows: [ReflowLine]) {
         let stick = followsBottom
-        let oldHeight = table.contentSize.height
-        let oldOffset = table.contentOffset.y
+        let old = transcript
+        // 开头没变的行留着不动，只换后面变了的：整表重载会丢掉已量好的行高，画面会跳
+        var common = 0
+        while common < old.count, common < rows.count, old[common].text.isEqual(to: rows[common].text) { common += 1 }
+        let anchor = table.indexPathsForVisibleRows?.min()
+        let above = anchor.map { table.rectForRow(at: $0).minY - table.contentOffset.y } ?? 0
         transcript = rows
         UIView.performWithoutAnimation {
-            table.reloadData()
+            if window == nil {
+                table.reloadData()
+            } else {
+                table.performBatchUpdates {
+                    table.deleteRows(at: (common..<old.count).map { IndexPath(row: $0, section: 0) }, with: .none)
+                    table.insertRows(at: (common..<rows.count).map { IndexPath(row: $0, section: 0) }, with: .none)
+                }
+            }
             table.layoutIfNeeded()
         }
         if stick {
             scrollToBottom()
-        } else {
-            table.contentOffset.y = max(-table.adjustedContentInset.top,
-                                        oldOffset + (table.contentSize.height - oldHeight))
+        } else if var anchor {
+            if anchor.section == 0, anchor.row >= common { anchor.row = min(anchor.row, rows.count - 1) }
+            guard anchor.row >= 0, anchor.row < table.numberOfRows(inSection: anchor.section) else { return }
+            // 行高是边排边量的：先滚到那一行量准，再对齐到原来的位置
+            UIView.performWithoutAnimation {
+                table.scrollToRow(at: anchor, at: .top, animated: false)
+                table.layoutIfNeeded()
+                table.contentOffset.y = max(-table.adjustedContentInset.top, table.rectForRow(at: anchor).minY - above)
+            }
         }
+    }
+
+    /// 第一条可见行的文字和它离顶部的距离（测试用）。
+    var topVisible: (text: String, offset: CGFloat)? {
+        guard let path = table.indexPathsForVisibleRows?.min(), let line = line(at: path) else { return nil }
+        return (line.text.string, table.rectForRow(at: path).minY - table.contentOffset.y)
+    }
+
+    /// 滚到对话记录的某一行并停在那里（测试用）。
+    func scrollTranscript(to row: Int) {
+        followsBottom = false
+        table.scrollToRow(at: IndexPath(row: row, section: 0), at: .top, animated: false)
+        table.layoutIfNeeded()
     }
 
     /// 把更早的一页对话接到最上面，保持用户正在看的内容不跳。
@@ -808,6 +844,7 @@ final class ReflowTableView: UIView, UITableViewDelegate, UITableViewDataSource 
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
         let bottom = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
         followsBottom = scrollView.contentOffset.y >= bottom - 24
+        if !followsBottom { onScrollBack?() }
         // 往上划到顶部胶囊附近：还有更早的就自动接着取（失败后不自动重试，免得反复请求；点胶囊重试）
         if header.transcript == .more, !refresh.isRefreshing,
            scrollView.contentOffset.y + scrollView.adjustedContentInset.top < header.frame.maxY {
