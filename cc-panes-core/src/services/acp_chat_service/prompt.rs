@@ -172,7 +172,7 @@ impl AcpChatService {
 
 /// 跑一个完整回合：request → 相位复位 → turn_ended 事件。返回 stopReason，
 /// 协议层拒绝时返回 Err（进程退出的终态由 read loop 负责）。
-async fn run_turn(
+pub(super) async fn run_turn(
     session: &Arc<AcpChatSession>,
     response: turn::TurnResponse,
 ) -> AppResult<String> {

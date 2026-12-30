@@ -101,6 +101,7 @@ async fn handle_notification(session: &Arc<AcpChatSession>, method: &str, params
             .unwrap_or_else(|p| p.into_inner())
             .remember(&params);
         sync_agent_title_into_meta(session, &params).await;
+        goal::sync_into_snapshot(session, &params).await;
         session.emit("update", params);
     } else {
         // Unknown notifications stay visible for protocol drift.

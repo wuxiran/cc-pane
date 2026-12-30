@@ -553,6 +553,9 @@ pub enum DesktopAction {
         blocks: Vec<Value>,
         prompt_id: Option<String>,
     },
+    Goal {
+        goal: cc_panes_core::services::GoalAction,
+    },
     Cancel,
     Stop,
     Mode {

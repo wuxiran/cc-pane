@@ -19,6 +19,8 @@ mod elicitation;
 pub mod event_log;
 mod event_tap;
 mod fork;
+mod goal;
+pub use goal::{ChatGoal, GoalAction, GoalOutcome};
 mod handoff;
 mod handshake;
 mod history_meta;
@@ -184,6 +186,12 @@ pub struct AcpChatSnapshot {
     /// （`unsupported` / `startFailed` / `remote`）；界面据此显示一行提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport_fallback: Option<String>,
+    /// 当前目标（`/goal`，见 `goal.rs`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<ChatGoal>,
+    /// 引擎支持的目标动作（set / clear / pause / resume），空 = 不支持。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goal_actions: Vec<String>,
 }
 
 /// Event envelope emitted to the WebView. `payload` stays close to the wire:

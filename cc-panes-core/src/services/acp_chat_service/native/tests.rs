@@ -3,7 +3,7 @@ use std::sync::Mutex as SyncMutex;
 
 const FAKE_SERVER: &str = r#"
 import json,sys,os,time
-thread='native-thread'; active=None; waiting=None; background=False
+thread='native-thread'; active=None; waiting=None; background=False; goal=None; goal_turns=0
 trace=os.path.join(os.getcwd(),'rpc-trace.jsonl')
 def send(v): print(json.dumps(v),flush=True)
 def result(i,v): send({'id':i,'result':v})
@@ -11,6 +11,22 @@ def event(m,p): send({'method':m,'params':p,'pid':os.getpid()})
 def complete(status='completed'):
  global active
  event('turn/completed',{'threadId':thread,'turn':{'id':active,'status':status,'items':[],'error':None}});active=None
+ if status=='completed' or (goal and goal['objective']=='stubborn'):goal_turn()
+# Like the real server: an active goal starts turns nobody asked for.
+def goal_updated():event('thread/goal/updated',{'threadId':thread,'turnId':active,'goal':goal})
+def goal_turn():
+ global active,goal_turns
+ if active or not goal or goal['status']!='active':return
+ goal_turns+=1;active='goal-%d'%goal_turns
+ event('turn/started',{'threadId':thread,'turn':{'id':active}})
+ event('item/agentMessage/delta',{'threadId':thread,'turnId':active,'itemId':active,'delta':'[%s]'%active})
+ if goal['objective']=='approve':
+  global waiting
+  waiting='goal-approval'
+  send({'id':waiting,'method':'item/commandExecution/requestApproval','params':{'threadId':thread,'turnId':active,'itemId':'cmd','command':'echo','availableDecisions':['accept','decline']}})
+ if goal['objective']=='finish':
+  if goal_turns==2:goal['status']='complete';goal_updated()
+  complete()
 for line in sys.stdin:
  v=json.loads(line);m=v.get('method');p=v.get('params',{});i=v.get('id')
  if m:
@@ -29,8 +45,22 @@ for line in sys.stdin:
   if p.get('threadId')=='missing':send({'id':i,'error':{'code':-32602,'message':'missing thread'}});continue
   thread='fork-child' if m=='thread/fork' else p.get('threadId','native-thread')
   turns=[] if m=='thread/start' else [{'id':'old-turn','status':'completed','items':[{'type':'userMessage','id':'u','content':[{'type':'text','text':'Earlier question'}]},{'type':'agentMessage','id':'a','text':'Earlier answer'}]}]
+  if m=='thread/resume':goal_turn()
   result(i,{'thread':{'id':thread,'status':{'type':'idle'},'historyMode':'legacy','turns':turns},'cwd':os.getcwd(),'model':'fixture-model','reasoningEffort':'high'})
  elif m=='model/list':result(i,{'data':[{'id':'fixture-model','model':'fixture-model','displayName':'Fixture','hidden':False,'defaultReasoningEffort':'high','supportedReasoningEfforts':[{'reasoningEffort':'high','description':'High'}]}],'nextCursor':None})
+ elif m=='thread/settings/update':result(i,{})
+ elif m=='thread/goal/get':
+  if goal is None and p['threadId']=='with-goal':goal={'objective':'hold','status':'active','tokensUsed':7,'timeUsedSeconds':3,'tokenBudget':None}
+  result(i,{'goal':goal})
+ elif m=='thread/goal/clear':
+  goal=None;result(i,{'cleared':True});event('thread/goal/cleared',{'threadId':thread})
+ elif m=='thread/goal/set':
+  if p.get('objective')=='refuse':send({'id':i,'error':{'code':-32600,'message':'goal too long'}});continue
+  if goal and goal['objective']=='stubborn' and p['status']=='paused':continue
+  if p.get('objective'):goal={'objective':p['objective'],'status':'active','tokensUsed':0,'timeUsedSeconds':0,'tokenBudget':None}
+  goal['status']=p['status'];goal_updated();result(i,{'goal':goal});goal_turn()
+ elif m=='turn/start' and active:
+  result(i,{'turn':{'id':active,'status':'inProgress','items':[]}})
  elif m=='turn/start':
   active='turn-1';text=p['input'][0].get('text','')
   result(i,{'turn':{'id':active,'status':'inProgress','items':[]}})
@@ -731,3 +761,6 @@ async fn steering_reaches_the_running_turn_and_never_loses_a_declined_message() 
     f.service.cancel("chat").await.unwrap();
     assert_eq!(f.event("turn_ended").await["stopReason"], "cancelled");
 }
+
+#[path = "goal_tests.rs"]
+mod goal_tests;

@@ -151,6 +151,14 @@ export function steerAcpChat(chatId: string, blocks: unknown[]): Promise<AcpStee
   return call("steer_acp_chat", { chatId, blocks });
 }
 
+export type AcpGoalAction = { action: "set"; objective: string } | { action: "clear" | "pause" | "resume" };
+/** applied 已生效但没开新回合；started 已开始一轮；unsupported 引擎不支持，什么都没发。 */
+export type AcpGoalOutcome = "applied" | "started" | "unsupported";
+
+export function goalAcpChat(chatId: string, goal: AcpGoalAction): Promise<AcpGoalOutcome> {
+  return call("goal_acp_chat", { chatId, goal });
+}
+
 export function cancelAcpChat(chatId: string): Promise<void> {
   return call("cancel_acp_chat", { chatId });
 }
@@ -212,6 +220,7 @@ export const agentChatService = {
     call("fork_acp_chat", { sourceChatId, chatId, cwd }),
   prompt: promptAcpChat,
   steer: steerAcpChat,
+  goal: goalAcpChat,
   cancel: cancelAcpChat,
   setMode: setAcpChatMode,
   setModel: setAcpChatModel,

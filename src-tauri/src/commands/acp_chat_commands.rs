@@ -15,7 +15,7 @@ use crate::utils::{AppError, AppResult};
 use cc_cli_adapters::resolve_executable;
 use cc_panes_core::models::DiffResult;
 use cc_panes_core::repository::HistoryFileRepository;
-use cc_panes_core::services::SteerOutcome;
+use cc_panes_core::services::{GoalAction, GoalOutcome, SteerOutcome};
 use cc_panes_core::utils::AppPaths;
 
 pub(super) mod daemon;
@@ -449,6 +449,29 @@ pub async fn steer_acp_chat(
     }
     let user = crate::services::UserPrompt::new(None, "desktop");
     service.steer(&chat_id, blocks, user).await
+}
+
+/// 设定 / 清除 / 暂停 / 继续目标（`/goal`）；结果见 `GoalOutcome`。
+#[tauri::command]
+pub async fn goal_acp_chat(
+    app: AppHandle,
+    service: State<'_, Arc<AcpChatService>>,
+    chat_id: String,
+    goal: GoalAction,
+) -> AppResult<GoalOutcome> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        return match client.send(&chat_id, DesktopAction::Goal { goal }).await {
+            Ok(value) => {
+                serde_json::from_value(value).map_err(|error| AppError::from(error.to_string()))
+            }
+            Err(error) if error.code() == Some(daemon::ACTION_UNSUPPORTED) => {
+                Ok(GoalOutcome::Unsupported)
+            }
+            Err(error) => Err(error),
+        };
+    }
+    let user = crate::services::UserPrompt::new(None, "desktop");
+    service.goal(&chat_id, goal, user).await
 }
 
 #[tauri::command]

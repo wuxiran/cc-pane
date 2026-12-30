@@ -19,6 +19,8 @@ import { buildPromptBlocks } from "./chatPrompt";
 import { submitReservedPrompt } from "./submitReservedPrompt";
 import { sendQueuedNow, shouldQueue } from "./chatQueue";
 import ChatQueueList from "./ChatQueueList";
+import ChatGoalBar from "./ChatGoalBar";
+import { interceptGoalCommand, useGoalCommands } from "./chatGoal";
 import { useChatQueueStore } from "@/stores/useChatQueueStore";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { readClipboardText } from "@/components/panes/terminalClipboard";
@@ -148,7 +150,7 @@ export default function ChatComposer({
   );
 
   // `/` 命令 · `@` 引用文件 · `$` 使用技能：统一补全（发送仍是普通文本，@ 在 buildPromptBlocks 转 resource_link）。
-  const suggestions = useComposerSuggestions({ chatId, draft, cwd, availableCommands });
+  const suggestions = useComposerSuggestions({ chatId, draft, cwd, availableCommands, extraCommands: useGoalCommands(chatId, availableCommands) });
   // `@Bot` / `@引擎`：选中补全时记下结构化提及；草稿含提及时整条交给 Bot，不发给当前会话。
   const mentions = useBotAskStore(selectMentions(chatId));
   const knownBots = useBotAskStore((state) => state.bots);
@@ -248,6 +250,7 @@ export default function ChatComposer({
     }
     const text = draft.trim();
     if (!text && attachments.length === 0) return;
+    if (interceptGoalCommand(chatId, draft, attachments.length > 0, setDraft)) return;
 
     const excluded = mentionTokens(mentions, knownBots);
     const blocks = buildPromptBlocks(text, attachments, cwd, excluded);
@@ -325,6 +328,7 @@ export default function ChatComposer({
       <div className={look.column}>
         <BotAskCards chatId={chatId} cwd={cwd} />
         {header}
+        <ChatGoalBar chatId={chatId} />
         <ChatQueueList chatId={chatId} cwd={cwd} generating={generating} />
         <ComposerSuggestionMenu
           items={suggestions.items}
