@@ -5,6 +5,15 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tracing::info;
 
+/// What a saved setting registers with the OS to run when the user logs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginItem {
+    /// Open the desktop app (`general.auto_start`).
+    App,
+    /// Bootstrap the background daemon only (`background.login_startup`).
+    Background,
+}
+
 /// 设置服务 - 管理应用配置
 pub struct SettingsService {
     config_path: PathBuf,
@@ -105,7 +114,12 @@ impl SettingsService {
     /// those are re-read from disk under the write lock. Only the desktop's
     /// explicit grant-editing path (`update_desktop_settings`) changes them.
     pub fn update_settings(&self, settings: AppSettings) -> Result<()> {
-        self.save_update(settings, Some(BackgroundChanges::default()), |_| Ok(()))
+        self.save_update(
+            settings,
+            Some(BackgroundChanges::default()),
+            false,
+            |_, _| Ok(()),
+        )
     }
 
     /// Write every field verbatim, including background grants and host mode,
@@ -113,19 +127,29 @@ impl SettingsService {
     /// setup); never call it with a snapshot that another writer may have
     /// superseded.
     pub fn replace_settings_verbatim(&self, settings: AppSettings) -> Result<()> {
-        self.save_update(settings, None, |_| Ok(()))
+        self.save_update(settings, None, false, |_, _| Ok(()))
     }
 
     /// Only a local desktop can configure unattended capabilities. Never use
     /// a stale in-memory snapshot to restore a grant revoked by another writer.
     pub fn update_web_settings(&self, settings: AppSettings) -> Result<()> {
-        self.save_update(settings, Some(BackgroundChanges::default()), |_| Ok(()))
+        self.save_update(
+            settings,
+            Some(BackgroundChanges::default()),
+            false,
+            |_, _| Ok(()),
+        )
     }
 
     /// Partial desktop updates (tray, window, Web password) are never
     /// authority to change the background capabilities.
     pub fn update_preserving_background(&self, settings: AppSettings) -> Result<()> {
-        self.save_update(settings, Some(BackgroundChanges::default()), |_| Ok(()))
+        self.save_update(
+            settings,
+            Some(BackgroundChanges::default()),
+            false,
+            |_, _| Ok(()),
+        )
     }
 
     /// Check the current on-disk grant at the point of use, without replacing
@@ -139,20 +163,21 @@ impl SettingsService {
         &self,
         settings: AppSettings,
         changes: BackgroundChanges,
-        register: impl Fn(bool) -> Result<()>,
+        register: impl Fn(LoginItem, bool) -> Result<()>,
     ) -> Result<()> {
-        self.save_update(settings, Some(changes), register)
+        self.save_update(settings, Some(changes), true, register)
     }
 
     fn save_update(
         &self,
         mut next: AppSettings,
         changes: Option<BackgroundChanges>,
-        register: impl Fn(bool) -> Result<()>,
+        desktop: bool,
+        register: impl Fn(LoginItem, bool) -> Result<()>,
     ) -> Result<()> {
         let mut current = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         let _lock = self.write_lock()?;
-        let mut registration = None;
+        let mut registrations = Vec::new();
         if let Some(changes) = changes {
             let disk = if self.config_path.try_exists()? {
                 Self::load_from_file(&self.config_path)?
@@ -166,7 +191,15 @@ impl SettingsService {
             changes.apply(&mut next)?;
             let new = next.orchestrator.background.login_startup;
             if old != new {
-                registration = Some((old, new));
+                registrations.push((LoginItem::Background, old, new));
+            }
+            // Only the desktop can register the app with the OS. Anyone else
+            // saving a whole snapshot keeps what is on disk.
+            let old = disk.general.auto_start;
+            if !desktop {
+                next.general.auto_start = old;
+            } else if old != next.general.auto_start {
+                registrations.push((LoginItem::App, old, next.general.auto_start));
             }
         }
         next.main_window = current.main_window.clone();
@@ -181,12 +214,18 @@ impl SettingsService {
         }
         // Hold the same cross-process lock across the OS change, atomic
         // config replacement and possible rollback. Never register on reload.
-        if let Some((_, new)) = registration {
-            register(new)?;
+        let mut applied = Vec::new();
+        let mut result = Ok(());
+        for (item, old, new) in registrations {
+            result = register(item, new);
+            if result.is_err() {
+                break;
+            }
+            applied.push((item, old));
         }
-        if let Err(error) = self.save_to_file(&next) {
-            if let Some((old, _)) = registration {
-                register(old)
+        if let Err(error) = result.and_then(|()| self.save_to_file(&next)) {
+            for (item, old) in applied {
+                register(item, old)
                     .with_context(|| format!("Failed to roll back login item after {error}"))?;
             }
             return Err(error);

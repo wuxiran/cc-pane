@@ -109,7 +109,7 @@ describe("GeneralSection", () => {
 
   it.each<[RegExp, Partial<GeneralSettings>]>([
     [/关闭窗口时最小化到托盘|Minimize to tray on close/i, { closeToTray: false }],
-    [/开机自启|Start on boot/i, { autoStart: true }],
+    [/开机自动启动|Open at login/i, { autoStart: true }],
     [/托盘菜单显示会话状态|Show session status in tray menu/i, { trayShowSessionStatus: false }],
     [/托盘悬停提示显示状态摘要|Show status summary in tray tooltip/i, { trayTooltipSummary: false }],
     [/退出前确认|Confirm before quitting/i, { trayConfirmQuit: false }],

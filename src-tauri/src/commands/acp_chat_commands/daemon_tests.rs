@@ -11,14 +11,14 @@ fn acp_routing_keeps_the_startup_host_mode_until_restart() {
     );
     let auto = serde_json::from_str(r#"{"host":"auto"}"#).unwrap();
     settings
-        .update_desktop_settings(settings.get_settings(), auto, |_| Ok(()))
+        .update_desktop_settings(settings.get_settings(), auto, |_, _| Ok(()))
         .unwrap();
     let mode = StartupHostMode::capture(&settings.get_settings().orchestrator);
     assert!(!desktop_is_host_for_routing(Some(mode)));
     // The user switches back to desktop; the UI says a restart is required.
     let desktop = serde_json::from_str(r#"{"host":"desktop"}"#).unwrap();
     settings
-        .update_desktop_settings(settings.get_settings(), desktop, |_| Ok(()))
+        .update_desktop_settings(settings.get_settings(), desktop, |_, _| Ok(()))
         .unwrap();
     assert!(settings.get_settings().orchestrator.desktop_is_host());
     // Chats the daemon owns must stay routed to it until restart.
