@@ -17,7 +17,9 @@
     "directoryHint": "Browse a folder in a tab",
     "page": "New page",
     "pageHint": "Create an empty Markdown file",
-    "start": "Start",
+    "start": "Run in a terminal",
+    "chat": "Chat",
+    "agentStartHint": "Chat in a graphical view with Claude, Codex or another engine",
     "recent": "Recent sessions",
     "recentScopeProject": "This project",
     "recentScopeAll": "All",
@@ -29,7 +31,11 @@
     "more": "More…",
     "moreLaunch": "More launch options",
     "moreLaunchHint": "Choose a launch profile, provider or environment",
-    "yoloDefault": "Default launch profile runs in YOLO mode (skips permission prompts)",
-    "dsh": "DeepSeek Harness"
+    "yoloDefault": "This launch profile runs in YOLO mode (skips permission prompts)",
+    "dsh": "DeepSeek Harness",
+    "chooseProfile": "Change the launch profile for {{name}}",
+    "profile": "Launch profile",
+    "systemDefault": "System default",
+    "profileDefault": "Default"
   }
 }

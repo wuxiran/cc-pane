@@ -7,9 +7,9 @@ interface InPlaceTarget { pageTabId: string; paneId: string; layoutId: string; p
  * 新标签页里启动终端 / CLI：新终端落在新标签页原来的位置，新标签页本身关掉，
  * 效果等同于「这一页变成了终端」。找不到新标签页（已被关）时退回普通追加。
  */
-export function launchTerminalInPlace(target: InPlaceTarget, cliTool: CliTool) {
+export function launchTerminalInPlace(target: InPlaceTarget, cliTool: CliTool, launchProfileId?: string) {
   const store = usePanesStore.getState();
-  const opts = { projectId: "", projectPath: target.projectPath, cliTool };
+  const opts = { projectId: "", projectPath: target.projectPath, cliTool, launchProfileId };
   const page = store.findTabAcrossLayouts(target.pageTabId);
   if (!page) {
     store.addTab(target.paneId, opts, target.layoutId);

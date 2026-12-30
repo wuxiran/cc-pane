@@ -1,7 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { isDistinctLaunchMethod, pickPaneContextProject, pickWorkspaceMethods } from "./WorkspaceEmptyActions";
+import "@/i18n";
+import "@/stores";
+import i18n from "i18next";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { useDialogStore } from "@/stores/useDialogStore";
+import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
+import WorkspaceEmptyActions, { isDistinctLaunchMethod, pickPaneContextProject, pickWorkspaceMethods } from "./WorkspaceEmptyActions";
 import type { LaunchRecord } from "@/services";
-import type { Panel, Tab, Workspace } from "@/types";
+import type { LaunchProfile, Panel, Tab, Workspace } from "@/types";
 
 let seq = 0;
 
@@ -16,6 +23,8 @@ function record(overrides: Partial<LaunchRecord> = {}): LaunchRecord {
     ...overrides,
   };
 }
+
+vi.mock("@/services/cliToolService", () => ({ listCliTools: vi.fn().mockResolvedValue([]) }));
 
 describe("pickWorkspaceMethods", () => {
   it("按 workspaceName 过滤并按 CLI×运行环境去重（保留最新一条）", () => {
@@ -123,5 +132,32 @@ describe("pickPaneContextProject", () => {
         panel([tab({ contentType: "browser", projectPath: "D:\\repos\\alpha" })]),
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("常用方式", () => {
+  it("按运行配置分开列出并带着该配置启动；已删除的配置不列", async () => {
+    await i18n.changeLanguage("en");
+    const setPendingLaunch = vi.fn();
+    useDialogStore.setState({ setPendingLaunch });
+    useLaunchProfilesStore.setState({
+      profiles: [
+        { id: "p1", name: "Profile One", targetTools: ["claude"] },
+        { id: "p2", name: "Profile Two", targetTools: ["claude"] },
+      ] as unknown as LaunchProfile[],
+      loaded: true,
+    });
+    const base = { workspaceName: "ws", cliTool: "claude", projectPath: "/tmp/alpha" };
+    render(<WorkspaceEmptyActions workspace={workspace(["/tmp/alpha"])} records={[
+      record({ ...base, launchProfileId: "p1" }),
+      record({ ...base, launchProfileId: "p2" }),
+      record({ ...base, launchProfileId: "p1" }),
+      record({ ...base, launchProfileId: "gone" }),
+    ]} />);
+
+    expect(screen.getAllByText(/^Profile (One|Two) · /)).toHaveLength(2);
+    expect(screen.getAllByText("Claude Code")).toHaveLength(2);
+    await userEvent.click(screen.getByText(/^Profile Two · /));
+    expect(setPendingLaunch).toHaveBeenCalledWith(expect.objectContaining({ cliTool: "claude", launchProfileId: "p2" }));
   });
 });
