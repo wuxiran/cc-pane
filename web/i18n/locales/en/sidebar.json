@@ -835,6 +835,8 @@
       "uncertain": "The approval result is unknown. Refresh to check before submitting again."
     },
     "localWorkspaces": "Local workspaces",
+    "thisComputer": "This computer",
+    "switchDevice": "Switch computer",
     "launchProject": "New session in {{name}}",
     "workspacesUnavailable": "Could not load workspaces",
     "refresh": "Refresh",
