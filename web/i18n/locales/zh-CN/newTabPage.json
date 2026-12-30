@@ -29,7 +29,11 @@
     "more": "更多…",
     "moreLaunch": "更多启动选项",
     "moreLaunchHint": "选择运行配置、供应商或运行环境",
-    "yoloDefault": "默认运行配置已开启 YOLO（跳过权限确认）",
-    "dsh": "DeepSeek Harness"
+    "yoloDefault": "此运行配置已开启 YOLO（跳过权限确认）",
+    "dsh": "DeepSeek Harness",
+    "chooseProfile": "更改 {{name}} 的运行配置",
+    "profile": "运行配置",
+    "systemDefault": "系统默认",
+    "profileDefault": "默认"
   }
 }

@@ -27,8 +27,8 @@ export default function NewTabPage({ tab, paneId }: { tab: Tab; paneId: string }
     { key: "page", icon: FilePlus2, action: actions.handleCreatePage },
     { key: "directory", icon: FolderTree, action: actions.handleAddFileExplorer },
   ] as const;
-  const launchInPlace = (cliTool: string) =>
-    launchTerminalInPlace({ pageTabId: tab.id, paneId, layoutId, projectPath }, cliTool);
+  const launchInPlace = (cliTool: string, launchProfileId?: string) =>
+    launchTerminalInPlace({ pageTabId: tab.id, paneId, layoutId, projectPath }, cliTool, launchProfileId);
 
   const navigate = () => {
     try {

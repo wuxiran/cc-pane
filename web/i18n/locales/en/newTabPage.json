@@ -29,7 +29,11 @@
     "more": "More…",
     "moreLaunch": "More launch options",
     "moreLaunchHint": "Choose a launch profile, provider or environment",
-    "yoloDefault": "Default launch profile runs in YOLO mode (skips permission prompts)",
-    "dsh": "DeepSeek Harness"
+    "yoloDefault": "This launch profile runs in YOLO mode (skips permission prompts)",
+    "dsh": "DeepSeek Harness",
+    "chooseProfile": "Change the launch profile for {{name}}",
+    "profile": "Launch profile",
+    "systemDefault": "System default",
+    "profileDefault": "Default"
   }
 }

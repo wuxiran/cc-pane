@@ -12,6 +12,8 @@ import type { LaunchRecord } from "@/services";
 import { buildLaunchRecordTerminalOptions, formatRelativeTime } from "@/utils";
 import { projectPathsEquivalent } from "@/utils/projectIdentity";
 import { resolveWorkspaceProjectLaunchOptions } from "@/utils/workspaceLaunch";
+import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
+import { launchProfileDisplayName } from "@/lib/launchProfileDisplay";
 import NewTabStartSection from "./NewTabStartSection";
 import { SIDEBAR_LAUNCH_CLI_TOOLS } from "@/components/sidebar/launchMenu";
 import {
@@ -26,7 +28,11 @@ import type { CliTool, OpenTerminalOptions, Panel as PanelType, Workspace } from
 
 const MAX_METHODS = 4;
 
-/** 该工作空间历史上用过的打开方式：按 workspaceName 过滤、CLI×运行环境去重（不含纯终端） */
+function methodKey(record: LaunchRecord): string {
+  return `${record.cliTool ?? "none"}|${record.runtimeKind ?? "local"}|${record.launchProfileId ?? ""}`;
+}
+
+/** 该工作空间历史上用过的打开方式：按 workspaceName 过滤、CLI×运行环境×运行配置去重（不含纯终端） */
 export function pickWorkspaceMethods(
   records: LaunchRecord[],
   workspaceName: string,
@@ -38,7 +44,7 @@ export function pickWorkspaceMethods(
     if (record.workspaceName !== workspaceName) continue;
     const cli = record.cliTool ?? "none";
     if (cli === "none") continue;
-    const key = `${cli}|${record.runtimeKind ?? "local"}`;
+    const key = methodKey(record);
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(record);
@@ -90,6 +96,8 @@ export default function WorkspaceEmptyActions({
   const { t } = useTranslation(["panes", "sidebar"]);
   const expandedProjectId = useWorkspacesStore((s) => s.expandedProjectId);
   const machines = useSshMachinesStore((s) => s.machines);
+  const profiles = useLaunchProfilesStore((s) => s.profiles);
+  const profilesLoaded = useLaunchProfilesStore((s) => s.loaded);
   const setPendingLaunch = useDialogStore((s) => s.setPendingLaunch);
 
   // 目标项目：本窗格上下文 > 该工作空间当前选中项 > 第一个项目
@@ -99,8 +107,13 @@ export default function WorkspaceEmptyActions({
     ?? workspace.projects[0];
 
   const methods = useMemo(
-    () => pickWorkspaceMethods(records, workspace.name).filter(isDistinctLaunchMethod),
-    [records, workspace.name],
+    // 运行配置已被删掉的记录没法照原样再启动，不列
+    () => pickWorkspaceMethods(
+      records.filter((record) => !profilesLoaded || !record.launchProfileId
+        || profiles.some((profile) => profile.id === record.launchProfileId)),
+      workspace.name,
+    ).filter(isDistinctLaunchMethod),
+    [profiles, profilesLoaded, records, workspace.name],
   );
 
   if (!targetProject) return null;
@@ -128,11 +141,12 @@ export default function WorkspaceEmptyActions({
     });
   }
 
-  function launchFixed(cliTool: CliTool) {
+  function launchFixed(cliTool: CliTool, launchProfileId?: string) {
     const { options } = resolveWorkspaceProjectLaunchOptions({
       workspace,
       project: targetProject,
       cliTool,
+      launchProfileId,
       machines,
     });
     dispatch(options);
@@ -145,12 +159,21 @@ export default function WorkspaceEmptyActions({
       useWorkspacesStore.getState().workspaces,
       machines,
     );
-    dispatch({ ...options, resumeId: undefined });
+    dispatch({
+      ...options,
+      launchProfileId: record.launchProfileId || options.launchProfileId,
+      resumeId: undefined,
+    });
   }
 
   function cliLabel(cliTool?: string): string {
     const known = SIDEBAR_LAUNCH_CLI_TOOLS.find((tool) => tool.id === cliTool);
     return known ? t(known.labelKey as never, { ns: "sidebar" }) : (cliTool ?? "");
+  }
+
+  function profileLabel(id?: string): string | undefined {
+    const profile = id ? profiles.find((item) => item.id === id) : undefined;
+    return profile && launchProfileDisplayName(profile);
   }
 
   const compact = density !== "full";
@@ -174,7 +197,8 @@ export default function WorkspaceEmptyActions({
       )}
 
       <NewTabStartSection
-        onLaunchCli={(cliTool) => launchFixed(cliTool as CliTool)}
+        boundProfileId={targetProject.launchProfileId ?? workspace.launchProfileId}
+        onLaunchCli={(cliTool, launchProfileId) => launchFixed(cliTool as CliTool, launchProfileId)}
         onTerminal={() => launchFixed("none")}
         onAgentChat={() =>
           usePanesStore.getState().openAgentChat(targetProject.path, pane ? { paneId: pane.id } : undefined)
@@ -196,7 +220,7 @@ export default function WorkspaceEmptyActions({
           <div className={compact ? "flex flex-col gap-1" : "grid grid-cols-2 gap-1"}>
             {shownMethods.map((method) => (
               <button
-                key={`${method.cliTool}|${method.runtimeKind ?? "local"}`}
+                key={methodKey(method)}
                 type="button"
                 className={LIST_ROW_CLASS}
                 onClick={() => launchMethod(method)}
@@ -210,7 +234,7 @@ export default function WorkspaceEmptyActions({
                     <RuntimeBadge runtimeKind={method.runtimeKind} />
                   </span>
                   <span className="block truncate text-xs tabular-nums text-[var(--app-text-tertiary)]">
-                    {formatRelativeTime(method.launchedAt)}
+                    {[profileLabel(method.launchProfileId), formatRelativeTime(method.launchedAt)].filter(Boolean).join(" · ")}
                   </span>
                 </span>
               </button>
