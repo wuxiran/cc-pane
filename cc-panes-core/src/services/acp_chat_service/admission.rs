@@ -147,6 +147,10 @@ impl Admission {
         self
     }
 
+    pub(crate) fn has_auto_approve_override(&self) -> bool {
+        self.auto_approve_override.is_some()
+    }
+
     /// 占到回合后取走，挂到本回合上。
     pub(crate) fn take_auto_approve_override(&mut self) -> Option<Vec<String>> {
         self.auto_approve_override.take()

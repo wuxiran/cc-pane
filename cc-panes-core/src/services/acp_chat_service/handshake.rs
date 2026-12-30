@@ -39,6 +39,7 @@ impl AcpChatService {
         {
             let mut snapshot = session.snapshot.write().await;
             snapshot.agent_capabilities = capabilities.clone();
+            snapshot.goal_actions = goal::advertised(&initialize);
             snapshot.protocol_version = initialize.get("protocolVersion").and_then(Value::as_u64);
         }
 

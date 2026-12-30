@@ -5,6 +5,7 @@ use crate::services::codex_app_server::{
     CodexAppServer, CodexAppServerEvent, CodexAppServerOptions,
 };
 mod approvals;
+mod goal;
 mod history;
 mod protocol;
 mod runtime;
@@ -18,7 +19,10 @@ struct ActiveTurn {
     checkpoint_id: String,
     turn_id: Option<String>,
     cancelled: bool,
-    done: Option<oneshot::Sender<AppResult<String>>>,
+    /// 等这一轮结果的调用方；并进来的消息各占一个。
+    done: Vec<oneshot::Sender<AppResult<String>>>,
+    /// Codex 自己开的回合（目标续跑）。
+    by_codex: bool,
     /// 本回合专用的自动放行集合（Bot 组网远程策略），随回合（`finish_turn` 取走
     /// ActiveTurn）一起失效。
     auto_approve_override: Option<Vec<String>>,
@@ -46,6 +50,7 @@ pub(super) struct Session {
     response_gate: Mutex<bool>,
     rate_limits: std::sync::Mutex<usage_limit::CodexRateLimits>,
     instance_id: String,
+    goal_control: goal::GoalControl,
 }
 #[derive(Default)]
 struct Selections {
@@ -207,6 +212,8 @@ impl Session {
             error: None,
             launch_profile_id: spec.launch_profile_id.clone(),
             transport_fallback: spec.transport_fallback.clone(),
+            goal: None,
+            goal_actions: Vec::new(),
         };
         Self {
             owner: parking_lot::Mutex::new(Some(owner)),
@@ -231,6 +238,7 @@ impl Session {
             response_gate: Mutex::new(false),
             rate_limits: std::sync::Mutex::default(),
             instance_id: uuid::Uuid::new_v4().to_string(),
+            goal_control: goal::GoalControl::default(),
         }
     }
 
@@ -294,6 +302,7 @@ impl Session {
             "thread/fork"
         } else if let Some(id) = &spec.resume_acp_session_id {
             params["threadId"] = json!(id);
+            self.hold_goal_before_resume(id).await;
             "thread/resume"
         } else {
             "thread/start"
@@ -303,11 +312,12 @@ impl Session {
         {
             let mut snapshot = self.snapshot.write().await;
             snapshot.acp_session_id = Some(id.clone()); // Compatibility identity for existing history and fork APIs.
-            snapshot.codex_thread_id = Some(id);
+            snapshot.codex_thread_id = Some(id.clone());
             snapshot.agent_capabilities = Some(
                 json!({"loadSession":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"fork":{}},"_meta":{"protocol":"codex-app-server"}}),
             );
         }
+        self.load_goal(&id).await;
         self.load_models().await?;
         {
             let mut options = self.selections.write().await;

@@ -9,6 +9,10 @@ impl Session {
         protocol::input(&blocks)?;
         let _control = self.control.lock().await;
         if self.snapshot.read().await.phase != AcpChatPhase::Ready {
+            if let Some(receiver) = self.join_goal_turn(&mut blocks, &mut admission).await? {
+                admission.commit();
+                return Ok(receiver);
+            }
             return Err(AppError::coded(
                 "ACP_TURN_IN_PROGRESS",
                 "Codex is not ready for another turn",
@@ -26,12 +30,13 @@ impl Session {
             self.emit_live(&announce.kind, announce.payload);
         }
         admission.commit();
+        self.goal_control.user_turn();
         self.accept_started_turn(self.client.request("turn/start", params).await)
             .await;
         Ok(receiver)
     }
 
-    async fn begin_run(
+    pub(super) async fn begin_run(
         &self,
         thread: &str,
         blocks: &[Value],
@@ -54,7 +59,8 @@ impl Session {
             checkpoint_id: checkpoint.id,
             turn_id: None,
             cancelled: false,
-            done: Some(done),
+            done: vec![done],
+            by_codex: false,
             auto_approve_override,
             usage_limit: None,
         });
@@ -85,7 +91,7 @@ impl Session {
         }
     }
 
-    async fn turn_params(&self, thread: &str, input: Vec<Value>) -> AppResult<Value> {
+    pub(super) async fn turn_params(&self, thread: &str, input: Vec<Value>) -> AppResult<Value> {
         let options = self.selections.read().await;
         let mut params = json!({
             "threadId": thread, "input": input, "cwd": self.cwd,
@@ -184,6 +190,7 @@ impl Session {
     pub(in crate::services::acp_chat_service) async fn cancel(&self) -> AppResult<()> {
         let _control = self.control.lock().await;
         let thread = self.thread_id().await?;
+        self.halt_goal(&thread).await;
         let turn = {
             let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
             let Some(active) = active.as_mut() else {
@@ -311,7 +318,7 @@ impl Session {
         }
         self.emit("turn_ended", payload);
         self.emit_state().await;
-        if !self.chat_id.starts_with("auto-") {
+        if !self.chat_id.starts_with("auto-") && !self.goal_continues(&status).await {
             if let Some(notifier) = self
                 .notifier
                 .read()
@@ -326,9 +333,9 @@ impl Session {
                 });
             }
         }
-        if let Some(done) = active.done {
-            let _ = done.send(match error {
-                Some(error) => Err(AppError::from(error)),
+        for done in active.done {
+            let _ = done.send(match &error {
+                Some(error) => Err(AppError::from(error.clone())),
                 None => Ok(stop_reason.into()),
             });
         }
@@ -340,6 +347,13 @@ impl Session {
             self.snapshot.read().await.phase,
             AcpChatPhase::Exited | AcpChatPhase::Failed
         ) {
+            return Ok(());
+        }
+        if method == "turn/started" {
+            let thread = self.thread_id().await.ok();
+            if thread.is_some() && params["threadId"].as_str() == thread.as_deref() {
+                self.adopt_turn(&params).await;
+            }
             return Ok(());
         }
         if method.starts_with("item/") || method.starts_with("turn/") {
@@ -388,6 +402,8 @@ impl Session {
             }
             "item/commandExecution/outputDelta" => self.command_output_delta(params),
             "turn/plan/updated" => self.plan_notification(params).await,
+            "thread/goal/updated" => self.goal_notification(&params["goal"]).await,
+            "thread/goal/cleared" => self.goal_notification(&Value::Null).await,
             "thread/name/updated" => self.name_notification(thread, params).await,
             "serverRequest/resolved" => self.resolve_server_request(&params["requestId"]).await,
             _ => self.emit(

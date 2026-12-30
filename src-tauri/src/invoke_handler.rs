@@ -82,6 +82,7 @@ pub(crate) fn invoke_handler(
         read_acp_image_attachment,
         prompt_acp_chat,
         steer_acp_chat,
+        goal_acp_chat,
         cancel_acp_chat,
         open_in_codex,
         respond_acp_permission,

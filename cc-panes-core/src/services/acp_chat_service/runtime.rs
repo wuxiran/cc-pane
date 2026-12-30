@@ -160,7 +160,10 @@ impl AcpChatService {
         let Ok(native) = self.native_sessions.try_read() else {
             return true;
         };
-        if native.values().any(|s| busy(s.try_phase())) {
+        if native
+            .values()
+            .any(|s| busy(s.try_phase()) || s.goal_running_now())
+        {
             return true;
         }
         drop(native);

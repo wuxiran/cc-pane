@@ -72,6 +72,17 @@ export function normalizeAcpSnapshot<T extends { configOptions?: AcpConfigOption
   return configOptions === snapshot.configOptions ? snapshot : { ...snapshot, configOptions };
 }
 
+/** 当前目标（`/goal`）。ACP 引擎只有 active / ended，其余状态来自 Codex。 */
+export interface AcpChatGoal {
+  objective: string;
+  status: "active" | "paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete" | "ended";
+  tokensUsed?: number;
+  tokenBudget?: number;
+  timeUsedSeconds?: number;
+  iterations?: number;
+  lastReason?: string;
+}
+
 /** Rust AcpChatSnapshot 的镜像。 */
 export interface AcpChatSnapshot {
   chatId: string;
@@ -97,6 +108,9 @@ export interface AcpChatSnapshot {
   launchProfileId?: string;
   /** 「Codex」自动改走 ACP 兼容模式的原因（unsupported / startFailed / remote）；缺失 = 未降级。 */
   transportFallback?: string;
+  goal?: AcpChatGoal;
+  /** 引擎支持的目标动作；缺失 = 不支持。 */
+  goalActions?: string[];
 }
 
 /** 客户端 `terminal/*` 能力开的终端输出快照（后端 `terminal_output` 事件）。 */

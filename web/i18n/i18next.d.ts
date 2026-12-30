@@ -13,6 +13,7 @@ import type chatVisual from "./locales/zh-CN/chatVisual.json";
 import type chatLimit from "./locales/zh-CN/chatLimit.json";
 import type chatFindStash from "./locales/zh-CN/chatFindStash.json";
 import type sideChat from "./locales/zh-CN/sideChat.json";
+import type chatGoal from "./locales/zh-CN/chatGoal.json";
 
 type BaseResources = (typeof resources)["zh-CN"];
 
@@ -31,6 +32,7 @@ declare module "i18next" {
       chatLimit: typeof chatLimit;
       chatFindStash: typeof chatFindStash;
       sideChat: typeof sideChat;
+      chatGoal: typeof chatGoal;
     };
   }
 }

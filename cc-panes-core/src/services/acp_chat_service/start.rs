@@ -313,5 +313,7 @@ fn starting_snapshot(chat_id_trimmed: &str, spec: &AcpLaunchSpec) -> AcpChatSnap
         error: None,
         launch_profile_id: spec.launch_profile_id.clone(),
         transport_fallback: spec.transport_fallback.clone(),
+        goal: None,
+        goal_actions: Vec::new(),
     }
 }
