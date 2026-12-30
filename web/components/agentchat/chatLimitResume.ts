@@ -18,7 +18,10 @@ export function continueAfterLimit(chatId: string, automatic = false): void {
   const store = useChatLimitStore.getState();
   const limit = store.limits[chatId];
   if (!limit || limit.status === "sending" || !isIdle(useAgentChatStore.getState().chats[chatId])) return;
-  const text = i18n.t("prompt", { ns: "chatLimit" });
+  // 目标被额度拦下时，普通消息只会多跑一轮；要恢复目标才会接着干。
+  const { goal, goalActions } = useAgentChatStore.getState().chats[chatId]?.snapshot ?? {};
+  const text = goal?.status === "usageLimited" && goalActions?.includes("resume")
+    ? "/goal resume" : i18n.t("prompt", { ns: "chatLimit" });
   const promptBlocks = [{ type: "text", text }];
   // 先记成 sending，这样自己发的消息不会被当成用户的而取消。
   const sending: ChatLimit = { ...limit, status: "sending", automatic, attempts: automatic ? limit.attempts + 1 : 0 };

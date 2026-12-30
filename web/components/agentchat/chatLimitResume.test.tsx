@@ -14,7 +14,7 @@ import ChatLimitBanner, { formatResetTime } from "./ChatLimitBanner";
 const bridge = vi.hoisted(() => ({ dispatch: null as null | ((event: unknown) => void) }));
 vi.mock("@/services/agentChatService", () => ({
   agentChatService: {
-    prompt: vi.fn(), steer: vi.fn(), cancel: vi.fn(),
+    prompt: vi.fn(), steer: vi.fn(), cancel: vi.fn(), goal: vi.fn(),
     listen: vi.fn((handler: (event: unknown) => void) => { bridge.dispatch = handler; return Promise.resolve(); }),
   },
 }));
@@ -114,6 +114,19 @@ describe("resume at reset", () => {
     await endTurn();
     expect(sent()[1]).toBe("queued");
     expect(limit()).toBeUndefined();
+  });
+
+  it("resumes a goal that the limit stopped instead of sending one ordinary message", async () => {
+    vi.mocked(agentChatService.goal).mockResolvedValue("started");
+    await hitLimit(START + HOUR);
+    await state({
+      goal: { objective: "ship it", status: "usageLimited" },
+      goalActions: ["set", "clear", "pause", "resume"],
+    });
+    arm();
+    await elapse(HOUR + 60_000);
+    expect(agentChatService.goal).toHaveBeenCalledExactlyOnceWith(CHAT, { action: "resume" });
+    expect(prompt).not.toHaveBeenCalled();
   });
 
   it("keeps a queue the user had paused, and holds back a message waiting to be steered", async () => {
