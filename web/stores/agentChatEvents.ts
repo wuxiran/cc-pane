@@ -4,6 +4,7 @@
 // 都走 Immer set() 就是渲染风暴（xterm 输出洪水的同族问题）。相邻同类、同归属
 // 的 chunk 合批 16ms 再 flush，非 chunk 事件先排空缓冲保序。
 // 从 useAgentChatStore 拆出（行数棘轮）：store 只管状态形状，这里只管事件到动作的翻译。
+import { pauseQueueAfterTurn } from "./useChatQueueStore";
 import { agentChatService } from "@/services/agentChatService";
 import i18n from "@/i18n";
 import { handleErrorSilent } from "@/utils/errorHandler";
@@ -209,6 +210,7 @@ function dispatchAgentChatEvent(event: AcpChatEvent): void {
     }
     case "turn_ended": {
       const data = payload as { stopReason?: string; error?: string };
+      pauseQueueAfterTurn(chatId, data.stopReason ?? "end_turn");
       store.turnEnded(chatId, data.stopReason ?? "end_turn", data.error);
       persistAgentChatTranscript(chatId);
       return;

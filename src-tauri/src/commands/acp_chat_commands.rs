@@ -15,6 +15,7 @@ use crate::utils::{AppError, AppResult};
 use cc_cli_adapters::resolve_executable;
 use cc_panes_core::models::DiffResult;
 use cc_panes_core::repository::HistoryFileRepository;
+use cc_panes_core::services::SteerOutcome;
 use cc_panes_core::utils::AppPaths;
 
 pub(super) mod daemon;
@@ -421,6 +422,33 @@ pub async fn prompt_acp_chat(
     }
     let user = crate::services::UserPrompt::new(prompt_id, "desktop");
     service.prompt_from(&chat_id, blocks, user).await
+}
+
+/// 把消息插进正在跑的回合；结果见 `SteerOutcome`。
+#[tauri::command]
+pub async fn steer_acp_chat(
+    app: AppHandle,
+    service: State<'_, Arc<AcpChatService>>,
+    chat_id: String,
+    blocks: Vec<Value>,
+) -> AppResult<SteerOutcome> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        let action = DesktopAction::Steer {
+            blocks,
+            prompt_id: None,
+        };
+        return match client.send(&chat_id, action).await {
+            Ok(value) => {
+                serde_json::from_value(value).map_err(|error| AppError::from(error.to_string()))
+            }
+            Err(error) if error.code() == Some(daemon::ACTION_UNSUPPORTED) => {
+                Ok(SteerOutcome::Unsupported)
+            }
+            Err(error) => Err(error),
+        };
+    }
+    let user = crate::services::UserPrompt::new(None, "desktop");
+    service.steer(&chat_id, blocks, user).await
 }
 
 #[tauri::command]

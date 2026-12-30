@@ -144,6 +144,13 @@ export function readAcpImageAttachment(path: string): Promise<AcpImageAttachment
   return call("read_acp_image_attachment", { path });
 }
 
+/** 插话结果：accepted 已进当前回合；deferred 留到下一轮；unsupported 引擎没有这个能力。后两者都没有送达。 */
+export type AcpSteerOutcome = "accepted" | "deferred" | "unsupported";
+
+export function steerAcpChat(chatId: string, blocks: unknown[]): Promise<AcpSteerOutcome> {
+  return call("steer_acp_chat", { chatId, blocks });
+}
+
 export function cancelAcpChat(chatId: string): Promise<void> {
   return call("cancel_acp_chat", { chatId });
 }
@@ -204,6 +211,7 @@ export const agentChatService = {
   fork: (sourceChatId: string, chatId: string, cwd: string): Promise<AcpChatSnapshot> =>
     call("fork_acp_chat", { sourceChatId, chatId, cwd }),
   prompt: promptAcpChat,
+  steer: steerAcpChat,
   cancel: cancelAcpChat,
   setMode: setAcpChatMode,
   setModel: setAcpChatModel,
