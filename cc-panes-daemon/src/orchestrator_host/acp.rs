@@ -222,6 +222,9 @@ impl Host {
                 let user = UserPrompt::new(None, "desktop");
                 return Ok(json!(service.goal(&id, goal, user).await?));
             }
+            DesktopAction::Rewind { request } => {
+                return Ok(json!(service.rewind(&id, request).await?));
+            }
             DesktopAction::Undo { edit } => service.undo_file_edit(&id, edit).await?,
             DesktopAction::ActiveIn { cwd } => {
                 let path = std::path::Path::new(&cwd);

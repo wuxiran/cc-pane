@@ -99,7 +99,7 @@ impl Session {
         })
     }
 
-    async fn goal_active(&self) -> bool {
+    pub(super) async fn goal_active(&self) -> bool {
         self.snapshot
             .read()
             .await

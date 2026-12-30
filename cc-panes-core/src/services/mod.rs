@@ -8,8 +8,8 @@ pub use acp_chat_service::journal::{EventPage, RunFilter, RunPage};
 pub use acp_chat_service::remote as acp_remote;
 pub use acp_chat_service::{
     AcpChatEvent, AcpChatPhase, AcpChatService, AcpChatSnapshot, AcpLaunchSpec, ChatEventStream,
-    ChatGoal, GoalAction, GoalOutcome, PermissionBinding, PromptAnnouncement, SteerOutcome,
-    UserPrompt, AUTO_APPROVE_ALL,
+    ChatGoal, GoalAction, GoalOutcome, PermissionBinding, PromptAnnouncement, RewindOutcome,
+    RewindRequest, SteerOutcome, UserPrompt, AUTO_APPROVE_ALL,
 };
 pub mod agent_edit_service;
 mod background_write_gate;

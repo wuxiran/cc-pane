@@ -6,6 +6,7 @@ import type {
   AcpChatEvent,
   AcpChatHistoryEntry,
   AcpChatSnapshot,
+  AcpContentBlock,
   AcpEngineInfo,
   AcpElicitationResponse,
   AgentChatItem,
@@ -159,6 +160,20 @@ export function goalAcpChat(chatId: string, goal: AcpGoalAction): Promise<AcpGoa
   return call("goal_acp_chat", { chatId, goal });
 }
 
+/** 退回到某条用户消息之前。blocks 里的图片可以不带数据；hasPrevious 时最前面多带一条它的前一条。 */
+export interface AcpRewindRequest {
+  messages: AcpContentBlock[][];
+  hasPrevious: boolean;
+  /** false = 只检查能不能退。 */
+  apply: boolean;
+}
+/** ready 能准确退回（仅检查）；rewound 已退回；unsupported 引擎做不到或对不上回合，会话没有改动。 */
+export type AcpRewindOutcome = "ready" | "rewound" | "unsupported";
+
+export function rewindAcpChat(chatId: string, request: AcpRewindRequest): Promise<AcpRewindOutcome> {
+  return call("rewind_acp_chat", { chatId, request });
+}
+
 export function cancelAcpChat(chatId: string): Promise<void> {
   return call("cancel_acp_chat", { chatId });
 }
@@ -222,6 +237,7 @@ export const agentChatService = {
   prompt: promptAcpChat,
   steer: steerAcpChat,
   goal: goalAcpChat,
+  rewind: rewindAcpChat,
   cancel: cancelAcpChat,
   setMode: setAcpChatMode,
   setModel: setAcpChatModel,

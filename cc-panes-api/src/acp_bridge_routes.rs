@@ -556,6 +556,9 @@ pub enum DesktopAction {
     Goal {
         goal: cc_panes_core::services::GoalAction,
     },
+    Rewind {
+        request: cc_panes_core::services::RewindRequest,
+    },
     Cancel,
     Stop,
     Mode {

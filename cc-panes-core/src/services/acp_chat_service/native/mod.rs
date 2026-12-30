@@ -8,6 +8,7 @@ mod approvals;
 mod goal;
 mod history;
 mod protocol;
+mod rewind;
 mod runtime;
 #[cfg(test)]
 mod tests;

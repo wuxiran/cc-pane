@@ -8,6 +8,7 @@ import type workbenchTabs from "./locales/zh-CN/workbenchTabs.json";
 import type newTabPage from "./locales/zh-CN/newTabPage.json";
 import type sessionBind from "./locales/zh-CN/sessionBind.json";
 import type tabContextMenu from "./locales/zh-CN/tabContextMenu.json";
+import type chatRewind from "./locales/zh-CN/chatRewind.json";
 import type codexIntegration from "./locales/zh-CN/codexIntegration.json";
 import type chatVisual from "./locales/zh-CN/chatVisual.json";
 import type chatLimit from "./locales/zh-CN/chatLimit.json";
@@ -33,6 +34,7 @@ declare module "i18next" {
       chatFindStash: typeof chatFindStash;
       sideChat: typeof sideChat;
       chatGoal: typeof chatGoal;
+      chatRewind: typeof chatRewind;
     };
   }
 }

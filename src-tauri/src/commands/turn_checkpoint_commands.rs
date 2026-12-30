@@ -28,10 +28,34 @@ pub async fn review_turn_checkpoint(
     id: String,
 ) -> AppResult<TurnCheckpointReview> {
     let service = service.inner().clone();
+    review_guarded(&terminals, &history, move || service.review(&id)).await
+}
+
+/// 从某一轮到最新一轮合并成一段来审阅（「从这里编辑」）。
+#[tauri::command]
+pub async fn review_turn_checkpoints_since(
+    service: State<'_, Arc<TurnCheckpointService>>,
+    terminals: State<'_, Arc<TerminalBackendState>>,
+    history: State<'_, Arc<LaunchHistoryService>>,
+    chat_id: String,
+    id: String,
+) -> AppResult<TurnCheckpointReview> {
+    let service = service.inner().clone();
+    review_guarded(&terminals, &history, move || {
+        service.review_since(&chat_id, &id)
+    })
+    .await
+}
+
+async fn review_guarded(
+    terminals: &Arc<TerminalBackendState>,
+    history: &Arc<LaunchHistoryService>,
+    review: impl FnOnce() -> AppResult<TurnCheckpointReview> + Send + 'static,
+) -> AppResult<TurnCheckpointReview> {
     let backend = terminals.backend();
-    let history = history.inner().clone();
+    let history = history.clone();
     run_checkpoint_job(move || {
-        let mut review = service.review(&id)?;
+        let mut review = review()?;
         if review.can_restore {
             if let Err(error) =
                 ensure_no_live_cli_in(&*backend, &history, Path::new(&review.record.cwd))
@@ -94,9 +118,49 @@ pub async fn restore_turn_checkpoint(
     let probe = service.inner().clone();
     let probe_id = id.clone();
     let review = run_checkpoint_job(move || probe.review(&probe_id)).await?;
-    if super::acp_chat_commands::daemon::active_in(&app, &review.record.cwd).await?
+    let service = service.inner().clone();
+    let cwd = review.record.cwd;
+    restore_guarded(&app, &chats, &terminals, &history, cwd, move || {
+        service.restore(&id, &revision)
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn restore_turn_checkpoints_since(
+    app: tauri::AppHandle,
+    service: State<'_, Arc<TurnCheckpointService>>,
+    chats: State<'_, Arc<crate::services::AcpChatService>>,
+    terminals: State<'_, Arc<TerminalBackendState>>,
+    history: State<'_, Arc<LaunchHistoryService>>,
+    chat_id: String,
+    id: String,
+    revision: String,
+) -> AppResult<RestoreTurnCheckpointResult> {
+    let probe = service.inner().clone();
+    let (probe_chat, probe_id) = (chat_id.clone(), id.clone());
+    let review = run_checkpoint_job(move || probe.review_since(&probe_chat, &probe_id)).await?;
+    let service = service.inner().clone();
+    let cwd = review.record.cwd;
+    restore_guarded(&app, &chats, &terminals, &history, cwd, move || {
+        service.restore_since(&chat_id, &id, &revision)
+    })
+    .await
+}
+
+/// 仓库里有正在跑的回合、后台命令或 CLI 终端时一律不恢复。
+async fn restore_guarded(
+    app: &tauri::AppHandle,
+    chats: &Arc<crate::services::AcpChatService>,
+    terminals: &Arc<TerminalBackendState>,
+    history: &Arc<LaunchHistoryService>,
+    cwd: String,
+    restore: impl FnOnce() -> AppResult<RestoreTurnCheckpointResult> + Send + 'static,
+) -> AppResult<RestoreTurnCheckpointResult> {
+    if super::acp_chat_commands::daemon::active_in(app, &cwd).await?
         || chats
-            .has_background_tools_in(std::path::Path::new(&review.record.cwd))
+            .has_background_tools_in(std::path::Path::new(&cwd))
             .await
     {
         return Err(AppError::coded(
@@ -104,12 +168,11 @@ pub async fn restore_turn_checkpoint(
             "Stop managed background commands in this repository before restoring a checkpoint",
         ));
     }
-    let service = service.inner().clone();
     let backend = terminals.backend();
-    let history = history.inner().clone();
+    let history = history.clone();
     run_checkpoint_job(move || {
-        ensure_no_live_cli_in(&*backend, &history, Path::new(&review.record.cwd))?;
-        service.restore(&id, &revision)
+        ensure_no_live_cli_in(&*backend, &history, Path::new(&cwd))?;
+        restore()
     })
     .await
 }
