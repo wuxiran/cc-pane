@@ -76,6 +76,14 @@ impl AcpChatSession {
             .map(|run| run.id.clone())
     }
 
+    pub(super) fn run_cancel_requested(&self) -> bool {
+        self.active_run
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|run| run.cancel_requested)
+    }
+
     pub(super) fn mark_run_cancel_requested(&self) {
         if let Some(run) = self
             .active_run

@@ -74,7 +74,14 @@ impl AcpChatSession {
         method: &str,
         receiver: oneshot::Receiver<PendingResult>,
     ) -> AppResult<Value> {
-        match receiver.await {
+        Self::decode_response(method, receiver.await)
+    }
+
+    pub(super) fn decode_response(
+        method: &str,
+        received: Result<PendingResult, oneshot::error::RecvError>,
+    ) -> AppResult<Value> {
+        match received {
             Ok(Ok(result)) => Ok(result),
             Ok(Err(rpc_error)) => {
                 // ACP 保留错误码：-32000 = auth_required（handshake 据此走 authenticate）。
@@ -181,6 +188,12 @@ impl AcpChatSession {
             .turn_auto_approve
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = kinds;
+    }
+
+    pub(super) fn rate_limits(&self) -> std::sync::MutexGuard<'_, usage_limit::ClaudeRateLimit> {
+        self.rate_limit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub(super) async fn set_phase(&self, phase: AcpChatPhase) {

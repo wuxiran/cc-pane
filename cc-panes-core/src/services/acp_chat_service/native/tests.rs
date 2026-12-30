@@ -3,7 +3,7 @@ use std::sync::Mutex as SyncMutex;
 
 const FAKE_SERVER: &str = r#"
 import json,sys,os,time
-thread='native-thread'; active=None; waiting=None; background=False
+thread='native-thread'; active=None; waiting=None; background=False; limit_read=None
 trace=os.path.join(os.getcwd(),'rpc-trace.jsonl')
 def send(v): print(json.dumps(v),flush=True)
 def result(i,v): send({'id':i,'result':v})
@@ -35,7 +35,13 @@ for line in sys.stdin:
   active='turn-1';text=p['input'][0].get('text','')
   result(i,{'turn':{'id':active,'status':'inProgress','items':[]}})
   event('turn/started',{'threadId':thread,'turn':{'id':active}})
-  if text=='permission':
+  if text.startswith('limit:'):
+   _,info,source=text.split(':')
+   bucket={'limitId':'codex','primary':{'usedPercent':100,'resetsAt':4000000000},'secondary':{'usedPercent':40,'resetsAt':4100000000}}
+   if source=='read':limit_read=bucket
+   if source=='push':event('account/rateLimits/updated',{'rateLimits':bucket})
+   event('turn/completed',{'threadId':thread,'turn':{'id':active,'status':'failed','items':[],'error':{'message':'Turn refused','codexErrorInfo':info}}});active=None
+  elif text=='permission':
    waiting='approval-1'
    send({'id':waiting,'method':'item/commandExecution/requestApproval','params':{'threadId':thread,'turnId':active,'itemId':'cmd','command':'echo example','availableDecisions':['accept','decline','cancel']}})
   elif text=='question':
@@ -64,6 +70,10 @@ for line in sys.stdin:
   if text=='refuse' or p.get('expectedTurnId')!=active:send({'id':i,'error':{'code':-32600,'message':'not steerable'}});continue
   result(i,{'turnId':active})
   event('item/agentMessage/delta',{'threadId':thread,'turnId':active,'itemId':'message','delta':'steered: '+text})
+ elif m=='account/rateLimits/read':
+  if limit_read is None:send({'id':i,'error':{'code':-32600,'message':'unavailable'}});continue
+  assert p['threadId']==thread
+  result(i,{'rateLimits':limit_read})
  elif m=='turn/interrupt':result(i,{});complete('interrupted')
  elif m=='thread/backgroundTerminals/list':result(i,{'data':[{'id':'background'}] if background else [],'nextCursor':None})
  else:send({'id':i,'error':{'code':-32601,'message':'unsupported '+m}})
@@ -730,4 +740,35 @@ async fn steering_reaches_the_running_turn_and_never_loses_a_declined_message() 
     assert_eq!(steers[0]["params"]["expectedTurnId"], "turn-1");
     f.service.cancel("chat").await.unwrap();
     assert_eq!(f.event("turn_ended").await["stopReason"], "cancelled");
+}
+
+#[tokio::test]
+async fn native_usage_limit_is_reported_with_the_reset_time_of_the_same_server() {
+    for (prompt, expected) in [
+        (
+            "limit:usageLimitExceeded:read",
+            json!({"resetsAt":4_000_000_000_000_i64}),
+        ),
+        (
+            "limit:usageLimitExceeded:push",
+            json!({"resetsAt":4_000_000_000_000_i64}),
+        ),
+        ("limit:usageLimitExceeded:none", json!({"resetsAt":null})),
+        ("limit:rateLimitExceeded:read", Value::Null),
+        ("limit:serverOverloaded:read", Value::Null),
+        ("limit:unauthorized:read", Value::Null),
+        ("limit:organizationSpendLimitExceeded:read", Value::Null),
+    ] {
+        let f = Fixture::new().await;
+        f.start("chat", f.spec.clone()).await.unwrap();
+        f.service
+            .prompt("chat", vec![json!({"type":"text","text":prompt})])
+            .await
+            .unwrap();
+        let ended = f.event("turn_ended").await;
+        assert_eq!(ended["stopReason"], "error", "{prompt}");
+        assert_eq!(ended["error"], "Turn refused", "{prompt}");
+        assert_eq!(ended["usageLimit"], expected, "{prompt}");
+        f.service.cleanup_all().await;
+    }
 }

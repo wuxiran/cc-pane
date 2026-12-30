@@ -171,6 +171,7 @@ impl AcpChatService {
             pending: Mutex::new(HashMap::new()),
             next_request_id: AtomicU64::new(1),
             steering: std::sync::atomic::AtomicBool::new(false),
+            rate_limit: std::sync::Mutex::default(),
             pending_permissions: PendingPermissions::default(),
             pending_elicitations: elicitation::PendingElicitations::default(),
             stderr_tail: Mutex::new(VecDeque::new()),

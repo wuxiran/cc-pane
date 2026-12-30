@@ -92,6 +92,7 @@ use process::AcpProcess;
 mod replay;
 #[path = "acp_chat_service/turn.rs"]
 mod turn;
+mod usage_limit;
 
 /// Also used by ACP lifecycle hooks. The permit stays with the blocking worker
 /// if its caller is cancelled, so abandoned requests cannot bypass the bound.
@@ -254,6 +255,8 @@ struct AcpChatSession {
     next_request_id: AtomicU64,
     /// agent 在 initialize 里声明了 `_meta.steering.supported`（见 `steer.rs`）。
     steering: std::sync::atomic::AtomicBool,
+    /// 最近一次 `_claude/rateLimit`，回合失败时判断是不是额度用尽。
+    rate_limit: std::sync::Mutex<usage_limit::ClaudeRateLimit>,
     /// Incoming `session/request_permission` request ids awaiting the user.
     /// On cancel we MUST answer them all with the `cancelled` outcome.
     pending_permissions: PendingPermissions,

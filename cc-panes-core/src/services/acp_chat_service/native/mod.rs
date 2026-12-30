@@ -22,6 +22,8 @@ struct ActiveTurn {
     /// 本回合专用的自动放行集合（Bot 组网远程策略），随回合（`finish_turn` 取走
     /// ActiveTurn）一起失效。
     auto_approve_override: Option<Vec<String>>,
+    /// 本回合因订阅额度用尽而失败（`usage_limit.rs`），随 `turn_ended` 发出。
+    usage_limit: Option<Value>,
 }
 
 pub(super) struct Session {
@@ -42,6 +44,7 @@ pub(super) struct Session {
     stream: std::sync::Mutex<HashMap<String, String>>,
     pending: Mutex<HashMap<String, approvals::PendingRequest>>,
     response_gate: Mutex<bool>,
+    rate_limits: std::sync::Mutex<usage_limit::CodexRateLimits>,
     instance_id: String,
 }
 #[derive(Default)]
@@ -226,6 +229,7 @@ impl Session {
             stream: std::sync::Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             response_gate: Mutex::new(false),
+            rate_limits: std::sync::Mutex::default(),
             instance_id: uuid::Uuid::new_v4().to_string(),
         }
     }

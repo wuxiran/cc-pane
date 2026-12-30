@@ -56,6 +56,7 @@ impl Session {
             cancelled: false,
             done: Some(done),
             auto_approve_override,
+            usage_limit: None,
         });
         self.stream
             .lock()
@@ -295,7 +296,8 @@ impl Session {
             "cancelled" | "interrupted" => "cancelled",
             _ => "error",
         };
-        let payload = json!({"stopReason":stop_reason,"error":error});
+        let limit = active.usage_limit.filter(|_| stop_reason == "error");
+        let payload = usage_limit::attach(json!({"stopReason":stop_reason,"error":error}), limit);
         self.journal.event(&active.run_id, "turn_ended", &payload);
         if let Err(cause) = self
             .journal
@@ -370,6 +372,9 @@ impl Session {
     }
 
     async fn dispatch_notification(&self, method: &str, params: &Value, thread: Option<String>) {
+        if method == "account/rateLimits/updated" {
+            self.rate_limits().observe(params);
+        }
         match method {
             "turn/completed" => self.complete_notification(params).await,
             "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" => {
@@ -407,7 +412,41 @@ impl Session {
         } else {
             error
         };
+        if status == "failed" && usage_limit::is_codex_usage_limit(params) {
+            let limit = self.usage_limit().await;
+            if let Some(active) = self
+                .active
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_mut()
+            {
+                active.usage_limit = limit;
+            }
+        }
         self.finish_turn(status, error, false).await;
+    }
+
+    fn rate_limits(&self) -> std::sync::MutexGuard<'_, usage_limit::CodexRateLimits> {
+        self.rate_limits.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 向同一个 App Server 要最新额度；要不到就用它先前推送过的。
+    async fn usage_limit(&self) -> Option<Value> {
+        // 带上线程，读到的才是这个会话所用账号的额度。
+        let thread = self.thread_id().await.ok();
+        let read = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.client.request(
+                "account/rateLimits/read",
+                json!({"threadId":thread,"excludeResetCreditDetails":true}),
+            ),
+        )
+        .await;
+        let mut limits = self.rate_limits();
+        if let Ok(Ok(response)) = read {
+            limits.replace(&response);
+        }
+        limits.classify()
     }
 
     async fn text_delta(&self, method: &str, params: &Value) {

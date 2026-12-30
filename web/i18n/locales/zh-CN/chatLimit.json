@@ -1,0 +1,15 @@
+{
+  "reached": "已达到用量上限。",
+  "resetsAt": "{{time}} 重置。",
+  "resetUnknown": "重置时间未知。",
+  "resetPassed": "现在应该已经重置。",
+  "keepOpen": "要在重置后继续，请保持 CC-Panes 打开。",
+  "armed": "重置后会自动继续，请保持 CC-Panes 打开。",
+  "ended": "会话已结束，请重启后继续。",
+  "sendFailed": "继续消息可能没有发出，请先查看对话再继续。",
+  "resumeAtReset": "重置后继续",
+  "cancel": "取消",
+  "continue": "继续",
+  "dismiss": "关闭",
+  "prompt": "上一轮因为达到用量上限而中断。现在额度应该已经重置，请从中断的地方继续。如果有操作被打断，先检查它是否已经生效，再决定要不要重做。"
+}
