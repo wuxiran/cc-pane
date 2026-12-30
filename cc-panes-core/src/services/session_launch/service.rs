@@ -231,7 +231,17 @@ impl LaunchService {
     }
 
     /// prompt 的投递方式；resume（非内部 resume+prompt）时不投 prompt。超长 prompt 会落盘。
-    fn prepare_prompt(&self, spec: &mut LaunchSpec, task_id: &str) -> LaunchPromptDelivery {
+    fn prepare_prompt(
+        &self,
+        spec: &mut LaunchSpec,
+        task_id: &str,
+        cli_tool: CliTool,
+    ) -> LaunchPromptDelivery {
+        let requires_launch_arg = self
+            .ctx
+            .cli_registry
+            .get(cli_tool.as_id())
+            .is_some_and(|adapter| adapter.requires_launch_arg_prompt());
         let is_resume = spec.resume_id.is_some();
         let prompt = spec.prompt.take();
         prepare_launch_prompt(
@@ -243,6 +253,7 @@ impl LaunchService {
                 prompt
             },
             self.env.backend_kind(),
+            requires_launch_arg,
         )
     }
 
@@ -317,7 +328,7 @@ impl LaunchService {
         .map_err(LaunchError::Invalid)?;
         // 超长 prompt 会落盘：放在所有校验（运行时、cwd、fork、启动档）之后，校验失败不留
         // 文件（2.8b，两个入口相同）。
-        let prompt = self.prepare_prompt(spec, &task_id);
+        let prompt = self.prepare_prompt(spec, &task_id, cli_tool);
         Ok(LaunchPlan {
             task_id,
             launch_id,

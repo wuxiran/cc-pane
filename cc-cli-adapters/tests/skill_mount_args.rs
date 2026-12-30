@@ -206,6 +206,12 @@ fn cursor_and_antigravity_receive_a_per_session_staging_dir() {
         .is_file());
     assert!(staging.join("skills/team-review/SKILL.md").is_file());
 
+    // agy 只有在用户信任了启动目录之后才挂 staging（docs/122「编排启动」）
+    assert!(values_after(&args_for("antigravity", &fx.ctx()), "--add-dir").is_empty());
+    let settings = fx.home.join(".gemini/antigravity-cli/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let trusted = serde_json::json!({ "trustedWorkspaces": [fx.ctx().launch_dir()] });
+    fs::write(settings, trusted.to_string()).unwrap();
     let agy = args_for("antigravity", &fx.ctx());
     assert_eq!(values_after(&agy, "--add-dir"), vec![s(&staging)]);
     assert!(staging

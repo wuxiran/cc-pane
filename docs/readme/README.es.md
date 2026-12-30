@@ -208,7 +208,7 @@ CC-Panes ejecuta cualquier CLI de terminal. Los adaptadores de primera clase añ
 | Claude Code | `claude` | ✓ | ✓ | ✓ | ✓ |
 | Codex CLI | `codex` | ✓ | ✓ | ✓ | ✓ |
 | Gemini CLI | `gemini` | ✓ | | ✓ | |
-| Antigravity | `agy` | ✓ | | ✓ | |
+| Antigravity | `agy` | ✓ | ✓ | ✓ | ✓ |
 | Grok CLI | `grok` | ✓ | ✓ | ✓ | ✓ |
 | Kimi CLI | `kimi` | ✓ | | ✓ | |
 | Cursor CLI | `cursor-agent` | ✓ | ✓ | ✓ | ✓ |

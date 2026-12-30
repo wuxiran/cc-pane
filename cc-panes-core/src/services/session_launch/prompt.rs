@@ -21,6 +21,7 @@ pub fn prepare_launch_prompt(
     task_id: &str,
     prompt: Option<String>,
     backend_kind: TerminalBackendKind,
+    requires_launch_arg: bool,
 ) -> LaunchPromptDelivery {
     let Some(prompt) = prompt else {
         return LaunchPromptDelivery {
@@ -29,7 +30,8 @@ pub fn prepare_launch_prompt(
         };
     };
 
-    let can_defer = backend_kind == TerminalBackendKind::InProcess
+    let can_defer = !requires_launch_arg
+        && backend_kind == TerminalBackendKind::InProcess
         && prompt.len() <= PROMPT_FILE_THRESHOLD
         && prompt.contains('\n');
     if can_defer {
