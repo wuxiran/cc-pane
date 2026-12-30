@@ -140,6 +140,7 @@ impl AcpChatService {
             .chat_id
             .strip_prefix(BOT_CHAT_PREFIX)
             .map(str::to_string);
+        let status = goal::shown_phase(&snapshot);
         AcpLiveChat {
             origin,
             bot_id,
@@ -150,7 +151,7 @@ impl AcpChatService {
             cwd: cwd.to_string_lossy().into_owned(),
             title,
             acp_session_id: snapshot.acp_session_id,
-            status: goal::shown_phase(&snapshot),
+            status,
             engine_id: snapshot.engine_id,
             chat_id: snapshot.chat_id,
         }
