@@ -1,10 +1,33 @@
 use crate::models::{Workspace, WslDistro, WslDistroState};
+use crate::repository::SessionIndexRepository;
 use crate::services::cli_sessions::{
     same_dir, session_roots, store, stores, CliSessionStore, RootContext, RootPurpose,
 };
 use crate::services::WorkspaceService;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tracing::warn;
+
+fn learned_source() -> &'static Mutex<Option<Weak<SessionIndexRepository>>> {
+    static SOURCE: OnceLock<Mutex<Option<Weak<SessionIndexRepository>>>> = OnceLock::new();
+    SOURCE.get_or_init(|| Mutex::new(None))
+}
+
+/// 给拿不到数据库的会话读取函数用，应用启动时调用一次。没注册就等于什么都没学到。
+pub fn register_learned_roots_source(repo: &Arc<SessionIndexRepository>) {
+    *learned_source().lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(repo));
+}
+
+/// hook 学到的会话根：CLI id 与目录。
+pub(crate) fn learned_roots() -> Vec<(String, String)> {
+    let repo = learned_source()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(Weak::upgrade);
+    repo.and_then(|repo| repo.learned_roots().ok())
+        .unwrap_or_default()
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ScanRoot {

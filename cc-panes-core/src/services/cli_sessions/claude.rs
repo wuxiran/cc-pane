@@ -1,5 +1,5 @@
 //! Claude Code：`<配置目录>/projects/<编码后的项目路径>/<会话 id>.jsonl`。
-use super::roots::plain;
+use super::roots::{newest_session_file, plain};
 use super::*;
 use crate::services::agent_transcript::{claude_codex, decode_claude_line};
 use crate::services::{claude_session_service, login_account, session_index_parser};
@@ -178,8 +178,9 @@ impl IndexReader for ClaudeSessions {
 
 impl TranscriptReader for ClaudeSessions {
     fn locate(&self, ctx: &RootContext, session_id: &str, _cwd: Option<&str>) -> Option<PathBuf> {
-        let roots = session_roots(self, ctx, RootPurpose::Lookup);
-        claude_codex::find_claude_file(session_id, roots.iter().map(|root| root.dir.as_path()))
+        newest_session_file(self, ctx, |root| {
+            claude_codex::find_claude_file(session_id, [root])
+        })
     }
     fn read(&self, path: &Path) -> Result<Vec<TranscriptMessage>, String> {
         claude_codex::read_claude_messages(path)
