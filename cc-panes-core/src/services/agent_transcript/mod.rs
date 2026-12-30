@@ -19,6 +19,7 @@ use crate::models::{
     DEFAULT_TRANSCRIPT_LIMIT, MAX_TRANSCRIPT_LIMIT,
 };
 use crate::services::cli_sessions::{store, RootContext, TranscriptReader};
+use crate::services::session_index_roots::learned_roots;
 use std::path::{Path, PathBuf};
 
 /// 读取 agent 对话 transcript（不经 PTY）。错误以 result.errorCode 返回，不抛 IPC 失败，
@@ -84,7 +85,9 @@ fn transcript_reader(cli: &str) -> Option<&'static dyn TranscriptReader> {
 
 fn locate(reader: &dyn TranscriptReader, session_id: &str, cwd: Option<&str>) -> Option<PathBuf> {
     let cwd = cwd.map(str::trim).filter(|cwd| !cwd.is_empty());
-    reader.locate(&RootContext::from_process_with_accounts(), session_id, cwd)
+    // 自定义启动程序会换掉配置目录，从进程环境和设置里看不出来，要靠 hook 学到的目录
+    let ctx = RootContext::from_process_with_accounts().with_learned_roots(learned_roots());
+    reader.locate(&ctx, session_id, cwd)
 }
 
 /// 只认「一个安全的 id + 已知目录」，文件路径绝不来自调用方。

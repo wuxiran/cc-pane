@@ -63,7 +63,7 @@ final class TranscriptPagerTests: XCTestCase {
 
     func testErrorCodesMapToVisibleStates() {
         guard case .failed(let notFound) = TranscriptPager.failure("notFound", nil) else { return XCTFail() }
-        XCTAssertTrue(notFound.contains("还没有这个会话的对话记录"), "新会话还没写记录：可重试而不是永久不可用")
+        XCTAssertTrue(notFound.contains("没找到这个会话的对话记录"), "可能只是新会话还没写记录：可重试而不是永久不可用")
         XCTAssertEqual(TranscriptPager.failure("unsupportedCli", nil), .unavailable("这个会话没有对话记录可加载"))
         XCTAssertEqual(TranscriptPager.failure("ioError", "读不了"), .failed("读不了"))
         XCTAssertEqual(TranscriptPager.describe(APIError.network("timeout")), "连不上电脑，检查网络后再试")

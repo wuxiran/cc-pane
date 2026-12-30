@@ -208,7 +208,7 @@ final class TranscriptPager {
 
     static func failure(_ code: String, _ message: String?) -> Status {
         switch code {
-        case "notFound": .failed("电脑上还没有这个会话的对话记录（新会话发出第一条消息后才有）")
+        case "notFound": .failed("电脑上没找到这个会话的对话记录（刚开的会话要等发出第一条消息）")
         case "unsupportedCli": .unavailable("这个会话没有对话记录可加载")
         default: .failed(message.flatMap { $0.isEmpty ? nil : $0 } ?? "对话记录读取失败")
         }

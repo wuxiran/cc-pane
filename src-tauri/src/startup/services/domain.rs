@@ -212,6 +212,9 @@ pub(super) fn create_project_services(
         Ok(None) => {}
         Err(e) => warn!("[workspace] ensure agent-chat workspace failed: {}", e),
     }
+    cc_panes_core::services::session_index_roots::register_learned_roots_source(
+        &session_index_repo,
+    );
     let session_index_service = Arc::new(SessionIndexService::new_with_settings(
         session_index_repo.clone(),
         launch_history_service.clone(),
