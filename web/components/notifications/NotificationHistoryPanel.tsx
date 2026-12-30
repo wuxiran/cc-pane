@@ -4,7 +4,7 @@ import { SnoozedNotifications } from "./NotificationPreferenceControls";
 // 一眼看出是谁，而不是一排同样的「需要你输入」。
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CheckCheck, Pin, PinOff, Trash2, X } from "lucide-react";
+import { BellOff, CheckCheck, Pin, PinOff, Trash2, X } from "lucide-react";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import {
   classifyNotification,
@@ -13,6 +13,8 @@ import {
 } from "@/lib/notificationTaxonomy";
 import { notificationBody } from "@/lib/notificationText";
 import type { OpenTerminal } from "@/components/workbench/workbenchActions";
+import { isTauriRuntime } from "@/services/runtime";
+import { useNotificationPreferencesStore } from "@/stores/useNotificationPreferencesStore";
 import { usePanesStore } from "@/stores/usePanesStore";
 import {
   selectUnreadCount,
@@ -31,6 +33,7 @@ import {
 import SessionLocationActions from "./SessionLocationActions";
 import { closeHistoryAfterAction, useNotificationPanelStore } from "@/stores/useNotificationPanelStore";
 import NotificationDoneSection from "./NotificationDoneSection";
+import { MutedBanner, MuteDurationPicker, useActiveMute } from "./NotificationMuteControls";
 import NotificationPendingSection from "./NotificationPendingSection";
 import { usePendingItems } from "./usePendingItems";
 import NotificationPromptLine from "./NotificationPromptLine";
@@ -92,6 +95,9 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
   const setHistoryOpen = useNotificationStore((state) => state.setHistoryOpen);
   const pinned = useNotificationPanelStore((state) => state.pinned);
   const setPinned = useNotificationPanelStore((state) => state.setPinned);
+  const mutedUntil = useActiveMute(useNotificationPreferencesStore((state) => state.preferences.globalPauseUntil));
+  const setMute = useNotificationPreferencesStore((state) => state.mute);
+  const [mutePickerOpen, setMutePickerOpen] = useState(false);
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const pending = usePendingItems();
@@ -170,6 +176,17 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
           </span>
         )}
         <span className="flex-1" />
+        {isTauriRuntime() && (
+          <IconTooltipButton
+            label={t("mute.title")}
+            side="top"
+            aria-expanded={mutePickerOpen}
+            className={mutedUntil ? "text-[var(--app-accent)]" : undefined}
+            onClick={() => setMutePickerOpen((open) => !open)}
+          >
+            <BellOff aria-hidden="true" size={13} />
+          </IconTooltipButton>
+        )}
         <IconTooltipButton
           label={pinned ? t("center.unpin") : t("center.pin")}
           side="top"
@@ -190,6 +207,18 @@ export default function NotificationHistoryPanel({ onOpenTerminal }: { onOpenTer
           <X aria-hidden="true" size={14} />
         </IconTooltipButton>
       </div>
+
+      {mutedUntil !== null && <MutedBanner until={mutedUntil} onResume={() => setMute(null)} />}
+      {mutePickerOpen && (
+        <div className="border-b border-[var(--app-border)] px-3 py-2">
+          <MuteDurationPicker
+            onMute={async (until) => {
+              await setMute(until);
+              setMutePickerOpen(false);
+            }}
+          />
+        </div>
+      )}
 
       <NotificationPendingSection items={pending} onOpenTerminal={onOpenTerminal} />
       <NotificationDoneSection exclude={pendingSessions} />

@@ -156,6 +156,7 @@ export function createTestSettings(overrides?: Partial<AppSettings>): AppSetting
       onComplete: true,
       delivery: "popup",
       completeAction: "card",
+      popupFollowDesktop: false,
     },
     update: {
       notifyEnabled: true,

@@ -9,7 +9,7 @@ export type LayoutSound = { mode: "default" } | { mode: "silent" } | { mode: "cu
 export interface NotificationPreferences {
   layoutSounds: Record<string, LayoutSound>;
   sessionSnoozes: Record<string, number>;
-  /** 托盘「暂停所有提醒」：ms 时间戳，null/缺省=未暂停；u64::MAX 表示永久直到手动取消。 */
+  /** 全局静音（通知面板 / 卡片窗口 / 托盘「暂停所有提醒」）：ms 时间戳，null/缺省=未暂停；u64::MAX 表示永久直到手动取消。 */
   globalPauseUntil?: number | null;
   /** 托盘「静音提示音」。 */
   soundMuted?: boolean;
@@ -22,6 +22,8 @@ export const notificationPreferencesService = {
   get: () => invokeOrApi<NotificationPreferences>("get_notification_preferences", undefined, async () => emptyNotificationPreferences()),
   setSound: (layoutId: string, sound: LayoutSound) => invokeOrApi<NotificationPreferences>("set_layout_notification_sound", { layoutId, sound }, desktopOnly),
   snooze: (sessionId: string, until: number | null) => invokeOrApi<NotificationPreferences>("set_notification_snooze", { sessionId, until }, desktopOnly),
+  /** 全局静音到指定时刻；null = 恢复提醒。 */
+  setMute: (until: number | null) => invokeOrApi<NotificationPreferences>("set_notification_mute", { until }, desktopOnly),
   async importSound(): Promise<LayoutSound | null> {
     const path = await open({ multiple: false, directory: false, filters: [{ name: "Sound", extensions: ["mp3", "wav", "ogg"] }] });
     if (!path || Array.isArray(path)) return null;

@@ -62,6 +62,14 @@ export default function NotificationSection({ value, onChange }: NotificationSec
           )}
         />
         <SettingsSwitchRow
+          id="notification-popup-follow-desktop"
+          title={t("notificationPopupFollowDesktop")}
+          description={t("notificationPopupFollowDesktopDesc")}
+          checked={value.popupFollowDesktop}
+          disabled={!popupEnabled}
+          onCheckedChange={(checked) => update("popupFollowDesktop", checked)}
+        />
+        <SettingsSwitchRow
           id="notification-on-complete"
           title={t("notifyOnComplete")}
           checked={value.onComplete}

@@ -75,6 +75,8 @@ pub struct NotificationSettings {
     pub on_complete: bool,
     pub delivery: NotificationDelivery,
     pub complete_action: NotificationCompleteAction,
+    /// 卡片窗口跟随用户切换桌面 / 屏幕。默认关：只出现在主窗口所在的桌面。
+    pub popup_follow_desktop: bool,
 }
 
 impl Default for NotificationSettings {
@@ -87,6 +89,7 @@ impl Default for NotificationSettings {
             on_complete: true,
             delivery: NotificationDelivery::default(),
             complete_action: NotificationCompleteAction::default(),
+            popup_follow_desktop: false,
         }
     }
 }
@@ -104,6 +107,8 @@ struct NotificationSettingsWire {
     delivery: NotificationDelivery,
     #[serde(default)]
     complete_action: NotificationCompleteAction,
+    #[serde(default)]
+    popup_follow_desktop: bool,
 }
 
 impl From<NotificationSettingsWire> for NotificationSettings {
@@ -121,6 +126,7 @@ impl From<NotificationSettingsWire> for NotificationSettings {
             on_complete: wire.on_complete.unwrap_or(on_waiting_input),
             delivery: wire.delivery,
             complete_action: wire.complete_action,
+            popup_follow_desktop: wire.popup_follow_desktop,
         }
     }
 }
