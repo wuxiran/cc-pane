@@ -230,8 +230,12 @@ final class SessionNotifier: NSObject {
             let found = tracker.observe(computerId: link.id, current, now: now,
                                         viewing: viewingIds, prefs: prefs)
             refreshBindings(link, now: now)
-            guard !remoteCovers(link.id), !found.isEmpty else { continue }
-            alerts += found
+            let covered = remoteCovers(link.id)
+            // 旧版电脑端只推终端、不推对话（列表里没有 `pendingQuestions`）：对话仍由手机自己提醒
+            let chatsCovered = covered && link.chats?.chats.contains { $0.pendingQuestions != nil } == true
+            let own = found.filter { $0.chat == nil ? !covered : !chatsCovered }
+            guard !own.isEmpty else { continue }
+            alerts += own
             contexts[link.id] = context(for: link.id, hub: hub)
         }
         syncRegistrations(hub)

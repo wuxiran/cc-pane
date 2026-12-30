@@ -161,12 +161,14 @@ struct SessionAlertTracker: Sendable {
                       now.timeIntervalSince(since) >= Self.minTurn else { continue }
                 kind = .finished
             case .waiting:
-                if previous == .idle, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.flapWindow { continue }
+                if obs.chat == nil, previous == .idle, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.flapWindow { continue }
                 kind = .waiting
             case .exited:
                 kind = .exited
             }
-            if kind != .exited, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.repeatWindow { continue }
+            // 对话的每个审批 / 提问都要人处理，不套「一分钟一次」（刷屏由 `LocalAlertPolicy` 的冷却合并兜住）
+            let blockedChat = obs.chat != nil && kind == .waiting
+            if kind != .exited, !blockedChat, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.repeatWindow { continue }
             guard prefs.allows(kind), !viewing.contains(obs.sessionId) else { continue }
             tracked.lastAlert = now
             alerts.append(SessionAlert(computerId: computerId, sessionId: obs.sessionId, title: obs.title,

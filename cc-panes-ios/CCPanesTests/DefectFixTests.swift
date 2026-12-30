@@ -254,7 +254,9 @@ final class ChatAlertTests: XCTestCase {
         XCTAssertEqual(alerts.map(\.body), ["需要你审批"])
         XCTAssertEqual(alerts.first?.title, "cc-pane · 修登录")
         XCTAssertTrue(feed(&tracker, 20, chat("generating", permissions: 1)).isEmpty, "同一条不重复")
-        XCTAssertEqual(feed(&tracker, 75, chat("generating", permissions: 2)).count, 1, "又来一条要提醒")
+        XCTAssertEqual(feed(&tracker, 25, chat("generating", permissions: 2)).count, 1, "又来一条要提醒")
+        _ = feed(&tracker, 30, chat("generating"))
+        XCTAssertEqual(feed(&tracker, 35, chat("generating", permissions: 1)).count, 1, "刚批完又来一个，不受一分钟限制")
 
         var other = SessionAlertTracker()
         _ = feed(&other, 0, chat("generating"))
