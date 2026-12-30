@@ -9,6 +9,11 @@ import { openRemoteSession, startRemoteSession } from "@/components/devices/open
 import type { DeviceSnapshot, DeviceSummary } from "@/types/device";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useExplorerSectionsStore } from "@/stores/useExplorerSectionsStore";
+import { prepareRemoteWorkspace } from "@/services/sshMachineService";
+import { useDialogStore } from "@/stores/useDialogStore";
+import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
+import { useSshMachinesStore } from "@/stores/useSshMachinesStore";
+import type { LaunchProfile, SshMachine } from "@/types";
 import ExplorerView from "./ExplorerView";
 
 vi.mock("@/services/runtime", async (original) => ({
@@ -27,6 +32,12 @@ vi.mock("./WorkspaceTree", async () => {
 });
 vi.mock("./RecentSessionsSection", () => ({ default: () => null }));
 vi.mock("./TaskBoardView", () => ({ default: () => null }));
+
+vi.mock("@/services/sshMachineService", async (original) => ({
+  ...await original<typeof import("@/services/sshMachineService")>(),
+  listSshMachines: vi.fn(async () => []),
+  prepareRemoteWorkspace: vi.fn(async () => "/data/remote-workspaces/ab/server@win"),
+}));
 
 const view = () => <TooltipProvider><ExplorerView onOpenTerminal={vi.fn()} /></TooltipProvider>;
 async function pick(user: ReturnType<typeof userEvent.setup>, from: RegExp, to: RegExp) {
@@ -59,6 +70,7 @@ const online: DeviceSnapshot = {
 describe("remote workspaces in Explorer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useSshMachinesStore.setState({ machines: [] });
     useDevicesStore.setState({ devices: [], loaded: false, snapshots: {}, refreshing: {} });
     useExplorerSectionsStore.setState({ explorerMode: "workspaces", workspacesCollapsed: false, workspaceDeviceId: win.id });
     vi.mocked(isTauriRuntime).mockReturnValue(true);
@@ -92,6 +104,53 @@ describe("remote workspaces in Explorer", () => {
     await user.click(await screen.findByRole("menuitem", { name: "Claude Code" }));
     expect(startRemoteSession).toHaveBeenCalledWith(win, { path: project, name: "server" },
       { name: "erp", path: root }, "claude");
+  });
+
+  const machine = { id: "m1", name: "Win", host: "studio.ts.net", port: 22, authMethod: "key", tags: [] } as unknown as SshMachine;
+  const profile = (id: string, targetTools: string[]) => ({ id, name: id, targetTools }) as unknown as LaunchProfile;
+
+  it("opens a remote project with Claude on this computer and the chosen credentials", async () => {
+    const user = userEvent.setup();
+    useSshMachinesStore.setState({ machines: [machine] });
+    useLaunchProfilesStore.setState({ loaded: true, profiles: [profile("work", ["claude"]), profile("codex-only", ["codex"])] });
+    useDialogStore.setState({ pendingLaunch: null, launcherOpen: false, launcherContext: null });
+    render(view());
+    await user.click(await screen.findByText("ERP Team"));
+    const openMenu = async () => {
+      await user.click(within(screen.getByTitle(project)).getByRole("button"));
+      screen.getByRole("menuitem", { name: /本机 Claude|Claude on this computer/ }).focus();
+      await user.keyboard("{ArrowRight}");
+    };
+
+    await openMenu();
+    expect(screen.queryByRole("menuitem", { name: "codex-only" })).toBeNull();
+    await user.click(await screen.findByRole("menuitem", { name: "work" }));
+    expect(prepareRemoteWorkspace).toHaveBeenCalledWith("m1", project);
+    await waitFor(() => expect(useDialogStore.getState().pendingLaunch).toMatchObject({
+      path: "/data/remote-workspaces/ab/server@win", cliTool: "claude", launchProfileId: "work",
+    }));
+    // 会话在本机跑，不能走对端启动
+    expect(startRemoteSession).not.toHaveBeenCalled();
+
+    await openMenu();
+    await user.click(await screen.findByRole("menuitem", { name: /供应商与账号|provider and account/ }));
+    await waitFor(() => expect(useDialogStore.getState().launcherContext).toEqual({
+      manualPath: "/data/remote-workspaces/ab/server@win", cliTool: "claude",
+    }));
+  });
+
+  it("opens a typed folder over SSH while the device's CC-Panes is not running", async () => {
+    const user = userEvent.setup();
+    useSshMachinesStore.setState({ machines: [machine] });
+    useLaunchProfilesStore.setState({ loaded: true, profiles: [] });
+    useDialogStore.setState({ pendingLaunch: null });
+    vi.mocked(getDeviceSnapshot).mockResolvedValue({ ...online, online: false, errorKind: "error" });
+    render(view());
+    await user.type(await screen.findByRole("textbox", { name: /远程目录|Remote folder/ }), "D:/app");
+    await user.click(screen.getByRole("button", { name: /^(打开|Open)$/ }));
+    await user.click((await screen.findAllByRole("menuitem"))[0]);
+    expect(prepareRemoteWorkspace).toHaveBeenCalledWith("m1", "D:/app");
+    await waitFor(() => expect(useDialogStore.getState().pendingLaunch?.launchProfileId).toBeUndefined());
   });
 
   it("switches between this computer and devices, showing one at a time", async () => {
@@ -158,7 +217,7 @@ describe("remote workspaces in Explorer", () => {
     expect(screen.queryByText(/^(default|agent-chat|other|old)$/)).toBeNull();
     expect(screen.getByText("Server alias")).toBeVisible();
     await user.click(within(screen.getByTitle(project)).getByRole("button"));
-    await user.click(screen.getByRole("menuitem"));
+    await user.click(screen.getByRole("menuitem", { name: /Shell/i }));
     expect(startRemoteSession).toHaveBeenCalledWith(win, { path: project, name: "Server alias" },
       { name: "erp", path: root }, "none");
   });

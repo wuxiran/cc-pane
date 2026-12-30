@@ -120,6 +120,10 @@ impl SshMachineService {
     }
 
     /// 列出所有 SSH 机器
+    pub fn connection_service(&self) -> Arc<SshConnectionService> {
+        self.connection_service.clone()
+    }
+
     pub fn list(&self) -> Vec<SshMachine> {
         self.refresh_from_disk();
         let machines = self

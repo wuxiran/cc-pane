@@ -695,6 +695,7 @@ pub(crate) fn invoke_handler(
         ssh_fs_upload_file,
         ssh_fs_download_file,
         ssh_fs_set_permissions,
+        remote_workspace_prepare,
         // WSL 发现命令
         discover_wsl_distros,
         // Process Monitor 命令

@@ -9,6 +9,7 @@
 ### Added
 - If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
 - When a CLI has more than one launch profile, its Start button on the new tab page and in empty panes shows which one it uses, and the "⋯" on the button changes it. The choice is remembered and leaves the global default alone.
+- Open a project on another computer with the Claude on this one. In the Spaces sidebar, switch to the device, then choose "Open with Claude on this computer" from a project's + or right-click menu and pick a launch profile, or a provider and account. Claude keeps this computer's login; file changes and commands happen on the other computer over SSH, which does not need Claude installed. If CC-Panes is not running there, type the folder instead. Requires a saved SSH host for that computer.
 - Drag a terminal tab onto an Agent Chat or a running CLI to put a reference to that terminal in its input box. Nothing is sent until you do. Add what you want done, and the agent can read that terminal or run commands in it.
 
 ### Changed
