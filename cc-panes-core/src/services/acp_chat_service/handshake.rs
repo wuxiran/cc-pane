@@ -32,6 +32,9 @@ impl AcpChatService {
         let cwd = spec.cwd.as_str();
         let initialize = request_initialize(session).await?;
 
+        session
+            .steering
+            .store(steer::advertised(&initialize), Ordering::Release);
         let capabilities = initialize.get("agentCapabilities").cloned();
         {
             let mut snapshot = session.snapshot.write().await;

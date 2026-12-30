@@ -549,6 +549,10 @@ pub enum DesktopAction {
         blocks: Vec<Value>,
         prompt_id: Option<String>,
     },
+    Steer {
+        blocks: Vec<Value>,
+        prompt_id: Option<String>,
+    },
     Cancel,
     Stop,
     Mode {

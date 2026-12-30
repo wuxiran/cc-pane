@@ -10,6 +10,7 @@
 - If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
 - When a CLI has more than one launch profile, its Start button on the new tab page and in empty panes shows which one it uses, and the "⋯" on the button changes it. The choice is remembered and leaves the global default alone.
 - Drag a terminal tab onto an Agent Chat or a running CLI to put a reference to that terminal in its input box. Nothing is sent until you do. Add what you want done, and the agent can read that terminal or run commands in it.
+- Agent Chat accepts messages while the agent is working. Enter queues a message for the next turn; ⌘↵ (Ctrl+Enter on Windows) sends it into the current one. Queued messages are listed above the input box, where you can edit, remove or send them right away. Codex takes the message without stopping; Claude drops the command it is running and carries on in the same turn; for other engines the current turn is stopped and your message is sent next. If you stop the agent or a turn fails, the queue pauses until you resume it.
 
 ### Changed
 - On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
