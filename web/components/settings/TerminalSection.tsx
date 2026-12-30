@@ -1,3 +1,4 @@
+import { GHOSTTY_ENGINE_ENABLED } from "@/components/panes/terminal/engine/engineAvailability";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
@@ -63,7 +64,7 @@ export default function TerminalSection({
     };
   }, []);
 
-  const usesGhostty = value.terminalEngine === "ghostty";
+  const usesGhostty = GHOSTTY_ENGINE_ENABLED && value.terminalEngine === "ghostty";
 
   function update<K extends keyof TerminalSettings>(key: K, v: TerminalSettings[K]) {
     onChange({ ...value, [key]: v });
@@ -309,27 +310,29 @@ export default function TerminalSection({
       <SettingsSection>
         {/* 排障项默认收起：只包 Resume ID 回填这一行 */}
         <SettingsAdvancedDisclosure variant="row" data-testid="terminal-troubleshoot" title={t("terminalTroubleshootTitle")} revealSectionIds={TERMINAL_ADVANCED_SECTION_IDS}>
-          <RowAnchor sectionId="terminal-engine">
-            <SettingsRow
-              title={t("terminalEngine")}
-              description={t("terminalEngineHint")}
-              htmlFor="terminal-engine"
-              control={(
-                <Select
-                  value={usesGhostty ? "ghostty" : "xterm"}
-                  onValueChange={(next) => update("terminalEngine", next === "ghostty" ? "ghostty" : "xterm")}
-                >
-                  <SelectTrigger id="terminal-engine" aria-label={t("terminalEngine")} className={selectTriggerClass}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="xterm">{t("terminalEngineXterm")}</SelectItem>
-                    <SelectItem value="ghostty">{t("terminalEngineGhostty")}</SelectItem>
-                  </SelectContent>
-                </Select>
-              )}
-            />
-          </RowAnchor>
+          {GHOSTTY_ENGINE_ENABLED && (
+            <RowAnchor sectionId="terminal-engine">
+              <SettingsRow
+                title={t("terminalEngine")}
+                description={t("terminalEngineHint")}
+                htmlFor="terminal-engine"
+                control={(
+                  <Select
+                    value={usesGhostty ? "ghostty" : "xterm"}
+                    onValueChange={(next) => update("terminalEngine", next === "ghostty" ? "ghostty" : "xterm")}
+                  >
+                    <SelectTrigger id="terminal-engine" aria-label={t("terminalEngine")} className={selectTriggerClass}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="xterm">{t("terminalEngineXterm")}</SelectItem>
+                      <SelectItem value="ghostty">{t("terminalEngineGhostty")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </RowAnchor>
+          )}
           <SettingsSwitchRow
             id="terminal-resume-id-backfill"
             title={t("resumeIdBackfill")}

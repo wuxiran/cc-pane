@@ -1,13 +1,15 @@
 import "@/i18n";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShellInfo, TerminalSettings } from "@/types";
 import TerminalSection from "./TerminalSection";
 import TerminalDaemonSection from "./TerminalDaemonSection";
 import { terminalService } from "@/services/terminalService";
 import * as runtime from "@/services/runtime";
 
+const availability = vi.hoisted(() => ({ GHOSTTY_ENGINE_ENABLED: false }));
+vi.mock("@/components/panes/terminal/engine/engineAvailability", () => availability);
 vi.mock("@/services/terminalService", () => ({
   terminalService: {
     getAvailableShells: vi.fn().mockResolvedValue([]),
@@ -254,6 +256,18 @@ describe("TerminalSection", () => {
 });
 
 describe("TerminalSection terminal engine (experimental)", () => {
+  beforeEach(() => { availability.GHOSTTY_ENGINE_ENABLED = true; });
+  afterEach(() => { availability.GHOSTTY_ENGINE_ENABLED = false; });
+
+  it("hides the engine choice and keeps the xterm settings while ghostty is switched off", async () => {
+    availability.GHOSTTY_ENGINE_ENABLED = false;
+    const user = userEvent.setup();
+    render(<TerminalSection value={createValue({ terminalEngine: "ghostty" })} onChange={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: /高级 \/ 排障|Advanced \/ troubleshooting/i }));
+    expect(screen.queryByRole("combobox", { name: /^(终端引擎|Terminal engine)$/i })).toBeNull();
+    expect(screen.getByRole("combobox", { name: /渲染器|Renderer/i })).toBeInTheDocument();
+  });
+
   it("offers xterm (default) / ghostty (experimental) in the advanced disclosure", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
