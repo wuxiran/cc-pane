@@ -18,6 +18,9 @@ pub struct SessionLaunchEnv {
     /// `config_dir` 来自 CLI 实际写出的会话记录，而不是按启动参数推算。
     #[serde(default)]
     pub config_dir_observed: bool,
+    /// 按 transcript 路径恢复的会话：文件留在原来的目录里，它的位置说明不了这次用的配置目录。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumed_by_path: bool,
 }
 
 impl SessionLaunchEnv {
@@ -49,11 +52,20 @@ impl SessionLaunchEnv {
             command: custom.unwrap_or(command).to_string(),
             config_dir: config_dir.map(|dir| dir.display().to_string()),
             config_dir_observed: false,
+            resumed_by_path: false,
         })
+    }
+
+    pub(super) fn with_resumed_by_path(mut self, resumed_by_path: bool) -> Self {
+        self.resumed_by_path = resumed_by_path;
+        self
     }
 
     /// 用 CLI 实际写出的会话记录路径校正配置目录；认不出的路径不改。
     pub fn observe_transcript(&mut self, transcript_path: &str) {
+        if self.resumed_by_path {
+            return;
+        }
         let path = Path::new(transcript_path.trim());
         let Some((cli_id, root)) = crate::services::session_index_service::root_of_transcript(path)
         else {

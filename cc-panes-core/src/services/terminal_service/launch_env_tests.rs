@@ -87,3 +87,17 @@ fn transcript_reveals_the_directory_a_wrapper_really_uses() {
     assert_eq!(info.config_dir.as_deref(), config.to_str());
     assert!(info.config_dir_observed);
 }
+
+#[test]
+fn transcript_of_a_session_resumed_by_path_says_nothing_about_the_directory() {
+    let mut info = SessionLaunchEnv::for_local("claude", Some("/opt/wrapper"), "", &env(&[]), &[])
+        .unwrap()
+        .with_resumed_by_path(true);
+    let transcript = Path::new("other")
+        .join("projects")
+        .join("-repo")
+        .join("id.jsonl");
+    info.observe_transcript(transcript.to_str().unwrap());
+    assert_eq!(info.config_dir, None);
+    assert!(!info.config_dir_observed);
+}

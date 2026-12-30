@@ -49,6 +49,25 @@ pub fn push_claude_session_args(
     Ok(())
 }
 
+/// Replace the ID after Claude's `--resume` with the transcript's absolute path.
+///
+/// Claude looks an ID up only in its own config directory, but opens a path wherever it is and
+/// keeps appending to that same file under the same session ID. Forks are left alone.
+/// Returns whether anything was replaced.
+pub fn resume_claude_by_transcript(args: &mut [String], resume_id: &str, path: &str) -> bool {
+    if args.iter().any(|arg| arg == "--fork-session") {
+        return false;
+    }
+    let Some(index) = args
+        .windows(2)
+        .position(|pair| pair[0] == "--resume" && pair[1] == resume_id)
+    else {
+        return false;
+    };
+    args[index + 1] = path.to_string();
+    true
+}
+
 pub fn push_codex_session_args(
     args: &mut Vec<String>,
     options: &HashMap<String, Value>,
