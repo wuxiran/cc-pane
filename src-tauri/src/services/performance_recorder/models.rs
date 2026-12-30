@@ -134,6 +134,8 @@ pub enum EventKind {
     Polling,
     Resync,
     ManualMarker,
+    UiHang,
+    UiHangRecovered,
 }
 
 #[derive(Debug, Serialize)]
@@ -150,6 +152,7 @@ pub struct RecorderStatus {
     pub running: bool,
     pub directory: String,
     pub last_write_at_ms: u64,
+    pub last_hang_at_ms: Option<u64>,
     pub dropped_events: u64,
     pub last_error: Option<String>,
     pub sample_interval_seconds: u64,

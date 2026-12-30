@@ -301,7 +301,7 @@ pub use ssh_credential_service::SshCredentialService;
 pub use ssh_file_service::SshFileService;
 pub use ssh_machine_probe::RemoteCcPanes;
 pub use ssh_machine_service::{SshConnectivityResult, SshMachineService};
-pub use system_stats_service::{ResourceTreeOptions, SystemStatsService};
+pub use system_stats_service::{DiagnosticProcess, ResourceTreeOptions, SystemStatsService};
 pub use task_binding_service::{TaskBindingService, TerminalObserver};
 pub use task_dispatch_service::{
     dispatch_permission_yolo_mode, resolve_dispatch_cwd, TaskDispatchService,

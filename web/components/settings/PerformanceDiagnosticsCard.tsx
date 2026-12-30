@@ -43,6 +43,9 @@ export default function PerformanceDiagnosticsCard() {
           </>
         )}
       >
+        {status?.lastHangAtMs != null && (
+          <SettingsHint>{t("performanceLastHang", { time: new Date(status.lastHangAtMs).toLocaleString() })}</SettingsHint>
+        )}
         {marked && <SettingsHint><span role="status">{t("performanceIncidentMarked")}</span></SettingsHint>}
         {failure && (
           <p role="alert" className="m-0 break-all text-[length:var(--text-small)] text-[var(--app-status-danger)]">{failure}</p>

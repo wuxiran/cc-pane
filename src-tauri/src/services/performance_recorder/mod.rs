@@ -1,3 +1,4 @@
+mod hang_watch;
 mod models;
 mod ring_log;
 pub use models::{DiagnosticEvent, EventKind, FrontendSnapshot, RecorderStatus};
@@ -16,6 +17,9 @@ const EVENT_CAPACITY: usize = 128;
 
 pub struct PerformanceRecorder {
     directory: PathBuf,
+    version: String,
+    hang: Mutex<hang_watch::HangDetector>,
+    last_hang: AtomicU64,
     frontend: Mutex<Option<(Instant, FrontendSnapshot)>>,
     events: mpsc::SyncSender<Option<DiagnosticEvent>>,
     stop: AtomicBool,
@@ -30,6 +34,17 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+fn daemon_pid(manifest: &std::path::Path) -> Option<u32> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        pid: u32,
+    }
+    let data = std::fs::read(manifest).ok()?;
+    serde_json::from_slice::<Manifest>(&data)
+        .ok()
+        .map(|manifest| manifest.pid)
 }
 
 fn executable_hash() -> Option<String> {
@@ -58,6 +73,9 @@ impl PerformanceRecorder {
         let (events, receiver) = mpsc::sync_channel(EVENT_CAPACITY);
         let recorder = Arc::new(Self {
             directory,
+            version,
+            hang: Mutex::default(),
+            last_hang: AtomicU64::new(0),
             frontend: Mutex::new(None),
             events,
             stop: AtomicBool::new(false),
@@ -66,10 +84,13 @@ impl PerformanceRecorder {
             last_write: AtomicU64::new(0),
             last_error: Mutex::new(None),
         });
+        if let Err(error) = hang_watch::spawn(recorder.clone(), manifest.clone()) {
+            tracing::warn!(%error, "UI hang watch could not start");
+        }
         let worker = recorder.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("performance-recorder".into())
-            .spawn(move || worker.run(receiver, manifest, version, bridge))
+            .spawn(move || worker.run(receiver, manifest, bridge))
         {
             recorder.set_error(error.to_string());
         }
@@ -80,6 +101,29 @@ impl PerformanceRecorder {
         snapshot.validate()?;
         *self.frontend.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), snapshot));
         Ok(())
+    }
+
+    /// 页面心跳；`visible = false` 表示页面隐藏或正在卸载，停止判定。
+    pub fn heartbeat(&self, visible: bool) {
+        self.hang
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .beat(Instant::now(), visible);
+    }
+
+    /// 页面最近一次上报的状态和它的年龄（毫秒）。
+    fn frontend_state(&self) -> (Option<u64>, Option<FrontendSnapshot>) {
+        self.frontend
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(at, snapshot)| {
+                (
+                    Some(at.elapsed().as_millis() as u64),
+                    Some(snapshot.clone()),
+                )
+            })
+            .unwrap_or((None, None))
     }
 
     pub fn record_event(&self, event: DiagnosticEvent) -> bool {
@@ -107,6 +151,7 @@ impl PerformanceRecorder {
             running: self.running.load(Ordering::Acquire),
             directory: self.directory.to_string_lossy().into_owned(),
             last_write_at_ms: self.last_write.load(Ordering::Relaxed),
+            last_hang_at_ms: Some(self.last_hang.load(Ordering::Relaxed)).filter(|at| *at > 0),
             dropped_events: self.dropped.load(Ordering::Relaxed),
             last_error: self
                 .last_error
@@ -145,28 +190,9 @@ impl PerformanceRecorder {
         manifest: &std::path::Path,
         bridge: &TerminalDaemonEventBridge,
     ) -> Value {
-        #[derive(serde::Deserialize)]
-        struct Manifest {
-            pid: u32,
-        }
         let started = Instant::now();
-        let daemon = std::fs::read(manifest)
-            .ok()
-            .and_then(|data| serde_json::from_slice::<Manifest>(&data).ok())
-            .map(|m| m.pid);
-        let processes = stats.get_diagnostic_processes(daemon);
-        let (frontend_age_ms, frontend) = self
-            .frontend
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|(at, snapshot)| {
-                (
-                    Some(at.elapsed().as_millis() as u64),
-                    Some(snapshot.clone()),
-                )
-            })
-            .unwrap_or((None, None));
+        let processes = stats.get_diagnostic_processes(daemon_pid(manifest));
+        let (frontend_age_ms, frontend) = self.frontend_state();
         json!({ "processes":processes, "bridge":bridge.stats(), "frontendAgeMs":frontend_age_ms,
             "frontend":frontend, "droppedEvents":self.dropped.load(Ordering::Relaxed), "sampleDurationMs":started.elapsed().as_millis() as u64 })
     }
@@ -175,7 +201,6 @@ impl PerformanceRecorder {
         &self,
         receiver: mpsc::Receiver<Option<DiagnosticEvent>>,
         manifest: PathBuf,
-        version: String,
         bridge: Arc<TerminalDaemonEventBridge>,
     ) {
         let mut log = match RingLog::new(&self.directory, FILE_BYTES, FILE_COUNT) {
@@ -188,7 +213,7 @@ impl PerformanceRecorder {
         self.running.store(true, Ordering::Release);
         let boot = uuid::Uuid::new_v4().to_string();
         let stats = SystemStatsService::new();
-        self.write(&mut log, &boot, "start", json!({ "version":version, "executableSha256":executable_hash(), "platform":std::env::consts::OS,
+        self.write(&mut log, &boot, "start", json!({ "version":self.version, "executableSha256":executable_hash(), "platform":std::env::consts::OS,
             "intervalSeconds":SAMPLE_INTERVAL.as_secs(), "cpuBasis":"one-core-100-percent", "maxTotalBytes":FILE_BYTES * FILE_COUNT as u64 }));
         let mut next_sample = Instant::now();
         while !self.stop.load(Ordering::Acquire) {

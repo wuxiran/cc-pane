@@ -23,6 +23,11 @@ describe("performance records controls", () => {
     fireEvent.click(screen.getByText("openPerformanceRecords"));
     await waitFor(() => expect(service.openDirectory).toHaveBeenCalledTimes(1));
   });
+  it("tells when the last freeze was recorded", async () => {
+    service.getStatus.mockResolvedValue({ running: true, lastError: null, lastHangAtMs: 1_798_600_000_000 });
+    render(<PerformanceDiagnosticsCard />);
+    expect(await screen.findByText("performanceLastHang")).toBeInTheDocument();
+  });
   it("shows recorder failure and disables markers instead of claiming success", async () => {
     service.getStatus.mockResolvedValue({ running: true, lastError: "disk full" });
     render(<PerformanceDiagnosticsCard />);

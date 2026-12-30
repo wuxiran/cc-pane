@@ -14,7 +14,7 @@ export async function summarizePerformance(directory, since = 0) {
   const processes = new Map();
   const frontendObservations = new Map();
   const report = { samples: 0, malformedLines: 0, firstTimestampMs: null, lastTimestampMs: null,
-    events: {}, markers: [], maxFrontendAgeMs: null, maxHeapUsedBytes: null, maxQueuedChars: null,
+    events: {}, markers: [], hangs: [], maxFrontendAgeMs: null, maxHeapUsedBytes: null, maxQueuedChars: null,
     maxTimerLagMs: null, maxSamplingGapMs: null, maxPollingSessions: null, maxSampleDurationMs: null, processes: [] };
   for (const name of files) {
     const lines = createInterface({ input: createReadStream(join(directory, name)), crlfDelay: Infinity });
@@ -27,9 +27,10 @@ export async function summarizePerformance(directory, since = 0) {
       report.lastTimestampMs = Math.max(report.lastTimestampMs ?? at, at);
       const data = record.data ?? {};
       if (record.kind === "event") {
-        if (["websocket", "polling", "resync", "manualMarker"].includes(data.kind)) {
+        if (["websocket", "polling", "resync", "manualMarker", "uiHang", "uiHangRecovered"].includes(data.kind)) {
           report.events[data.kind] = (report.events[data.kind] ?? 0) + 1;
           if (data.kind === "manualMarker" && report.markers.length < 100) report.markers.push(at);
+          if (data.kind === "uiHang" && report.hangs.length < 100) report.hangs.push(at);
         }
         continue;
       }

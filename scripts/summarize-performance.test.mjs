@@ -80,3 +80,14 @@ test("missing frontend stays unavailable and v2 keeps visible lag reported after
     assert.equal(report.maxTimerLagMs, 4000);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("lists when the window froze", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ccpanes-performance-hang-"));
+  try {
+    const event = (timestampMs, kind) => JSON.stringify({ schemaVersion: 1, bootId: "one", appPid: 1, timestampMs, kind: "event", data: { kind } });
+    await writeFile(join(dir, "performance.jsonl"), [event(10, "uiHang"), event(20, "uiHangRecovered")].join("\n"));
+    const report = await summarizePerformance(dir);
+    assert.deepEqual(report.hangs, [10]);
+    assert.deepEqual(report.events, { uiHang: 1, uiHangRecovered: 1 });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
