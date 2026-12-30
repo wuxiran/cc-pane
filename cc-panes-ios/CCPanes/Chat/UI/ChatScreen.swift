@@ -74,11 +74,26 @@ struct ChatScreen: View {
 
     // MARK: - 正文
 
-    private var transcript: some View {
+    /// 占位页不放进滚动区：历史一次性换进来时，滚动区还按占位页的位置停着，会停在没有内容的地方（整页空白）。
+    /// 有内容才建滚动区，它一出现就定位在底部。
+    @ViewBuilder private var transcript: some View {
+        if session.state.items.isEmpty {
+            VStack(spacing: metrics.blockGap) {
+                emptyState
+                if session.isGenerating { GeneratingIndicator() }
+            }
+            .chatColumn(gutter: metrics.gutter)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        } else {
+            messages
+        }
+    }
+
+    private var messages: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if session.state.items.isEmpty { emptyState }
                     let groups = ChatRowGroup.build(session.state.items)
                     let layout = ChatTurnLayout(groups: groups, generating: session.isGenerating)
                     ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
@@ -140,10 +155,8 @@ struct ChatScreen: View {
                 Text("正在连接对话…").font(CT.font(CT.small)).foregroundStyle(CT.textTertiary)
             }
             .frame(maxWidth: .infinity)
-            .padding(.top, 80)
         default:
             ChatStartHero(engineId: engineId, cwd: session.state.snapshot?.cwd)
-                .containerRelativeFrame(.vertical, alignment: .center)
         }
     }
 

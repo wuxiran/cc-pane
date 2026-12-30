@@ -44,6 +44,18 @@ final class InputAndScrollUITests: XCTestCase {
         XCTAssertFalse((input.value as? String ?? "").contains("a long draft"))
     }
 
+    /// 打开有历史的对话：每次都要直接看到最后一条（曾经时不时整页空白）。
+    @MainActor
+    func testOpeningChatWithHistoryIsNeverBlank() throws {
+        for round in 1...4 {
+            let app = launch(["-openChat", "mock-done", "-acpMock", "YES"])
+            let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '测试已通过'")).firstMatch
+            XCTAssertTrue(last.waitForExistence(timeout: 20), "第 \(round) 次打开是空白的")
+            XCTAssertTrue(last.isHittable, "第 \(round) 次打开没停在底部")
+            app.terminate()
+        }
+    }
+
     @MainActor
     func testChatReadingBackShowsReturnButton() throws {
         let app = launch(["-openChat", "mock-live", "-acpMock", "YES"])
