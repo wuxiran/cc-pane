@@ -55,6 +55,7 @@ mod extra_mcp;
 pub(super) use cc_session_host as host;
 mod input;
 mod launch_command;
+mod launch_env;
 mod launch_lifecycle;
 mod launch_options;
 mod launch_resolve;
@@ -95,6 +96,7 @@ use status_inference::*;
 
 // 对外接口。
 pub use input::wrap_bracketed_paste;
+pub use launch_env::SessionLaunchEnv;
 pub use osc_progress::{OscProgressBadge, OscProgressState};
 pub(crate) use output::should_suppress_cold_replay;
 pub use output::SessionOutput;
@@ -160,6 +162,8 @@ struct SessionMeta {
     runtime_kind: String,
     /// WSL 发行版（runtime_kind == "wsl" 时有值），随状态上报给资源管理器。
     wsl_distro: Option<String>,
+    /// 启动程序与配置目录；普通 shell 与 WSL / SSH 会话没有。
+    launch_env: Option<SessionLaunchEnv>,
     /// 这条会话跑的是哪个 CLI。submit 时据此判断目标是不是带 composer 的 TUI——
     /// 纯 shell 与 TUI agent 对「多行文本里的换行」期待相反。
     cli_tool: CliTool,

@@ -591,6 +591,13 @@ impl TerminalBackend for RoutingTerminalBackend {
         self.route(session_id)
             .get_terminal_flow_diagnostics(session_id)
     }
+    fn get_session_launch_env(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::services::terminal_service::SessionLaunchEnv> {
+        self.route(session_id).get_session_launch_env(session_id)
+    }
+
     fn get_redaction_stats(
         &self,
         session_id: &str,

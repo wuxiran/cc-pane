@@ -28,6 +28,7 @@ mod adoption;
 mod claims;
 mod http_exchange;
 mod launch;
+mod launch_env;
 mod redaction;
 mod replay;
 mod response;

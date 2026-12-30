@@ -1497,6 +1497,28 @@ async fn redact_gateway_routes_require_auth_and_report_the_fresh_setting() {
 }
 
 #[tokio::test]
+async fn launch_env_requires_auth_and_is_null_when_unknown() {
+    let app = router(test_config(
+        "secret",
+        "127.0.0.1:18082",
+        Arc::new(MockTerminalBackend::default()),
+    ));
+    let get = |token: &str| {
+        Request::builder()
+            .uri("/api/sessions/session-1/launch-env")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let denied = app.clone().oneshot(get("wrong")).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let response = app.oneshot(get("secret")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&body[..], b"null");
+}
+
+#[tokio::test]
 async fn flow_diagnostics_require_auth_and_return_the_daemon_snapshot() {
     let app = router(test_config(
         "secret",

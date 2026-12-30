@@ -134,6 +134,7 @@ pub(crate) fn invoke_handler(
         set_hidden_terminal_sessions,
         ack_terminal_output,
         get_terminal_flow_diagnostics,
+        get_session_launch_env,
         get_terminal_redaction_stats,
         get_terminal_recovery_snapshot,
         upload_terminal_checkpoint,

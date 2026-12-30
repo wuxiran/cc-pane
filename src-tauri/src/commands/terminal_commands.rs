@@ -953,6 +953,27 @@ pub async fn get_terminal_flow_diagnostics(
         .map_err(|error| AppError::from(error.to_string()))
 }
 
+/// 会话实际用的启动程序与配置目录（终端状态栏）。包装器会在内部换配置目录，
+/// 所以 hook 报过会话记录路径后，以那个路径为准。
+#[tauri::command]
+pub async fn get_session_launch_env(
+    service: State<'_, Arc<TerminalBackendState>>,
+    workbench: State<'_, Arc<cc_panes_core::services::WorkbenchService>>,
+    session_id: String,
+) -> AppResult<Option<cc_panes_core::services::terminal_service::SessionLaunchEnv>> {
+    let backend = service.backend();
+    let workbench = workbench.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut info = backend.get_session_launch_env(&session_id)?;
+        if let Some(path) = workbench.transcript_path(&session_id) {
+            info.observe_transcript(&path);
+        }
+        Some(info)
+    })
+    .await
+    .map_err(|error| AppError::from(error.to_string()))
+}
+
 /// 脱敏网关的会话路由状态与统计（docs/117）：只有计数，不含原文。三态——
 /// `routed`（附统计）/ `notRouted`（后端确认没登记）/ `unknown`（旧 daemon、读取失败、
 /// 远程设备会话等答不了的情况，前端不得当成未路由）。

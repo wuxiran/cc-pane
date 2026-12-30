@@ -106,6 +106,19 @@ impl TerminalBackend for DaemonTerminalBackend {
             .flatten()
     }
 
+    fn get_session_launch_env(
+        &self,
+        session_id: &str,
+    ) -> Option<crate::services::terminal_service::SessionLaunchEnv> {
+        self.client
+            .get_session_launch_env(session_id)
+            .inspect_err(
+                |error| tracing::debug!(%session_id, %error, "daemon session launch env unavailable"),
+            )
+            .ok()
+            .flatten()
+    }
+
     fn get_redaction_stats(
         &self,
         session_id: &str,

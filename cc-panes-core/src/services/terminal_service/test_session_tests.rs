@@ -142,6 +142,7 @@ impl TestSession {
             project_path: "/repo".to_string(),
             runtime_kind: "local".to_string(),
             wsl_distro: None,
+            launch_env: None,
             cli_tool: self.cli_tool,
             status: Arc::new(Mutex::new(SessionStatus::Idle)),
             hook_updated_at: Arc::new(Mutex::new(None)),

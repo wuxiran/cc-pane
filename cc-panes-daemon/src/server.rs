@@ -80,9 +80,9 @@ use responses::{
 };
 use session_routes::{
     clear_job_memory_warning, find_session_by_launch, get_adoption_snapshot, get_redaction_stats,
-    get_session_provenance, get_session_status, get_terminal_flow_diagnostics, hook_status,
-    kill_session, list_sessions, prepare_redact_gateway, resize_session, set_resource_policy,
-    submit_session, write_session,
+    get_session_launch_env, get_session_provenance, get_session_status,
+    get_terminal_flow_diagnostics, hook_status, kill_session, list_sessions,
+    prepare_redact_gateway, resize_session, set_resource_policy, submit_session, write_session,
 };
 use session_ws::ws_session;
 use settings_reload::SettingsReloadGate;
@@ -306,6 +306,7 @@ pub fn router(config: DaemonConfig) -> Router {
             get(find_session_by_launch),
         )
         .route("/api/sessions/{id}/hook-status", post(hook_status))
+        .route("/api/sessions/{id}/launch-env", get(get_session_launch_env))
         .route("/api/sessions/{id}/redactions", get(get_redaction_stats))
         .route("/api/redact-gateway/prepare", post(prepare_redact_gateway))
         .route(

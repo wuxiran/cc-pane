@@ -22,6 +22,7 @@ import {
 import type { LaunchEffort } from "@/types";
 import { isTranscriptSupportedCliTool } from "@/types/agentTranscript";
 import type { TerminalViewMode } from "./AgentChatView";
+import LaunchEnvIndicator from "./LaunchEnvIndicator";
 import MagpieRouteIndicator from "./MagpieRouteIndicator";
 import ProviderAlertIndicator from "./ProviderAlertIndicator";
 import RateLimitIndicator from "./RateLimitIndicator";
@@ -167,6 +168,7 @@ export default function TerminalStatusBar({
             </span>
           ) : null}
           <LaunchProfileBadge session={terminalContext} mode="terminal" className="max-w-32" />
+          <LaunchEnvIndicator terminalContext={terminalContext} enabled={enabled} />
           {showContextUsage && (
             <ContextUsageIndicator terminalContext={terminalContext} enabled={enabled} />
           )}
