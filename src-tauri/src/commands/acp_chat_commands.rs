@@ -678,6 +678,7 @@ pub async fn stop_acp_chat(
 /// Fork uses a new adapter and session/fork. Loading the parent's ID would let
 /// both tabs append to the same conversation, so there is no resume fallback.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri command 边界：参数即 invoke 载荷
 pub async fn fork_acp_chat(
     app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
