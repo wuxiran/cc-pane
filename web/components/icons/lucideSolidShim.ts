@@ -59,7 +59,7 @@ import {
   SealCheck as PhSealCheck, Selection as PhSelection, Shield as PhShield, ShieldCheck as PhShieldCheck,
   ShieldWarning as PhShieldWarning, Shuffle as PhShuffle, Sidebar as PhSidebar,
   SidebarSimple as PhSidebarSimple, SignOut as PhSignOut, SlidersHorizontal as PhSlidersHorizontal,
-  Sparkle as PhSparkle, Square as PhSquare, SquareHalf as PhSquareHalf,
+  Sparkle as PhSparkle, SpeakerHigh as PhSpeakerHigh, Square as PhSquare, SquareHalf as PhSquareHalf,
   SquareHalfBottom as PhSquareHalfBottom, SquaresFour as PhSquaresFour, Stack as PhStack, Star as PhStar,
   Sun as PhSun, Tag as PhTag, Target as PhTarget, Terminal as PhTerminal, TerminalWindow as PhTerminalWindow,
   TextAlignLeft as PhTextAlignLeft, TextH as PhTextH, Trash as PhTrash, Tray as PhTray,
@@ -309,6 +309,7 @@ export const Triangle = solid(PhTriangle, "fill", "lucide-triangle", "Triangle")
 export const TriangleAlert = solid(PhWarning, "fill", "lucide-triangle-alert", "TriangleAlert");
 export const Undo2 = solid(PhArrowUUpLeft, "bold", "lucide-undo2 lucide-undo-2", "Undo2");
 export const User = solid(PhUser, "fill", "lucide-user", "User");
+export const Volume2 = solid(PhSpeakerHigh, "fill", "lucide-volume-2", "Volume2");
 export const Wand2 = solid(PhMagicWand, "fill", "lucide-wand-sparkles", "Wand2");
 export const Wifi = solid(PhWifiHigh, "fill", "lucide-wifi", "Wifi");
 export const WifiOff = solid(PhWifiSlash, "fill", "lucide-wifi-off", "WifiOff");

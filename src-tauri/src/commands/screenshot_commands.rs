@@ -25,6 +25,20 @@ pub async fn screenshot_save_image_attachment(
     .map_err(|e| e.to_string())?
 }
 
+/// 聊天里粘贴的长文本落盘，返回文件路径
+#[tauri::command]
+pub async fn screenshot_save_text_attachment(
+    text: String,
+    settings_service: State<'_, Arc<SettingsService>>,
+) -> AppResult<String> {
+    let retention_days = settings_service.get_settings().screenshot.retention_days;
+    tauri::async_runtime::spawn_blocking(move || {
+        ScreenshotService::save_text_attachment(&text, retention_days)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 更新截图快捷键（Windows / macOS 原生选区）
 #[tauri::command]
 pub fn screenshot_update_shortcut(

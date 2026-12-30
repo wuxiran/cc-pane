@@ -11,6 +11,7 @@ import type tabContextMenu from "./locales/zh-CN/tabContextMenu.json";
 import type codexIntegration from "./locales/zh-CN/codexIntegration.json";
 import type chatVisual from "./locales/zh-CN/chatVisual.json";
 import type chatLimit from "./locales/zh-CN/chatLimit.json";
+import type chatFindStash from "./locales/zh-CN/chatFindStash.json";
 
 type BaseResources = (typeof resources)["zh-CN"];
 
@@ -27,6 +28,7 @@ declare module "i18next" {
       codexIntegration: typeof codexIntegration;
       chatVisual: typeof chatVisual;
       chatLimit: typeof chatLimit;
+      chatFindStash: typeof chatFindStash;
     };
   }
 }

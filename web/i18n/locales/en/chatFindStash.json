@@ -1,0 +1,22 @@
+{
+  "find": "Find in conversation",
+  "findPlaceholder": "Find",
+  "findNone": "No results",
+  "findCount": "{{current}}/{{total}}",
+  "findPrevious": "Previous match",
+  "findNext": "Next match",
+  "findClose": "Close",
+  "readAloud": "Read aloud",
+  "readAloudStop": "Stop reading",
+  "readAloudFailed": "Could not read this reply aloud",
+  "stash": "Stashed drafts: {{total}}",
+  "stashTitle": "Stashed drafts",
+  "stashRestore": "Restore draft",
+  "stashDelete": "Delete stashed draft",
+  "stashBlocked": "Send, clear or stash the current draft before restoring.",
+  "stashAttachments": "Attachments: {{total}}",
+  "stashNotSaved": "Large images in this draft are kept only until the app closes.",
+  "stashMemoryOnly": "This draft could not be saved to disk. It is kept only until the app closes.",
+  "stashImagesLost": "These images were not kept: {{names}}",
+  "stashFilesMissing": "These files no longer exist: {{names}}"
+}

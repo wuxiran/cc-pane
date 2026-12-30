@@ -29,6 +29,7 @@ import ChatComposer from "./ChatComposer";
 import ChatSessionHeader from "./ChatSessionHeader";
 import ChatTurnView from "./ChatTurnView";
 import ChatTimelineNavigation from "./ChatTimelineNavigation";
+import ChatFind from "./ChatFind";
 import ChatWelcome from "./ChatWelcome";
 import "./agentChatAppearance.css";
 import ChatSessionControls from "./ChatSessionControls";
@@ -371,6 +372,7 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
           onReveal={revealTimelineTurn}
           onNavigate={leaveLatest}
         />}
+        <ChatFind turns={turns} scrollRef={scrollRef} onReveal={revealTimelineTurn} onNavigate={leaveLatest} />
         <div
           ref={scrollRef}
           onScroll={handleScroll}
@@ -443,11 +445,7 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
       </div>
 
       {showChanges ? (
-        <ChatChangesPanel
-          items={items ?? []}
-          cwd={effectiveCwd}
-          onOpenFile={(path) => openLocation(path)}
-        />
+        <ChatChangesPanel items={items ?? []} cwd={effectiveCwd} onOpenFile={(path) => openLocation(path)} />
       ) : null}
 
       <ChatPermissionQueue chatId={tab.id} />
