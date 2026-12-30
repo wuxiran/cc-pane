@@ -25,6 +25,8 @@ mod launch_backfill_service;
 mod mcp_market;
 pub(crate) mod notification_preferences;
 mod notification_service;
+#[cfg(target_os = "macos")]
+pub(crate) mod notify_popup_macos;
 pub(crate) mod notify_popup_service;
 pub(crate) mod notify_popup_window;
 pub mod orchestrator_service;

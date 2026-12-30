@@ -8,9 +8,17 @@
 
 ### Added
 - If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
+- Notifications can be muted: notification cards and the notification panel both have a Mute button, from 15 minutes to 2 hours or any number of minutes you enter. While muted there are no popups or sounds, and alerts still go to the history. It is the same switch as the tray's pause menu.
+- When a CLI has more than one launch profile, its Start button on the new tab page and in empty panes shows which one it uses, and the "⋯" on the button changes it. The choice is remembered and leaves the global default alone.
+- Drag a terminal tab onto an Agent Chat or a running CLI to put a reference to that terminal in its input box. Nothing is sent until you do. Add what you want done, and the agent can read that terminal or run commands in it.
 
 ### Changed
+- Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
+- On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
 - The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
+
+### Fixed
+- Frequent launches in empty panes now show the launch profile name and launch with that profile, instead of silently switching back to the default.
 
 ## 0.14.0 - 2026-12-30
 

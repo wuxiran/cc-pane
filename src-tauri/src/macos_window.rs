@@ -84,6 +84,7 @@ pub(crate) fn configure_titlebar_overlay(app: &tauri::App) {
 
         install_macos_paste_key_monitor(app.handle().clone());
         install_macos_nav_monitor(app.handle().clone());
+        crate::services::notify_popup_macos::install_space_observer(app.handle().clone());
 
         force_webview_focus(&window);
         info!("[boot] macOS: forced WKWebView as firstResponder");

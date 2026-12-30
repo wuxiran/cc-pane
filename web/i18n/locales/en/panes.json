@@ -801,6 +801,12 @@
   "promptBubbleFailed": "Failed",
   "promptBubbleOthers": "{{count}} more sessions need attention",
   "promptBubbleDismiss": "Hide bubble (hover the tab to see it again)",
+  "terminalReference": {
+    "drop": "Drop to reference this terminal in the input box",
+    "unavailable": "This terminal or the target session is no longer available",
+    "shell": "[Terminal \"{{title}}\" sessionId={{sessionId}}; use ccpanes get_session_output to read it, submit_to_session to run commands]",
+    "agent": "[Session \"{{title}}\" tabId={{tabId}} sessionId={{sessionId}}; use ccpanes get_session_output to read it, message_tab to message it]"
+  },
   "sessionPointer": {
     "openElsewhere": "This session is open in {{layout}} / {{tab}}",
     "hint": "One terminal session is shown in one pane. This pane takes over automatically when that one closes.",

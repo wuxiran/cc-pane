@@ -518,7 +518,7 @@ export default memo(function Panel({ pane }: PanelProps) {
       />
 
       {/* 拖拽落边分屏的落点条 + 半格预览（仅拖拽 tab 期间渲染） */}
-      <PaneEdgeDropZones paneId={pane.id} />
+      <PaneEdgeDropZones paneId={pane.id} activeTab={activeTab} />
     </div>
   );
 });

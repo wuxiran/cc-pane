@@ -830,7 +830,10 @@ impl TrayMenuController {
     /// 暂停所有提醒到指定截止（u64::MAX = 直到手动恢复）。
     fn pause_for(self: &Arc<Self>, until: u64) {
         match self.prefs.set_global_pause_until(Some(until)) {
-            Ok(prefs) => self.emit_prefs_changed(&prefs),
+            Ok(prefs) => {
+                super::notify_popup_window::clear_cards(&self.app);
+                self.emit_prefs_changed(&prefs);
+            }
             Err(error) => warn!(%error, "[tray] failed to persist global pause"),
         }
         self.refresh();
