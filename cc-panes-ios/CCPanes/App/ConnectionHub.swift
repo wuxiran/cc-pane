@@ -41,6 +41,8 @@ final class ComputerLink: Identifiable {
     private(set) var chats: ChatListModel?
     private(set) var workspaces: WorkspacesModel?
     private(set) var mirror: MirrorModel?
+    /// 标签定时任务（docs/127）；旧版电脑端没有接口时 `supported` 为 false，入口全部隐藏。
+    private(set) var tabSchedules: TabSchedulesModel?
     /// 连续失败次数（退避用）与下次重试时间。
     private(set) var failures = 0
     private(set) var nextAttempt = Date.distantPast
@@ -107,6 +109,7 @@ final class ComputerLink: Identifiable {
                 self.chats = chats
                 workspaces = WorkspacesModel(api: client, mock: mocks.mirror && mocks.ownerId == id)
                 mirror = MirrorModel(api: client, chatService: chats.service, mock: mocks.mirror && mocks.ownerId == id)
+                tabSchedules = TabSchedulesModel(api: client)
             }
             status = .online
             failures = 0
@@ -124,6 +127,8 @@ final class ComputerLink: Identifiable {
     /// 刷新后按结果判健康度：网络错立即降级，其他失败连续 `maxRefreshFailures` 轮降级。
     func refresh(_ parts: Set<ConnectionHub.Part>) async {
         guard status == .online else { return }
+        // 自己节流、不等它跑完，结果也不计入连接健康度
+        if !parts.isDisjoint(with: [.mirror, .chats]) { tabSchedules?.refreshIfDue() }
         let chats = parts.contains(.chats) ? self.chats : nil
         let workspaces = parts.contains(.workspaces) ? self.workspaces : nil
         let mirror = parts.contains(.mirror) ? self.mirror : nil

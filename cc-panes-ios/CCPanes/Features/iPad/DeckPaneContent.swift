@@ -100,6 +100,7 @@ struct SessionWindowRoot: View {
         }
         .environment(router)
         .environment(model.hub.marks)
+        .environment(model.hub)
         .task { await model.hub.run(scene: sceneId) }
         .onAppear {
             let tab: HomeTab = item?.kind == .terminal ? .terminal : item?.kind == .bot ? .contacts : .chat

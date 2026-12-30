@@ -10,6 +10,7 @@ struct MirrorTabView: View {
     @State private var path: [MirrorRoute]
     @State private var pendingKill: (card: MirrorCard, computerId: String)?
     @State private var killError: String?
+    @State private var scheduling: TabScheduleTarget?
     @State private var scope = MirrorScope()
     @State private var showPicker: Bool
     /// `-mockMirror` 下追加的虚拟电脑（测多电脑密度）；启动时生成一次。
@@ -77,8 +78,11 @@ struct MirrorTabView: View {
                                     presenting: pendingKill) { target in
                     Button("关闭会话", role: .destructive) { Task { await kill(target.card, on: target.computerId) } }
                 } message: { target in
-                    Text("将终止「\(target.card.displayTitle)」及其整棵进程树。")
+                    let base = "将终止「\(target.card.displayTitle)」及其整棵进程树。"
+                    Text(hub.link(target.computerId)?
+                        .endWarning(base, for: target.card.scheduleTarget(computerId: target.computerId)) ?? base)
                 }
+                .tabSchedulesSheet($scheduling, hub: hub)
                 .sheet(isPresented: $showHidden) {
                     HiddenSessionsSheet(marks: marks, groups: hiddenScopeGroups, computerName: hubComputerName)
                 }
@@ -347,6 +351,8 @@ struct MirrorTabView: View {
         let pinned = marks.isPinned(computerId, card.sessionId)
         let master = orchestrationIndexes[computerId]?.masterOfWorker[card.sessionId]
         let openMaster = master.map { master in { push(MirrorRoute(master, computerId: computerId)) } }
+        let schedule = card.scheduleTarget(computerId: computerId)
+        let schedules = link?.activeSchedules(schedule) ?? 0
         return Button {
             push(route)
         } label: {
@@ -354,7 +360,7 @@ struct MirrorTabView: View {
                           masterTitle: master?.displayTitle, onMaster: openMaster,
                           syncedAt: card.isAgentChat ? nil : OfflineSync.shared.syncedAt(card.sessionId),
                           offline: link?.status.isOnline != true,
-                          queued: SendQueueStore.shared.count(card.sessionId))
+                          queued: SendQueueStore.shared.count(card.sessionId), schedules: schedules)
         }
         .buttonStyle(PressableCardStyle())
         .hoverEffect(.lift)
@@ -376,7 +382,7 @@ struct MirrorTabView: View {
         }
         .swipeActions(edge: .trailing) {
             if killable {
-                Button("关闭", systemImage: "xmark", role: .destructive) { pendingKill = (card, computerId) }
+                Button("关闭", systemImage: "xmark", role: .destructive) { askKill(card, computerId) }
             }
             Button("归档", systemImage: "archivebox") {
                 withAnimation(.snappy) { marks.setArchived(computerId, card.sessionId, true) }
@@ -413,6 +419,7 @@ struct MirrorTabView: View {
                                                               mark: SessionMark(lastSeen: .now))
                     }
                 }
+                TabScheduleMenuItem(count: schedules, action: link?.schedulesSupported == true ? { scheduling = schedule } : nil)
                 Button("归档", systemImage: "archivebox") { marks.setArchived(computerId, card.sessionId, true) }
             }
             if !card.isAgentChat {
@@ -430,7 +437,7 @@ struct MirrorTabView: View {
                 Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(route.deckItem) }
             }
             if killable {
-                Button("关闭会话", systemImage: "xmark.circle", role: .destructive) { pendingKill = (card, computerId) }
+                Button("关闭会话", systemImage: "xmark.circle", role: .destructive) { askKill(card, computerId) }
             }
         }
     }
@@ -573,10 +580,16 @@ struct MirrorTabView: View {
         Binding(get: { killError != nil }, set: { if !$0 { killError = nil } })
     }
 
+    private func askKill(_ card: MirrorCard, _ computerId: String) {
+        hub.link(computerId)?.tabSchedules?.refreshIfDue()
+        pendingKill = (card, computerId)
+    }
+
     private func kill(_ card: MirrorCard, on computerId: String) async {
         guard let mirror = hub.link(computerId)?.mirror else { return }
         do {
             try await mirror.kill(card.sessionId)
+            await hub.link(computerId)?.tabSchedules?.reload()
         } catch APIError.forbidden {
             killError = "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"
         } catch {

@@ -119,6 +119,7 @@ struct SidebarSessionCard: View {
     var time: Date?
     let now: Date
     var active = false
+    var schedules = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -129,6 +130,7 @@ struct SidebarSessionCard: View {
                 if row.pinned {
                     Image(systemName: "pin").font(.caption2).foregroundStyle(.tertiary)
                 }
+                TabScheduleMark(count: schedules)
                 if row.sessionCount > 1 {
                     Text("×\(row.sessionCount)").font(.caption2).foregroundStyle(.tertiary)
                 }
@@ -162,7 +164,8 @@ struct SidebarSessionCard: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: SidebarStyle.rowRadius, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([row.title, row.projectName, status?.label ?? ""].filter { !$0.isEmpty }
+        .accessibilityLabel([row.title, row.projectName, status?.label ?? "",
+                             schedules > 0 ? "\(schedules) 条定时任务" : ""].filter { !$0.isEmpty }
             .joined(separator: " · "))
         .accessibilityAddTraits(active ? .isSelected : [])
     }

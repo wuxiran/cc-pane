@@ -9,6 +9,7 @@ struct ChatTabView: View {
     @Environment(HomeRouter.self) private var router
     /// iPad 三栏：打开对话交给右侧窗格组（nil = iPhone 原有导航）。
     @Environment(\.deckOpener) private var opener
+    @State private var scheduling: TabScheduleTarget?
     @State private var path: [ChatRoute]
     @State private var showNew = false
     @State private var resumeError: String?
@@ -60,6 +61,7 @@ struct ChatTabView: View {
                         push(route)
                     }
                 }
+                .tabSchedulesSheet($scheduling, hub: hub)
                 .alert("续接失败", isPresented: Binding(get: { resumeError != nil }, set: { if !$0 { resumeError = nil } })) {
                     Button("好") {}
                 } message: {
@@ -249,23 +251,31 @@ struct ChatTabView: View {
     }
 
     /// iPhone：NavigationLink 推进本栏；iPad 三栏：按钮交给右侧窗格（长按可新开一格并排）。
-    @ViewBuilder private func routeLink<Label: View>(_ route: ChatRoute, @ViewBuilder label: () -> Label) -> some View {
+    @ViewBuilder private func routeLink<Label: View>(_ route: ChatRoute, schedules: Int = 0, onSchedule: (() -> Void)? = nil,
+                                                     @ViewBuilder label: () -> Label) -> some View {
         if let opener {
             Button { opener.open(DeckItem(chat: route)) } label: { label() }
                 .tint(.primary)
                 .contextMenu {
                     Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { opener.openInNewPane(DeckItem(chat: route)) }
+                    TabScheduleMenuItem(count: schedules, action: onSchedule)
                 }
         } else {
             NavigationLink(value: route) { label() }
+                .contextMenu { TabScheduleMenuItem(count: schedules, action: onSchedule) }
         }
     }
 
     private func chatLink(_ entry: Entry) -> some View {
-        routeLink(ChatRoute(chatId: entry.chat.chatId, title: entry.chat.displayTitle,
-                            engineId: entry.chat.engineId, computerId: entry.computerId)) {
-            ChatSummaryRow(chat: entry.chat, engines: hub.link(entry.computerId)?.chats?.engines ?? [],
-                           computer: multi ? entry.computer : nil)
+        let link = hub.link(entry.computerId)
+        let target = entry.chat.scheduleTarget(computerId: entry.computerId)
+        let schedules = link?.activeSchedules(target) ?? 0
+        let schedule: (() -> Void)? = target != nil && link?.schedulesSupported == true ? { scheduling = target } : nil
+        return routeLink(ChatRoute(chatId: entry.chat.chatId, title: entry.chat.displayTitle,
+                                   engineId: entry.chat.engineId, computerId: entry.computerId),
+                         schedules: schedules, onSchedule: schedule) {
+            ChatSummaryRow(chat: entry.chat, engines: link?.chats?.engines ?? [],
+                           computer: multi ? entry.computer : nil, schedules: schedules)
         }
     }
 
@@ -300,6 +310,7 @@ struct ChatSummaryRow: View {
     let engines: [AcpEngineInfo]
     /// 多电脑时标注所在电脑。
     var computer: String?
+    var schedules = 0
 
     private var phase: AcpChatPhase { AcpChatPhase(chat.status) }
     private var pending: Int { chat.pendingTotal }
@@ -315,6 +326,7 @@ struct ChatSummaryRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(chat.displayTitle).font(.body.weight(.semibold)).lineLimit(1)
+                    TabScheduleMark(count: schedules)
                     Spacer(minLength: 4)
                     if let ago = shortRelative(dateFromMillis(chat.updatedAt)) {
                         Text(ago).font(.caption).foregroundStyle(.secondary).fixedSize()

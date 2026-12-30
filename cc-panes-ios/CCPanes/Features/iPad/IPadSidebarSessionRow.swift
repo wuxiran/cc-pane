@@ -32,7 +32,8 @@ struct SidebarSessionRow<Leading: View>: View {
     var body: some View {
         HStack(spacing: 0) {
             Button { context.open(row.primary, .focused) } label: {
-                SidebarSessionCard(row: row, status: status, time: time, now: now, active: context.isActive(row))
+                SidebarSessionCard(row: row, status: status, time: time, now: now, active: context.isActive(row),
+                                   schedules: context.schedules(row))
                     .opacity(dimmed ? 0.7 : 1)
             }
             .buttonStyle(.plain)
@@ -43,7 +44,8 @@ struct SidebarSessionRow<Leading: View>: View {
         .confirmationDialog("关闭「\(row.title)」？", isPresented: $confirmClose, titleVisibility: .visible) {
             Button("关闭", role: .destructive) { Task { await context.close(row) } }
         } message: {
-            Text(row.sessionCount > 1 ? "将结束这个标签里的 \(row.sessionCount) 个终端会话。" : "将结束这个终端会话。")
+            Text(context.closeWarning(row.sessionCount > 1 ? "将结束这个标签里的 \(row.sessionCount) 个终端会话。"
+                                      : "将结束这个终端会话。", row))
         }
     }
 
@@ -61,6 +63,7 @@ struct SidebarSessionRow<Leading: View>: View {
             }
         }
         Button("在旁边的分屏打开", systemImage: "rectangle.split.2x1") { context.open(row.primary, .beside) }
+        TabScheduleMenuItem(count: context.schedules(row), action: context.openSchedules.map { open in { open(row) } })
         if row.kind == .terminal, !row.pinned {
             Divider()
             Button("关闭", systemImage: "xmark", role: .destructive) { confirmClose = true }

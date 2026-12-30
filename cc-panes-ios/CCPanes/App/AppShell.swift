@@ -75,6 +75,7 @@ struct HomeScene<Home: View>: View {
             .demoBanner(model.isDemoActive)
             .environment(router)
             .environment(hub.marks)
+            .environment(hub)
             .environment(\.homeStatus, statusModel.context)
             .sheet(item: Binding(get: { Self.sheetPage(router.sheet) }, set: { router.sheet = $0 })) { page in
                 ComputersSheet(hub: hub, initialPage: page)
