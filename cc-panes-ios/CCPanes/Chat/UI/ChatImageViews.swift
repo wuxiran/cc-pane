@@ -178,7 +178,7 @@ struct ComposerAttachmentTray: View {
 
 /// 一张待发送的图片：保留首级编码尺寸的解码图（长边 ≤2048、长截图按短边下限，发送时按预算再压）+ 托盘缩略图。
 struct ComposerAttachment: Identifiable {
-    let id = UUID()
+    var id = UUID()
     let image: UIImage
     let thumbnail: UIImage
 

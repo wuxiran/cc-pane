@@ -7,7 +7,8 @@ struct ChatScreen: View {
     /// 电脑端布局里有这个 chatId 的 Agent 标签（镜像卡）。404 时据此判断是「还没开始」还是「真的不在了」。
     var desktopTabExists = false
     @State private var session: AcpChatSession
-    @State private var draft = ""
+    @State private var draft: String
+    @State private var follow = ScrollFollow()
     @State private var confirmStop = false
     @State private var width: CGFloat = 0
     @State private var toolFold = ChatToolFold()
@@ -19,9 +20,14 @@ struct ChatScreen: View {
     init(route: ChatRoute, service: any AcpService, canWrite: Bool, desktopTabExists: Bool = false) {
         self.route = route
         self.desktopTabExists = desktopTabExists
-        _session = State(initialValue: AcpChatSession(chatId: route.chatId, service: service, canWrite: canWrite))
+        let key = ComposerDraftStore.chatKey(computerId: route.computerId, chatId: route.chatId)
+        draftKey = key
+        _draft = State(initialValue: ComposerDraftStore.shared.draft(key).text)
+        _session = State(initialValue: AcpChatSession(chatId: route.chatId, service: service, canWrite: canWrite,
+                                                      cache: .shared, cacheKey: key))
     }
 
+    private let draftKey: String
     private var metrics: ChatMetrics { ChatMetrics.forWidth(width) }
 
     var body: some View {
@@ -31,13 +37,22 @@ struct ChatScreen: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .environment(\.chatMetrics, metrics)
             .environment(\.chatToolFold, toolFold)
-            .navigationTitle(route.title)
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(CT.content, for: .navigationBar)
             .toolbar { toolbar }
             .toolbar(.hidden, for: .tabBar)
-            .onAppear { session.attach() }
-            .onDisappear { session.detach() }
+            .immersiveScreen()
+            .onAppear {
+                session.attach()
+                SessionNotifier.shared.setViewing(route.chatId, true)
+                SessionNotifier.shared.recordOpened(computerId: route.computerId, sessionId: route.chatId)
+            }
+            .onDisappear {
+                session.detach()
+                SessionNotifier.shared.setViewing(route.chatId, false)
+            }
+            .onChange(of: draft) { _, text in ComposerDraftStore.shared.setText(draftKey, text) }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .active: session.resume()
@@ -88,11 +103,14 @@ struct ChatScreen: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: session.state.items.last) { _, _ in
-                proxy.scrollTo(Self.bottomId, anchor: .bottom)
+            .followsBottom($follow) { withAnimation(.snappy) { proxy.scrollTo(Self.bottomId, anchor: .bottom) } }
+            .onChange(of: session.state.items.last) { old, new in
+                // 自己刚发的消息一定要看得到；其余新内容只在停在底部时跟
+                let sentNow = new?.promptPending == true && new?.id != old?.id
+                if follow.contentArrived(force: sentNow) { proxy.scrollTo(Self.bottomId, anchor: .bottom) }
             }
             .onChange(of: session.state.dockedCard) { _, card in
-                if card != nil { withAnimation { proxy.scrollTo(Self.bottomId, anchor: .bottom) } }
+                if card != nil, follow.following { withAnimation { proxy.scrollTo(Self.bottomId, anchor: .bottom) } }
             }
         }
     }
@@ -141,7 +159,7 @@ struct ChatScreen: View {
             if session.state.phase.isTerminal && !session.state.items.isEmpty {
                 ChatEndedBar()
             } else {
-                ChatComposer(session: session, draft: $draft)
+                ChatComposer(session: session, draft: $draft, draftKey: draftKey)
             }
         }
         .padding(.horizontal, metrics.gutter)
@@ -177,16 +195,20 @@ struct ChatScreen: View {
     // MARK: - 会话栏
 
     private var engineId: String { session.state.snapshot?.engineId ?? route.engineId }
+    /// 电脑端起好的标题优先（刚新建时路由里还只是目录名）。
+    private var title: String { session.state.snapshot?.title.flatMap { $0.isEmpty ? nil : $0 } ?? route.title }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        // 不要居中大标题：桌面会话栏是左对齐的一行
+        // 标题在左侧会话栏里（标题 + 引擎 · 目录两行），系统的居中标题不再重复显示
         ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
         ToolbarItem(placement: .topBarLeading) {
             // 引擎身份兼切换入口：选另一个引擎即自动做上下文交接（桌面 ChatEngineSwitch）
-            ChatEngineSwitcher(session: session, title: route.title, engineId: engineId,
+            ChatEngineSwitcher(session: session, title: title, engineId: engineId,
                                cwd: session.state.snapshot?.cwd, status: headerStatus, narrow: metrics.narrow) { _, result in
                 openSwitched(result)
             }
+            // 导航栏会把可压缩的文字压到最窄：明确给它返回键与右侧两个图标之外的宽度
+            .frame(width: min(420, max(120, width - 190)), alignment: .leading)
         }
         .chatPlainToolbarItem()
         ToolbarItem(placement: .topBarTrailing) {

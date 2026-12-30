@@ -94,10 +94,10 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
 ## 首页（iOS 26 Liquid Glass）
 
 - 四个主 tab：对话 · 通讯录 · 终端 · 工作区（线条 SF Symbol，选中由系统填充）+ 独立搜索 tab（`Tab(role: .search)`，右侧单独玻璃圆，搜索框落在底部）。
-  角标为各电脑之和：对话 = 非 Bot 对话待审批，通讯录 = Bot 待审批，终端 = 等待输入。
+  角标为各电脑之和：对话 = 非 Bot 对话待处理（审批 + 提问），通讯录 = Bot 待处理，终端 = 等待输入。
 - 统一搜索跨全部在线电脑：对话（含历史续接）/ Bot / 项目 / 终端会话分组，结果带电脑名，点按切 tab 并打开；输入电脑名可只看那台。
   原「对话 / 通讯录 / 工作区」顶部搜索框已并入（结果直接打开对话 / Bot / 启动 sheet，覆盖原过滤用途）。
-- 底部状态条（`tabViewBottomAccessory`）：「N 台在线 · 线路」+ 待审批数，点按跳第一条待审批（无则打开电脑面板）；
+- 底部状态条（`tabViewBottomAccessory`）：「N 台在线 · 线路」+ 待处理数（与搜索页「需要你处理」同一份：对话审批 / 提问 + 等待输入的终端），点按跳第一条（无则打开电脑面板）；
   有电脑离线 / 令牌失效时转橙色并给原因，点按重连（令牌失效 → 电脑面板重新配对）。tab 栏下滑收起（`.tabBarMinimizeBehavior(.onScrollDown)`），
   收起时状态条缩成并排的紧凑胶囊；全屏终端时 tab 栏与状态条一起隐藏（状态条隐藏需 iOS 26.1 的 `isEnabled`）。
 - 「终端」tab：标题即范围切换器（「布局名 ▾ 2/8」+「电脑 · N 会话 · 同步于…」），点按弹出选择器 sheet（medium / large）：
@@ -160,9 +160,10 @@ UI 测试：`CCPanesUITests/MoreKeysUITests`（演示模式）。
 
 ## 推送通知（会话提醒）
 
-设置 ▸ 通知 ▸「会话提醒」：终端会话**做完一轮**（运行 ≥10s 后回到空闲）、**等你输入 / 审批**、**退出 / 出错**时提醒，
+设置 ▸ 通知 ▸「会话提醒」：终端会话和 Agent 对话**做完一轮**、**等你输入 / 审批 / 回答**、**退出 / 出错**时提醒，
 三种可分别关；正在看的会话不提醒，同一会话 60 秒内只提醒一次（退出除外）。通知权限在打开这个开关时才申请。
-点开通知（本地 / 远程同一套 `sessionId` + `computerId` / `computerInstanceId`）直接进该会话终端
+点开通知（本地 / 远程同一套 `sessionId` + `computerId` / `computerInstanceId`）直接进该会话终端；
+带 `type: "chat"`（另有 `chatId` / `engineId`）的进 Agent 对话页
 （前台 / 后台 / 冷启动都走 `HomeScene.openPendingNotification`：等电脑连上、镜像拉到最多 4 秒，之后照样打开并显示「连接中…」；
 回归测试 `CCPanesUITests/NotificationTapUITests`，远程推送版配合 `scripts/notification-tap-push.sh` 用 `simctl push` 投递）。
 
@@ -170,6 +171,7 @@ UI 测试：`CCPanesUITests/MoreKeysUITests`（演示模式）。
 - 提醒范围（设置 ▸ 通知）：「关注的会话」（默认：最近 24 小时在手机上打开 / 启动过的、收藏的对话、编排 master）或「全部会话」；
   终端 ⋯「提醒我」可单独开关某个会话。手机把关注列表报给电脑（`POST /api/push/watch`），远程推送按它筛选；
   旧版 App 没报过 = 电脑端只推「需要你输入」与 worker 冒泡。
+- Agent 对话停下来等审批 / 回答时不看关注范围，一律提醒（单独关掉「提醒我」的除外）：不处理它就一直卡着。
 - 编排 worker 不单独提醒：等输入 / 出错冒泡到 master，合成「编排 · X：N 个 worker 等你处理」。
 - 每台手机 2 分钟最多一条，多出来的合成「N 个会话有更新」（点开去最急的）；做完一轮至少 30 秒才算；空闲 ↔ 等输入抖动只报一次。
 - 旧会话不报：跃迁时最后一次输出超过 30 分钟（daemon 回收、状态重置）只记账；轮询断档（睡眠 / 后台很久 / 重连）后整体重新记基线。

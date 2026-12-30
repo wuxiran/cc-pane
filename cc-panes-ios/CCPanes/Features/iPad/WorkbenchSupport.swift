@@ -27,7 +27,7 @@ extension ConnectionHub {
         if let card = card(for: item) { return card.phase }
         if let chat = chatSummary(for: item) {
             let mirror = MirrorChat(chatId: chat.chatId, engineId: chat.engineId, liveness: .live, status: chat.status,
-                                    pendingPermissions: chat.pendingPermissions ?? 0)
+                                    pendingPermissions: chat.pendingTotal)
             return SessionPhase(chatSessionInfo(mirror, updatedAt: chat.updatedAt))
         }
         return nil

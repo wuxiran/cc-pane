@@ -1,0 +1,73 @@
+import XCTest
+
+/// 终端输入框（回车 = 发送、多行、草稿）与对话页（往回翻不被拽走、标题、草稿）的端到端验证，跑演示数据。
+final class InputAndScrollUITests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    private func launch(_ args: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoMode", "YES"] + args
+        app.launch()
+        return app
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    func testTerminalReturnSendsAndDraftSurvivesRelaunch() throws {
+        let args = ["-openSession", "d-api", "-openSessionTitle", "api-server"]
+        var app = launch(args)
+        var input = app.descendants(matching: .any)["terminal-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 30))
+        input.tap()
+        input.typeText("hello")
+        let singleHeight = input.frame.height
+        input.typeText("\n")
+        XCTAssertFalse((input.value as? String ?? "").contains("hello"), "回车应发出并清空")
+
+        input.typeText("a long draft that has to wrap onto several lines so that all of it stays visible while typing")
+        XCTAssertGreaterThan(input.frame.height, singleHeight * 1.5, "长文字要折成多行")
+        shot("terminal-multiline")
+        app.terminate()
+
+        app = launch(args)
+        input = app.descendants(matching: .any)["terminal-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 30))
+        XCTAssertTrue((input.value as? String ?? "").contains("a long draft"), "重开 App 草稿还在")
+        input.tap()
+        input.typeText("\n")
+        XCTAssertFalse((input.value as? String ?? "").contains("a long draft"))
+    }
+
+    @MainActor
+    func testChatReadingBackShowsReturnButton() throws {
+        let app = launch(["-openChat", "mock-live", "-acpMock", "YES"])
+        let input = app.descendants(matching: .any)["消息"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 30))
+        let allow = app.buttons["允许"].firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 1.5) // 等卡片滑入停稳再点
+        allow.tap() // 放行后内容继续增长，超过一屏
+        XCTAssertTrue(app.buttons["停止本轮"].waitForNonExistence(timeout: 30))
+        shot("chat-open")
+        let toBottom = app.buttons["chat-to-bottom"]
+        XCTAssertFalse(toBottom.exists)
+        app.scrollViews.firstMatch.swipeDown(velocity: .fast)
+        XCTAssertTrue(toBottom.waitForExistence(timeout: 5), "离开底部要有返回按钮")
+        shot("chat-scrolled-up")
+        toBottom.tap()
+        XCTAssertTrue(toBottom.waitForNonExistence(timeout: 5))
+        input.tap()
+        input.typeText("not sent yet")
+        shot("chat-keyboard")
+        XCTAssertFalse(toBottom.exists, "键盘弹出不算往上翻")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout: 5))
+        shot("home")
+    }
+}

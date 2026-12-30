@@ -203,7 +203,7 @@ struct ContactRow: View {
 
     @ViewBuilder private var trailing: some View {
         if contact.pendingPermissions > 0 {
-            Text("\(contact.pendingPermissions) 待审批")
+            Text("\(contact.pendingPermissions) 待处理")
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 7)

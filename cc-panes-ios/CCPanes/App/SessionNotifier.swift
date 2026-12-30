@@ -215,16 +215,19 @@ final class SessionNotifier: NSObject {
         viewing[sessionId] = count > 0 ? count : nil
     }
 
-    /// 每轮刷新后调用：比对各电脑镜像里的终端相位，按关注范围筛选、限流合并后发本地通知。
+    /// 某台电脑（`only`）或全部电脑刷新后调用：比对终端与 Agent 对话的相位，按关注范围筛选、限流合并后发本地通知。
+    /// 只传刚刷新过的电脑：拿没更新的旧数据再观测一次，会让「离开太久重新记基线」的判断失效。
     /// 电脑端已配好远程推送（APNs）的电脑不发本地提醒：同一事件电脑端会推，避免一条事件两条通知。
-    func observe(_ hub: ConnectionHub, now: Date = .now) {
+    func observe(_ hub: ConnectionHub, only: ComputerLink? = nil, now: Date = .now) {
         SessionNotifier.hub = hub
         let viewingIds = Set(viewing.keys)
         var alerts: [SessionAlert] = []
         var contexts: [String: SessionAlertContext] = [:]
-        for link in hub.links where link.status.isOnline {
+        for link in hub.links where link.status.isOnline && (only == nil || only === link) {
             guard let mirror = link.mirror, mirror.loaded, mirror.lastOutcome == .ok else { continue }
-            let found = tracker.observe(computerId: link.id, SessionObservation.from(mirror.state), now: now,
+            var current = SessionObservation.from(mirror.state)
+            if let chats = link.chats, chats.loaded { current += SessionObservation.from(chats.chats, now: now) }
+            let found = tracker.observe(computerId: link.id, current, now: now,
                                         viewing: viewingIds, prefs: prefs)
             refreshBindings(link, now: now)
             guard !remoteCovers(link.id), !found.isEmpty else { continue }
@@ -255,6 +258,9 @@ final class SessionNotifier: NSObject {
             context.titles[card.sessionId] = SessionObservation.alertTitle(project: card.projectName,
                                                                             title: card.displayTitle)
         }
+        for chat in hub.link(computerId)?.chats?.chats ?? [] {
+            if let resume = chat.acpSessionId { context.resumeOf[chat.chatId] = resume }
+        }
         let items = bindings[computerId] ?? []
         guard !items.isEmpty else { return context }
         context.workers = Set(items.filter { $0.isDispatched && $0.parentKey != nil }.compactMap(\.sessionId))
@@ -280,7 +286,8 @@ final class SessionNotifier: NSObject {
         content.body = alert.displayBody
         content.sound = .default
         content.threadIdentifier = alert.sessionId
-        content.userInfo = SessionAlertTarget(sessionId: alert.sessionId, computerId: alert.computerId).userInfo
+        content.userInfo = SessionAlertTarget(sessionId: alert.sessionId, computerId: alert.computerId,
+                                              chatEngineId: alert.chat?.engineId).userInfo
             .merging(["kind": alert.kind.rawValue]) { a, _ in a }
         let identifier = alert.summaryCount == nil ? alert.identifier : "summary:\(alert.computerId)"
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
@@ -316,16 +323,35 @@ final class SessionNotifier: NSObject {
     func openStep(for target: SessionAlertTarget, hub: ConnectionHub, elapsed: TimeInterval) -> NotificationOpenGate.Step {
         let resolved = target.resolveComputer(computers: hub.computers, sessionsByComputer: [:])
         let links = hub.links.map { link in
-            let sessions = link.mirror.flatMap { mirror in
-                mirror.loaded ? Set(mirror.state.groups.flatMap(\.cards).map(\.sessionId)) : nil
+            let sessions: Set<String>? = if target.chatEngineId != nil {
+                link.chats.flatMap { $0.loaded ? Set($0.chats.map(\.chatId)) : nil }
+            } else {
+                link.mirror.flatMap { mirror in
+                    mirror.loaded ? Set(mirror.state.groups.flatMap(\.cards).map(\.sessionId)) : nil
+                }
             }
             return NotificationOpenGate.Link(id: link.id, online: link.status.isOnline, sessions: sessions)
         }
         return NotificationOpenGate.step(target: target, resolvedComputer: resolved, links: links, elapsed: elapsed)
     }
 
-    /// 把通知里的目标解析成终端路由（找不到电脑时交给终端页按会话 id 兜底）。
-    func route(for target: SessionAlertTarget, hub: ConnectionHub) -> TerminalRoute {
+    /// 把通知里的目标解析成要打开的页面：Agent 对话 → 对话页，其余 → 终端页。
+    func route(for target: SessionAlertTarget, hub: ConnectionHub) -> HomeDestination {
+        if let engineId = target.chatEngineId { return .chat(chatRoute(for: target, engineId: engineId, hub: hub)) }
+        return .terminal(terminalRoute(for: target, hub: hub))
+    }
+
+    private func chatRoute(for target: SessionAlertTarget, engineId: String, hub: ConnectionHub) -> ChatRoute {
+        let chats = Dictionary(hub.links.map { ($0.id, $0.chats?.chats ?? []) }, uniquingKeysWith: { a, _ in a })
+        let computerId = target.resolveComputer(computers: hub.computers,
+                                                sessionsByComputer: chats.mapValues { Set($0.map(\.chatId)) }) ?? ""
+        let live = chats[computerId]?.first { $0.chatId == target.sessionId }
+        return ChatRoute(chatId: target.sessionId, title: live?.displayTitle ?? target.title ?? "对话",
+                         engineId: live?.engineId ?? engineId, computerId: computerId)
+    }
+
+    /// 找不到电脑时交给终端页按会话 id 兜底。
+    private func terminalRoute(for target: SessionAlertTarget, hub: ConnectionHub) -> TerminalRoute {
         var sessions: [String: Set<String>] = [:]
         var titles: [String: String] = [:]
         for link in hub.links {

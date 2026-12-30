@@ -328,7 +328,8 @@ struct BotChatContainer: View {
     var body: some View {
         Group {
             if let service {
-                ChatScreen(route: ChatRoute(chatId: contact.chatId, title: contact.name, engineId: contact.engineId),
+                ChatScreen(route: ChatRoute(chatId: contact.chatId, title: contact.name, engineId: contact.engineId,
+                                            computerId: contact.nodeId),
                            service: service, canWrite: canWrite)
             } else if failed {
                 ContentUnavailableView("连不上这台电脑", systemImage: "wifi.slash",

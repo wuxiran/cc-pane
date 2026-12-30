@@ -122,8 +122,8 @@ struct SearchHitRow: View {
 
     @ViewBuilder private var trailing: some View {
         switch hit {
-        case .chat(let chat, _) where (chat.pendingPermissions ?? 0) > 0:
-            pendingCapsule(chat.pendingPermissions ?? 0)
+        case .chat(let chat, _) where (chat.pendingTotal) > 0:
+            pendingCapsule(chat.pendingTotal)
         case .bot(let bot, _, _) where bot.pendingPermissions > 0:
             pendingCapsule(bot.pendingPermissions)
         case .terminal(let card, _, _):
@@ -134,7 +134,7 @@ struct SearchHitRow: View {
     }
 
     private func pendingCapsule(_ n: Int) -> some View {
-        Text("\(n) 待审批")
+        Text("\(n) 待处理")
             .font(.caption2.weight(.bold))
             .foregroundStyle(.white)
             .padding(.horizontal, 7)

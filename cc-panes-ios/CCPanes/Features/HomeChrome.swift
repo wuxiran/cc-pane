@@ -126,7 +126,7 @@ extension HomeStatus.Level {
 
 // MARK: - 底部状态条
 
-/// 连接状态 + 待审批。展开态一行：状态点 · 电脑 / 在线台数 · 线路或异常原因 · 待审批胶囊；
+/// 连接状态 + 待处理。展开态一行：状态点 · 电脑 / 在线台数 · 线路或异常原因 · 待处理胶囊；
 /// 收起态（tab 栏缩成小圆时与之并排）只保留点 + 标题 + 数字。
 struct HomeStatusBar: View {
     let context: HomeStatusContext
@@ -190,7 +190,7 @@ private struct StatusBarContent: View {
         } else if status.pending > 0 {
             HStack(spacing: 3) {
                 Image(systemName: "hand.raised.fill").imageScale(.small)
-                Text(compact ? "\(status.pending)" : "\(status.pending) 待审批").monospacedDigit()
+                Text(compact ? "\(status.pending)" : "\(status.pending) 待处理").monospacedDigit()
             }
             .font(.caption.weight(.bold))
             .foregroundStyle(.white)
@@ -207,7 +207,7 @@ private struct StatusBarContent: View {
 
     private var hint: String {
         if status.level == .warning { return "重新连接" }
-        return status.pending > 0 ? "前往第一条待审批" : "打开电脑列表"
+        return status.pending > 0 ? "前往第一条待处理" : "打开电脑列表"
     }
 }
 

@@ -188,8 +188,8 @@ struct ChatTabView: View {
 
     private var list: some View {
         let all = entries
-        let attention = all.filter { ($0.chat.pendingPermissions ?? 0) > 0 }
-        let active = (all.filter { ($0.chat.pendingPermissions ?? 0) == 0 }.map(ActiveRow.remote)
+        let attention = all.filter { $0.chat.pendingTotal > 0 }
+        let active = (all.filter { $0.chat.pendingTotal == 0 }.map(ActiveRow.remote)
             + local.chats.listItems.map(ActiveRow.local))
             .sorted { $0.date > $1.date }
         return List {
@@ -310,7 +310,7 @@ struct ChatSummaryRow: View {
     var computer: String?
 
     private var phase: AcpChatPhase { AcpChatPhase(chat.status) }
-    private var pending: Int { chat.pendingPermissions ?? 0 }
+    private var pending: Int { chat.pendingTotal }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -334,7 +334,7 @@ struct ChatSummaryRow: View {
                     Text(subtitle).lineLimit(1)
                     Spacer(minLength: 4)
                     if pending > 0 {
-                        Text("\(pending) 待审批")
+                        Text("\(pending) 待处理")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)

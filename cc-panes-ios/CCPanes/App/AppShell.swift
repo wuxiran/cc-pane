@@ -120,7 +120,7 @@ struct HomeScene<Home: View>: View {
 
 extension HomeScene {
     /// 取走待打开的通知目标：App 回到前台后，先关掉盖在上面的 sheet / 全屏页，等这台电脑连上、镜像拉到
-    /// （最多 `NotificationOpenGate.timeout`），再切到终端 tab 打开该会话；等不到也照样打开（终端页显示「连接中…」）。
+    /// （最多 `NotificationOpenGate.timeout`），再切到对应 tab 打开该会话（终端 / Agent 对话）；等不到也照样打开（终端页显示「连接中…」）。
     func openPendingNotification() {
         let notifier = SessionNotifier.shared
         guard let target = notifier.pendingOpen, scenePhase == .active else { return }
@@ -138,7 +138,7 @@ extension HomeScene {
             }
             guard !Task.isCancelled else { return }
             router.sheet = nil
-            router.open(.terminal(notifier.route(for: target, hub: hub)))
+            router.open(notifier.route(for: target, hub: hub))
         }
     }
 
@@ -188,15 +188,14 @@ struct HomeStatusModel {
         return HomeStatus.make(entries, pending: pendingItems.count)
     }
 
-    /// 全部待审批（对话含 Bot 对话）——与搜索 tab 空查询的「需要你处理」同口径（不含终端等待输入）。
-    var pendingItems: [HomeDestination] {
-        UnifiedSearch.suggestions(SearchCorpus.build(hub))
-            .flatMap(\.hits)
-            .filter { if case .terminal = $0 { false } else { true } }
-            .map(\.destination)
+    /// 全部等你处理的：就是搜索 tab 空查询的「需要你处理」（对话审批 / 提问、Bot、等待输入的终端），两处数字一致。
+    var pendingItems: [HomeDestination] { Self.pendingItems(SearchCorpus.build(hub)) }
+
+    static func pendingItems(_ corpus: UnifiedSearch.Corpus) -> [HomeDestination] {
+        UnifiedSearch.suggestions(corpus).flatMap(\.hits).map(\.destination)
     }
 
-    /// 状态条点按：异常 → 重连（令牌失效 / 需登录 → 打开电脑面板）；有待审批 → 跳到第一条；否则打开电脑面板。
+    /// 状态条点按：异常 → 重连（令牌失效 / 需登录 → 打开电脑面板）；有待处理 → 跳到第一条；否则打开电脑面板。
     func tapped() {
         if status.level == .warning, let bad = hub.troubled.first {
             if bad.status == .unauthorized || bad.status == .needsLogin {

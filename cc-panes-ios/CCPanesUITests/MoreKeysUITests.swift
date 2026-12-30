@@ -27,7 +27,7 @@ final class MoreKeysUITests: XCTestCase {
         let chip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control 已锁定'")).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 5), "⌃ 锁定标记")
         // 键盘上敲 c：发 ⌃C，不进输入框
-        let field = app.textFields.firstMatch
+        let field = app.descendants(matching: .any)["terminal-input"].firstMatch
         field.tap()
         field.typeText("c")
         XCTAssertFalse(chip.exists, "用掉后自动解锁")

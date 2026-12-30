@@ -23,11 +23,15 @@ struct AcpChatSummary: Decodable, Identifiable, Sendable, Hashable {
     var updatedAt: Int64?
     /// 待审批数（tab 与行尾角标）。
     var pendingPermissions: Int?
+    /// 等回答的提问数（与审批分开计；旧版电脑端没有）。
+    var pendingQuestions: Int?
     /// Bot 对话（`chatId = bot-{id}`）对应的 Bot id。
     var botId: String?
 
     var id: String { chatId }
     var isMobile: Bool { origin == "mobile" }
+    /// 等你处理的总数：审批 + 提问。
+    var pendingTotal: Int { (pendingPermissions ?? 0) + (pendingQuestions ?? 0) }
     var isBot: Bool { origin == "bot" || botId != nil || chatId.hasPrefix("bot-") }
     var displayTitle: String {
         if let title, !title.isEmpty { return title }

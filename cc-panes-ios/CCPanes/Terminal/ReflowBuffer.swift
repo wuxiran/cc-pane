@@ -451,6 +451,13 @@ final class ReflowCache {
 enum ReflowText {
     static let ruleCharacters: Set<Character> = Set("─━═╌╍┄┅┈┉-_=~│┃║╭╮╰╯┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬▔▁ ")
 
+    /// 靠列对齐的行（表格、框线、两列以上用空白隔开的输出）。行首的缩进和边框不算：
+    /// Claude 的确认框每行都以 `│` 开头，里面是正文。
+    static func isColumnar(_ plain: String) -> Bool {
+        let body = plain.trimmingCharacters(in: CharacterSet(charactersIn: " \u{a0}│┃║|"))
+        return body.contains("   ") || body.unicodeScalars.contains { (0x2500...0x257F).contains($0.value) }
+    }
+
     /// 至少 8 个非空字符且全是框线字符。
     static func isRule(_ plain: String) -> Bool {
         var count = 0

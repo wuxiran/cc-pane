@@ -10,6 +10,9 @@ import UniformTypeIdentifiers
 struct ChatComposer: View {
     let session: AcpChatSession
     @Binding var draft: String
+    /// 附件草稿存在哪个会话名下（`ComposerDraftStore`）。
+    let draftKey: String
+    @State private var restored = false
     @FocusState private var focused: Bool
     @State private var attachments: [ComposerAttachment] = []
     @State private var pickerFilter: PHPickerFilter?
@@ -90,6 +93,8 @@ struct ChatComposer: View {
         .photosPicker(isPresented: pickerPresented, selection: $pickerItems,
                       maxSelectionCount: max(1, remainingSlots),
                       matching: pickerFilter ?? .images, preferredItemEncoding: .compatible)
+        .task { await restoreAttachments() }
+        .onChange(of: attachments.map(\.id)) { old, ids in rememberAttachments(old: old, ids: ids) }
         #if DEBUG
         .task { await debugSampleAttachments() }
         #endif
@@ -220,6 +225,31 @@ struct ChatComposer: View {
         Task {
             try? await Task.sleep(for: .milliseconds(350))
             pickerFilter = filter
+        }
+    }
+
+    /// 上次没发出去的图片放回来（原始数据没存下的跳过）。
+    private func restoreAttachments() async {
+        guard !restored else { return }
+        let store = ComposerDraftStore.shared
+        var saved: [ComposerAttachment] = []
+        for item in store.draft(draftKey).items {
+            guard let data = store.blob(draftKey, item.id), var made = await ComposerAttachment.make(data: data) else { continue }
+            made.id = item.id
+            saved.append(made)
+        }
+        restored = true
+        attachments = saved + attachments
+        rememberAttachments(old: saved.map(\.id), ids: attachments.map(\.id))
+    }
+
+    private func rememberAttachments(old: [UUID], ids: [UUID]) {
+        guard restored else { return } // 还没读完旧附件：先别用当前的空列表盖掉
+        let store = ComposerDraftStore.shared
+        store.setItems(draftKey, ids.map { ComposerDraft.Item(id: $0, hasBlob: true) })
+        for item in attachments where !old.contains(item.id) {
+            let image = item.image
+            store.saveBlob(draftKey, id: item.id) { image.jpegData(compressionQuality: 0.9) }
         }
     }
 

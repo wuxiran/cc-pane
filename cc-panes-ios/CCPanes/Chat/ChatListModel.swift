@@ -21,9 +21,9 @@ final class ChatListModel {
     init(service: any AcpService) { self.service = service }
 
     /// 待审批总数。
-    var pendingTotal: Int { chats.reduce(0) { $0 + ($1.pendingPermissions ?? 0) } }
+    var pendingTotal: Int { chats.reduce(0) { $0 + $1.pendingTotal } }
     /// 非 Bot 对话的待审批数（「对话」tab 角标；Bot 的算在「通讯录」）。
-    var pendingNonBot: Int { chats.filter { !$0.isBot }.reduce(0) { $0 + ($1.pendingPermissions ?? 0) } }
+    var pendingNonBot: Int { chats.filter { !$0.isBot }.reduce(0) { $0 + $1.pendingTotal } }
 
     /// 历史中去掉正在跑的（同 acpSessionId）。
     var visibleHistory: [AcpHistoryEntry] {
