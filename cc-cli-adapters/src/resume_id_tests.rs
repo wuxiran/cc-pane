@@ -91,3 +91,15 @@ fn unknown_runtime_is_never_supported() {
     assert!(!ResumeIdRuntimes::LOCAL_AND_WSL.supports("ssh"));
     assert!(!ResumeIdRuntimes::LOCAL_AND_WSL.supports("container"));
 }
+
+#[test]
+fn only_claude_needs_its_transcript_in_the_config_dir() {
+    let needing: Vec<String> = crate::builtin_registry()
+        .list_tools()
+        .into_iter()
+        .map(|tool| tool.id.clone())
+        .filter(|id| resume_needs_local_transcript_for(id))
+        .collect();
+    assert_eq!(needing, ["claude"]);
+    assert!(!resume_needs_local_transcript_for("unknown"));
+}

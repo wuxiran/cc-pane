@@ -55,7 +55,8 @@ mod project_skill_leases;
 pub mod project_skills;
 mod resume_id;
 pub use resume_id::{
-    resume_id_strategy_for, ResumeIdRuntimes, ResumeIdStrategy, SessionScan, SessionStore,
+    resume_id_strategy_for, resume_needs_local_transcript_for, ResumeIdRuntimes, ResumeIdStrategy,
+    SessionScan, SessionStore,
 };
 pub mod skill_mounts;
 
@@ -133,7 +134,7 @@ pub use launch_options::{
     CODEX_LOW_SPEC_OPTION, HOOK_BINARY_OPTION, LAUNCH_CWD_OPTION,
     MANAGED_PROVIDER_CUSTOM_ENV_OPTION, MANAGED_PROVIDER_ENV_OPTION, MODEL_ID_OPTION,
     NATIVE_CLAUDE_SETTINGS_OPTION, NATIVE_CODEX_CONFIG_OPTION, PROJECT_HOOKS_SYNC_OPTION,
-    REGISTERED_ROOTS_OPTION, SESSION_HOME_OPTION,
+    REGISTERED_ROOTS_OPTION, RESUME_TRANSCRIPT_HINT_OPTION, SESSION_HOME_OPTION,
 };
 pub use link_target::resolve_link_target;
 pub use npm_shim::rewrite_windows_npm_shim;

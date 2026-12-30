@@ -84,6 +84,11 @@ impl Default for ClaudeAdapter {
 }
 
 impl CliToolAdapter for ClaudeAdapter {
+    /// `--resume <id>` 只找 `$CLAUDE_CONFIG_DIR/projects/*/<id>.jsonl`，没有就报 `No conversation found`。
+    fn resume_needs_local_transcript(&self) -> bool {
+        true
+    }
+
     fn descriptor(&self) -> &'static CliDescriptor {
         &DESCRIPTOR
     }
