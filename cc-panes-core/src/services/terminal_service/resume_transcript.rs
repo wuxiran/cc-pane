@@ -1,7 +1,7 @@
 //! 本机 Claude resume 前的 transcript 对齐。
 //!
 //! Claude 只在它自己的配置目录（`CLAUDE_CONFIG_DIR`，没设则 `~/.claude`）里按 id 找会话。
-//! 会话若是另一个启动器建的（`rec`、`qlaude` 等包装器各用各的配置目录），换启动器之后
+//! 会话若是另一个启动器建的（各用各的配置目录），换启动器之后
 //! 直接 `--resume` 就报 `No conversation found`，前端随即把 resume id 当死 id 撤掉——对话
 //! 其实还在磁盘上。启动前把最新的 transcript 复制进这次真正会读的目录，就能接上。
 

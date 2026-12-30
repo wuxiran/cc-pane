@@ -116,15 +116,16 @@ fn summarize_terminal_input(data: &str) -> serde_json::Value {
 /// 本机 Claude resume：把会话索引记下的 transcript 位置随请求带给后端。
 ///
 /// 后端（daemon）没有会话索引，只认识进程环境、`~/.claude` 与已登记的账号目录；会话若是
-/// 别的启动器建的（如 `rec` 的账号目录，索引靠 hook 学到），没有这个提示就找不到原件，
+/// 别的启动器建的（用自己的账号目录，索引靠 hook 学到），没有这个提示就找不到原件，
 /// 换启动器后 `--resume` 报 `No conversation found`。
 fn attach_resume_transcript_hint(
     request: &mut CreateSessionRequest,
     session_index: &cc_panes_core::services::SessionIndexService,
 ) {
+    let cli_tool = request.effective_cli_tool();
     if request.ssh.is_some()
         || request.wsl.is_some()
-        || request.effective_cli_tool() != cc_panes_core::models::CliTool::Claude
+        || !cc_cli_adapters::resume_needs_local_transcript_for(cli_tool.as_id())
     {
         return;
     }
@@ -140,7 +141,7 @@ fn attach_resume_transcript_hint(
     let file_path = match session_index.lookup_sessions(std::slice::from_ref(&resume_id)) {
         Ok(entries) => entries
             .into_iter()
-            .find(|entry| entry.session_id == resume_id && entry.cli_tool == "claude")
+            .find(|entry| entry.session_id == resume_id && entry.cli_tool == cli_tool.as_id())
             .map(|entry| entry.file_path)
             .filter(|path| !path.trim().is_empty()),
         Err(error) => {

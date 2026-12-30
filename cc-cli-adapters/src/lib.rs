@@ -55,7 +55,8 @@ mod project_skill_leases;
 pub mod project_skills;
 mod resume_id;
 pub use resume_id::{
-    resume_id_strategy_for, ResumeIdRuntimes, ResumeIdStrategy, SessionScan, SessionStore,
+    resume_id_strategy_for, resume_needs_local_transcript_for, ResumeIdRuntimes, ResumeIdStrategy,
+    SessionScan, SessionStore,
 };
 pub mod skill_mounts;
 

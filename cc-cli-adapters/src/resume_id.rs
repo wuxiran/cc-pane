@@ -133,6 +133,14 @@ pub fn resume_id_strategy_for(cli_id: &str) -> ResumeIdStrategy {
         })
 }
 
+/// 按 CLI id 查 [`CliToolAdapter::resume_needs_local_transcript`](crate::CliToolAdapter::resume_needs_local_transcript)；
+/// 未注册的 id 为 `false`。
+pub fn resume_needs_local_transcript_for(cli_id: &str) -> bool {
+    crate::builtin_registry()
+        .get(cli_id)
+        .is_some_and(|adapter| adapter.resume_needs_local_transcript())
+}
+
 #[cfg(test)]
 #[path = "resume_id_tests.rs"]
 mod tests;

@@ -823,7 +823,7 @@ impl TerminalService {
             env_vars.extend(result.env_inject);
             // 用户填的环境变量（供应商 + 账号两层）优先于适配器自动注入的同名变量。
             env_vars.extend(provider_custom_vars.clone());
-            if cli_tool == CliTool::Claude {
+            if cc_cli_adapters::resume_needs_local_transcript_for(cli_tool.as_id()) {
                 if let Some(resume_id) = resume_id.map(str::trim).filter(|id| !id.is_empty()) {
                     self.align_claude_resume_transcript(
                         session_id,

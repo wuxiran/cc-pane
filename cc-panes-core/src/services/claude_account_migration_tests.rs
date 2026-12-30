@@ -140,12 +140,12 @@ mod ensure_resume {
             .unwrap();
     }
 
-    /// 实测场景：会话是 `rec`（账号目录）建的，启动器换成读 `~/.claude` 的 `qlaude` 后 resume。
+    /// 实测场景：会话建在账号目录里，启动器换成读 `~/.claude` 的之后 resume。
     #[test]
     fn copies_from_hint_when_target_lacks_it() {
         let home = tempfile::tempdir().unwrap();
-        let rec = home.path().join(".rec/claude/accounts/org/config");
-        let source = transcript(&rec, PROJ);
+        let account = home.path().join("accounts/org/config");
+        let source = transcript(&account, PROJ);
         write(&source, "{\"a\":1}\n");
         write(&source.with_file_name(ID).join("subagents/x.jsonl"), "{}\n");
         let target = home.path().join(".claude");
@@ -212,7 +212,33 @@ mod ensure_resume {
         let out = ensure_resume_transcript(ID, &target, Some(&source), &[]);
 
         assert_eq!(out.status, TranscriptMigrationStatus::Copied);
-        assert_eq!(fs::read_to_string(stale).unwrap(), "continued elsewhere\n");
+        assert_eq!(fs::read_to_string(&stale).unwrap(), "continued elsewhere\n");
+        assert_eq!(backups(&stale), ["stale\n"], "diverged copy is kept");
+    }
+
+    #[test]
+    fn plain_continuation_needs_no_backup() {
+        let home = tempfile::tempdir().unwrap();
+        let other = home.path().join("other");
+        write(&transcript(&other, PROJ), "one\ntwo\n");
+        let target = home.path().join(".claude");
+        let stale = transcript(&target, PROJ);
+        write(&stale, "one\n");
+        age(&stale, 3600);
+
+        ensure_resume_transcript(ID, &target, None, &[other.join("projects")]);
+
+        assert_eq!(fs::read_to_string(&stale).unwrap(), "one\ntwo\n");
+        assert!(backups(&stale).is_empty());
+    }
+
+    fn backups(path: &Path) -> Vec<String> {
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".jsonl.bak-"))
+            .map(|entry| fs::read_to_string(entry.path()).unwrap())
+            .collect()
     }
 
     #[test]

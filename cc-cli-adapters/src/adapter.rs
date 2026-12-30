@@ -152,6 +152,12 @@ pub trait CliToolAdapter: Send + Sync {
         }
     }
 
+    /// 恢复会话时只在自己的配置目录里按 id 找记录：换了配置目录就找不到原对话，
+    /// 启动前要先把记录复制过去。没核实过的 CLI 返回 `false`。
+    fn resume_needs_local_transcript(&self) -> bool {
+        false
+    }
+
     /// 是否会替用户信任「已登记的目录」。为 false 时调用方不必收集登记信息。
     fn trusts_registered_directories(&self) -> bool {
         false

@@ -105,6 +105,19 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// 两份都续写过时，较旧的 `target` 里有 `source` 没有的内容，直接覆盖会丢：先另存一份。
+/// `source` 只是在 `target` 后面接着写的，不用备份。
+fn backup_diverged(target: &Path, source: &Path) -> io::Result<()> {
+    if !target.is_file() || fs::read(source)?.starts_with(&fs::read(target)?) {
+        return Ok(());
+    }
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    fs::copy(target, target.with_extension(format!("jsonl.bak-{millis}")))?;
+    Ok(())
+}
+
 /// 把 `source`（`<projects>/<proj>/<uuid>.jsonl`）及同名子目录复制到 `target_projects/<proj>/`。
 fn copy_transcript(source: &Path, target_projects: &Path) -> io::Result<bool> {
     let project_dir_name = source.parent().and_then(Path::file_name).ok_or_else(|| {
@@ -120,6 +133,7 @@ fn copy_transcript(source: &Path, target_projects: &Path) -> io::Result<bool> {
         (Some(dst_time), Some(src_time)) if dst_time >= src_time => false,
         _ => {
             fs::create_dir_all(&target_dir)?;
+            backup_diverged(&target, source)?;
             fs::copy(source, &target)?;
             true
         }
@@ -253,8 +267,8 @@ fn validated_hint(hint: &Path, resume_id: &str) -> Option<PathBuf> {
 /// `--resume` 前调用：保证 `target_config_dir`（这次启动的 Claude 真正读的配置目录）下有
 /// 这个会话最新的 transcript。
 ///
-/// Claude 只在自己的配置目录里找会话，而同一个会话可能是别的启动器（`rec` / `qlaude` /
-/// 其它包装器各自用不同的 `CLAUDE_CONFIG_DIR`）建的；换了启动器之后直接 resume 就是
+/// Claude 只在自己的配置目录里找会话，而同一个会话可能是别的启动器（各自用
+/// 不同的 `CLAUDE_CONFIG_DIR`）建的；换了启动器之后直接 resume 就是
 /// `No conversation found`。这里在已知位置（`extra_roots` + 会话索引给的 `hint`）里找出最新
 /// 的一份，比目标里的新就复制过去。只复制不移动。
 pub fn ensure_resume_transcript(

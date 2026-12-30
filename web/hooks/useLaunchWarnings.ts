@@ -36,8 +36,7 @@ export function isResumeTargetMissing(matchedPattern?: string): boolean {
  *   leaf.launchFailure（持久化）并给出一行修复命令（`fixHint`）。
  * - `mcpNotInjected`：从项目文件读 MCP 的 CLI 启动目录不是已登记的项目 / 工作空间根
  *   （或是 `$HOME` / `/`），CC-Panes 拒绝往那里写配置，本次会话没有 MCP（`reason` 为原因代码）。
- * - `resumeTranscriptCopied`：Claude 恢复目标的 transcript 在别的配置目录（换过启动器，如
- *   rec → qlaude），后端已复制到这次启动会读的目录，resume 能接上原对话。只做提示。
+ * - `resumeTranscriptCopied`：Claude 恢复目标的 transcript 在别的配置目录（换过启动器），后端已复制到这次启动会读的目录，resume 能接上原对话。只做提示。
  * - `skillsNotMounted`：CLI 没有按会话的技能参数（Grok 1.0.x 顶层不再认 `--plugin-dir`），只能
  *   把技能链接进启动目录，而这次写不了（启动目录未登记等），本次会话没挂 CC-Panes 技能。
  */
