@@ -387,6 +387,7 @@ pub(crate) fn invoke_handler(
         get_log_dir,
         get_notification_preferences,
         set_notification_snooze,
+        set_notification_mute,
         set_layout_notification_sound,
         import_notification_sound,
         get_notification_sound_path,

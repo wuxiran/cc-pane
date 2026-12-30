@@ -66,6 +66,11 @@ export default function NotificationCenter({ onOpenTerminal }: { onOpenTerminal?
     window.addEventListener("resize", refit);
     return () => window.removeEventListener("resize", refit);
   }, [historyOpen]);
+  // 开始静音（不论从面板、卡片窗口还是托盘）：主窗口里已经弹着的卡片也一并收起，仍留在历史里
+  const mutedUntil = preferences.globalPauseUntil;
+  useEffect(() => {
+    if (mutedUntil && mutedUntil > Date.now()) useNotificationStore.setState({ activeToastIds: [] });
+  }, [mutedUntil]);
   const preferencesReady = useNotificationPreferencesStore(s => s.ready);
   useEffect(() => {
     let stopped = false; let unlisten: (() => void) | null = null;

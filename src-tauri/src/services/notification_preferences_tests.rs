@@ -86,3 +86,20 @@ fn sound_muted_round_trips_and_defaults_off_for_legacy_files() {
     // 静音不抑制系统通知判定（snoozed 只反映暂停/ Snooze）
     assert!(!loaded.snoozed(Some("session-a"), now_ms()));
 }
+
+#[test]
+fn mute_until_expires_and_rejects_bad_deadlines() {
+    let root = tempfile::tempdir().unwrap();
+    let service = NotificationPreferenceService::new(root.path().into());
+    let until = now_ms() + 30 * 60_000;
+    service.mute_until(Some(until)).unwrap();
+    assert!(service.snoozed(Some("session-a"), until - 1));
+    assert!(!service.snoozed(Some("session-a"), until));
+
+    assert!(service.mute_until(Some(0)).is_err());
+    assert!(service.mute_until(Some(u64::MAX)).is_err());
+    assert_eq!(service.get().global_pause_until, Some(until));
+
+    service.mute_until(None).unwrap();
+    assert!(!service.snoozed(None, now_ms()));
+}

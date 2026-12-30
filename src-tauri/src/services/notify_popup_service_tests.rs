@@ -246,3 +246,13 @@ fn pending_pop_out_roundtrip() {
     );
     assert!(service.take_pending_pop_out("b").is_none());
 }
+
+#[test]
+fn clear_drops_cards_and_pending_pop_outs() {
+    let service = NotifyPopupService::new();
+    service.upsert(card("a", "s1"));
+    service.push_pending_pop_out(card("b", "s2"));
+    service.clear();
+    assert!(service.is_empty());
+    assert!(service.take_pending_pop_out("b").is_none());
+}
