@@ -4,11 +4,14 @@
 // 来自主窗口推来的会话目录（与侧栏、任务球同一套命名）。窗口尺寸跟随内容高度，由这里
 // 量出后报给后端，后端负责贴角定位。窗口本身不抢焦点：用户点进回复框时才成为 key window。
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BellOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { listenCCChan } from "@/ccchan/listen";
 import type { SessionDirectoryEntry, SessionDirectoryPayload } from "@/ccchan/types";
 import { SESSION_DIRECTORY_EVENT } from "@/ccchan/usePetSessions";
+import { MuteDurationPicker } from "@/components/notifications/NotificationMuteControls";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { notificationPreferencesService } from "@/services/notificationPreferencesService";
 import {
   NOTIFY_POPUP_CARDS_EVENT,
   notifyPopupService,
@@ -107,6 +110,34 @@ function useCardPrompts(
   return prompts;
 }
 
+/** 静音入口：选好时长后后端清空卡片并销毁本窗口，所以成功后不用再处理界面。 */
+function PopupMuteBar() {
+  const { t } = useTranslation("notifications");
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="self-end rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-bg)] px-3 py-1.5 text-[length:var(--text-small)] shadow-lg">
+      <button
+        type="button"
+        aria-expanded={open}
+        className="ml-auto flex items-center gap-1 text-[var(--app-text-secondary)] hover:text-[var(--app-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <BellOff aria-hidden="true" size={12} />
+        {t("mute.title")}
+      </button>
+      {open && (
+        <div className="mt-1.5">
+          <MuteDurationPicker
+            onMute={async (until) => {
+              await notificationPreferencesService.setMute(until);
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function NotifyPopupApp() {
   const { t } = useTranslation("notifications");
   const cards = useCards();
@@ -156,6 +187,7 @@ export default function NotifyPopupApp() {
             </button>
           </div>
         )}
+        {visible.length > 0 && <PopupMuteBar />}
       </div>
     </TooltipProvider>
   );

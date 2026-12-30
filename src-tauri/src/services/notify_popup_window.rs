@@ -9,14 +9,19 @@
 //!   `makeKeyAndOrderFront`，会把正在终端里打字的焦点抢走）。新卡到来只推数据 + 改尺寸。
 //! - **被遮挡的 WKWebView 不绘制**：窗口是置顶浮层，建出来就在最前面，不会被遮挡，
 //!   因此不需要像普通后台建窗那样补 `set_focus`。
+//! - **默认只待在主窗口所在的桌面**：用户在别的桌面（Space）时卡片先留在队列里，切回来
+//!   再建窗（`on_active_space_changed`）；屏幕也跟主窗口，不跟光标。设置里的
+//!   `popup_follow_desktop` 恢复「在哪个桌面都弹」。macOS 的部分在 `notify_popup_macos.rs`。
 //! - 所有建窗 / 销毁都在 `spawn_blocking` 里做：同步命令跑在主线程上，在主线程同步建
 //!   WebView2 会死锁（见 `create_popup_terminal_window` 的注释）。
 
+use super::notification_preferences::{now_ms, NotificationPreferenceService};
 use super::notify_popup_service::{
     NotifyPopupService, PopupCard, PopupCategory, WatchEntry, WorkArea,
     NOTIFY_POPUP_AUTO_POP_OUT_EVENT, NOTIFY_POPUP_CARDS_EVENT, NOTIFY_POPUP_CLOSED_EVENT,
     NOTIFY_POPUP_DISMISSED_EVENT, NOTIFY_POPUP_LABEL,
 };
+use crate::services::SettingsService;
 use std::sync::Arc;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
@@ -153,14 +158,62 @@ fn window_focused(app: &AppHandle, label: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 入队一张卡并刷新窗口（必要时建窗）。
+/// 入队一张卡并刷新窗口（必要时建窗）。静音期间不入队：「弹出终端」回执失败 / 超时的
+/// 回退不经过投递决策，要在这里再挡一次。
 pub fn present_card(app: &AppHandle, card: PopupCard) {
     let Some(service) = service(app) else {
         return;
     };
+    if is_muted(app, &card.session_id) {
+        return;
+    }
     let replaced = service.upsert(card.clone());
     announce_dismissed(app, replaced);
     schedule_sync(app, Some(card));
+}
+
+fn is_muted(app: &AppHandle, session_id: &str) -> bool {
+    app.try_state::<Arc<NotificationPreferenceService>>()
+        .is_some_and(|prefs| prefs.snoozed(Some(session_id), now_ms()))
+}
+
+/// 开始静音：立刻收走屏幕上的卡片。它们仍是未读，留在通知历史里。
+pub fn clear_cards(app: &AppHandle) {
+    let Some(service) = service(app) else {
+        return;
+    };
+    service.clear();
+    schedule_sync(app, None);
+}
+
+/// 用户切换了桌面：之前因为不在主窗口所在桌面而攒着的卡片，此刻可能可以显示了。
+#[cfg(target_os = "macos")]
+pub fn on_active_space_changed(app: &AppHandle) {
+    let waiting = service(app).is_some_and(|service| !service.is_empty());
+    if waiting && app.get_webview_window(NOTIFY_POPUP_LABEL).is_none() {
+        schedule_sync(app, None);
+    }
+}
+
+fn follows_desktop(app: &AppHandle) -> bool {
+    app.try_state::<Arc<SettingsService>>()
+        .is_some_and(|settings| settings.get_settings().notification.popup_follow_desktop)
+}
+
+/// 主窗口在另一个桌面上时先不建窗。主窗口收进托盘 / 最小化时没有「所在桌面」，照常显示。
+fn should_hold(follow_desktop: bool, main_on_other_desktop: impl FnOnce() -> bool) -> bool {
+    !follow_desktop && main_on_other_desktop()
+}
+
+fn main_on_other_desktop(app: &AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    return super::notify_popup_macos::main_on_other_space(app);
+    // Windows 虚拟桌面 / Linux 工作区没有接入判断：按「就在当前桌面」处理。
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        false
+    }
 }
 
 /// 「完成时直接弹出终端」：请主窗口弹出该会话的标签；主窗口回执失败（或根本发不出去）
@@ -257,7 +310,10 @@ pub fn resize(app: &AppHandle, content_height: f64) {
     let Some(window) = app.get_webview_window(NOTIFY_POPUP_LABEL) else {
         return;
     };
-    let Some(area) = service.work_area().or_else(|| pick_work_area(app)) else {
+    let Some(area) = service
+        .work_area()
+        .or_else(|| pick_work_area(app, follows_desktop(app)))
+    else {
         return;
     };
     apply_geometry(
@@ -276,12 +332,16 @@ fn apply_geometry(window: &WebviewWindow, geometry: PopupGeometry) {
     }
 }
 
-/// 建窗那一刻光标所在的屏（用户注意力所在），退而求其次主窗口所在屏、主屏。
-fn pick_work_area(app: &AppHandle) -> Option<WorkArea> {
-    let monitor = app
-        .cursor_position()
-        .ok()
-        .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten())
+/// 主窗口所在的屏；`follow_desktop` 时改用建窗那一刻光标所在的屏。都拿不到用主屏。
+fn pick_work_area(app: &AppHandle, follow_desktop: bool) -> Option<WorkArea> {
+    let cursor_monitor = || {
+        app.cursor_position()
+            .ok()
+            .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten())
+    };
+    let monitor = follow_desktop
+        .then(cursor_monitor)
+        .flatten()
         .or_else(|| {
             app.get_webview_window("main")
                 .and_then(|window| window.current_monitor().ok().flatten())
@@ -334,15 +394,24 @@ fn sync_window(app: &AppHandle, fallback: Option<PopupCard>) {
         }
         return;
     }
-    let area = pick_work_area(app);
+    let follow_desktop = follows_desktop(app);
+    if should_hold(follow_desktop, || main_on_other_desktop(app)) {
+        debug!("notify-popup: main window is on another desktop; holding cards");
+        return;
+    }
+    let area = pick_work_area(app, follow_desktop);
     service.set_work_area(area);
     let height = service.content_height().unwrap_or(INITIAL_HEIGHT);
     let geometry = area.map(|area| popup_geometry(area, height, default_anchor()));
-    match build_window(app, geometry, area.map(|a| a.scale)) {
+    match build_window(app, geometry, area.map(|a| a.scale), follow_desktop) {
         // 窗口挂载后自己拉全量卡片（get_notify_popup_cards），这里不必推。
         Ok(window) => {
             if let Some(geometry) = geometry {
                 apply_geometry(&window, geometry);
+            }
+            #[cfg(target_os = "macos")]
+            if !follow_desktop {
+                super::notify_popup_macos::pin_to_space_and_show(&window);
             }
         }
         Err(error) => {
@@ -359,7 +428,10 @@ fn build_window(
     app: &AppHandle,
     geometry: Option<PopupGeometry>,
     scale: Option<f64>,
+    follow_desktop: bool,
 ) -> tauri::Result<WebviewWindow> {
+    // macOS 上固定在一个桌面的窗口要先设好 Space 行为再显示，由 pin_to_space_and_show 显示。
+    let visible = follow_desktop || !cfg!(target_os = "macos");
     let mut builder = WebviewWindowBuilder::new(
         app,
         NOTIFY_POPUP_LABEL,
@@ -377,13 +449,13 @@ fn build_window(
     .initialization_script(TRANSPARENT_INIT_SCRIPT)
     .shadow(false)
     .always_on_top(true)
-    .visible_on_all_workspaces(true)
+    .visible_on_all_workspaces(follow_desktop)
     .skip_taskbar(true)
     // 第一下点击直接派发给网页（不只是激活窗口），按钮一点即响应。
     .accept_first_mouse(true)
     // 关键：建窗即可见但不获取焦点（见模块注释）。
     .focused(false)
-    .visible(true);
+    .visible(visible);
     if let (Some(geometry), Some(scale)) = (geometry, scale) {
         builder = builder.position(geometry.x as f64 / scale, geometry.y as f64 / scale);
     }

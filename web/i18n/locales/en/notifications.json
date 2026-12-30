@@ -157,6 +157,18 @@
   },
   "mcpArgsUnclosedQuote": "Close the unmatched quotation mark in arguments before saving.",
   "mcpArgsNul": "Arguments cannot contain a NUL character.",
+  "mute": {
+    "title": "Mute",
+    "description": "No popups or sounds from any session. Tasks keep running and alerts still go to the history.",
+    "minutes": "{{count}} min",
+    "hours": "{{count}} hr",
+    "customLabel": "Custom mute length in minutes",
+    "minutesUnit": "minutes",
+    "apply": "Mute",
+    "activeUntil": "Muted until {{time}}",
+    "activeIndefinite": "Muted until you turn alerts back on",
+    "resume": "Resume alerts"
+  },
   "notifyPopup": {
     "status": {
       "completed": "Task complete",

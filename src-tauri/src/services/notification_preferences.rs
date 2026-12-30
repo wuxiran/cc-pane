@@ -122,6 +122,15 @@ impl NotificationPreferenceService {
         })
     }
 
+    /// 面板里的「静音 N 分钟」：校验截止时间后走全局暂停。
+    pub fn mute_until(&self, until: Option<u64>) -> AppResult<NotificationPreferences> {
+        let now = now_ms();
+        if until.is_some_and(|value| value <= now || value > now.saturating_add(7 * 86_400_000)) {
+            return Err(AppError::from("mute must end within the next seven days"));
+        }
+        self.set_global_pause_until(until)
+    }
+
     pub fn set_sound_muted(&self, muted: bool) -> AppResult<NotificationPreferences> {
         self.update(|state| {
             state.sound_muted = muted;
