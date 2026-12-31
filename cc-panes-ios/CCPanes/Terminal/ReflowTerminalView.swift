@@ -156,7 +156,7 @@ struct ReflowTerminalView: View {
     private func restoreDraft() {
         let store = ComposerDraftStore.shared
         let saved = store.draft(draftKey)
-        if composer.text.isEmpty { composer.text = saved.text }
+        if composer.text.isEmpty { composer.text = saved.restorableText }
         guard attachments.isEmpty else { return }
         attachments = saved.items.compactMap { item in
             let icon = item.fileName.map { FileAttachment.icon(for: URL(fileURLWithPath: $0)) }

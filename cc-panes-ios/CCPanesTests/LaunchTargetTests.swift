@@ -24,10 +24,13 @@ final class LaunchTargetTests: XCTestCase {
         XCTAssertEqual(LaunchTarget(workspace: ws).localProjects.map(\.id), ["p"])
     }
 
-    func testWorkspaceWithNothingCannotLaunch() throws {
+    func testWorkspaceWithNothingCannotLaunch() async throws {
         let ws = try workspace(#"{"name":"empty","path":"  ","projects":[]}"#)
         XCTAssertNil(LaunchTarget(workspace: ws).request)
-        XCTAssertThrowsError(try LaunchTarget(workspace: ws).requireRequest(.claude))
+        do {
+            _ = try await LaunchTarget(workspace: ws).requireRequest(.claude, api: nil)
+            XCTFail("没有落点不能启动")
+        } catch { XCTAssertTrue(error is LaunchUnavailableError) }
     }
 
     func testProjectIsOptionalOverride() throws {

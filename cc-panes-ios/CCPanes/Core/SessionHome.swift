@@ -190,7 +190,8 @@ struct SessionHome: Equatable {
 
     private mutating func add(_ source: Source, book: SessionMarkBook, only: Set<String>?, now: Date) {
         let key = { (id: String) in SessionMarkBook.key(computerId: source.computerId, sessionId: id) }
-        let sessions = Self.sessions(source, book: book)
+        let masters = Set(source.orchestration.groups.compactMap { $0.master?.sessionId })
+        let sessions = Self.sessions(source, book: book, masters: masters)
             .filter { only?.contains($0.sessionId) ?? true }
         let byId = Dictionary(sessions.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
 
@@ -242,7 +243,7 @@ struct SessionHome: Equatable {
     }
 
     /// 一台电脑上在跑的全部会话；桌面标签里的对话和对话列表里的同一个对话只留一行。
-    static func sessions(_ source: Source, book: SessionMarkBook) -> [HomeSession] {
+    static func sessions(_ source: Source, book: SessionMarkBook, masters: Set<String> = []) -> [HomeSession] {
         let rowByLive = Dictionary(source.rows.compactMap { row in row.live.map { ($0.sessionId, row) } },
                                    uniquingKeysWith: { a, _ in a })
         let chatById = Dictionary(source.chats.map { ($0.chatId, $0) }, uniquingKeysWith: { a, _ in a })
@@ -274,8 +275,8 @@ struct SessionHome: Equatable {
                 pinned: book.isPinned(SessionMarkBook.key(computerId: source.computerId, sessionId: card.sessionId))))
         }
         for chat in source.chats where seen.insert(chat.chatId).inserted {
-            // Bot 平时在通讯录里；等你处理时才来首页
-            if chat.isBot, chat.pendingTotal == 0 { continue }
+            // Bot 平时在通讯录里；等你处理、或带着 worker 时才来首页
+            if chat.isBot, chat.pendingTotal == 0, !masters.contains(chat.chatId) { continue }
             if AcpChatPhase(chat.status) == .exited { continue }
             out.append(HomeSession(
                 computerId: source.computerId, kind: .chat(chat), title: chat.displayTitle,

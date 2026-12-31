@@ -15,7 +15,7 @@ struct LaunchProfilePicker: View {
         if options.contains(where: { $0.isDefault != true }) {
             Picker(title, selection: Binding(get: { valid(selection) }, set: { id in
                 selection = id
-                LaunchProfileChoice.set(id, computerId, cli, surface)
+                LaunchProfileChoice.set(id, computerId, cli, surface, name: options.first { $0.id == id }?.name)
             })) {
                 Text(fallbackLabel).tag(String?.none)
                 ForEach(options) { Text($0.name).tag(Optional($0.id)) }

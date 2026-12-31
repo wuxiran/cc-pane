@@ -39,7 +39,7 @@ struct HomeView: View {
             Tab("会话", systemImage: "bubble.left.and.text.bubble.right", value: HomeTab.sessions) {
                 SessionsTabView(hub: hub)
             }
-            .badge(hub.chatPending + hub.terminalBadge)
+            .badge(hub.chatPending + hub.chatUnread + hub.terminalBadge)
             Tab("工作空间", systemImage: "folder", value: HomeTab.workspace) {
                 WorkspaceTabView(hub: hub)
             }

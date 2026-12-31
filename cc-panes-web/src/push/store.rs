@@ -43,6 +43,18 @@ pub struct PushRegistration {
     /// 手机上报的关注范围（`/api/push/watch`）；旧版 App 没有 = 只推需要处理的（见 `policy::wants`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<PushWatch>,
+    /// App 登记时声明能处理的推送种类；没有这个字段 = 旧版 App。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+}
+
+/// 能打开 Agent 对话的推送（负载 `type: "chat"`）。
+pub const CAPABILITY_CHAT: &str = "chat";
+
+impl PushRegistration {
+    pub fn supports_chat(&self) -> bool {
+        self.capabilities.iter().any(|c| c == CAPABILITY_CHAT)
+    }
 }
 
 /// 校验 APNs 设备令牌：十六进制、长度合理（当前 64 位十六进制，Apple 说过可能变长）。

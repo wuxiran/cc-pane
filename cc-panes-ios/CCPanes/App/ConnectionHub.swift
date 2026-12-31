@@ -429,8 +429,8 @@ final class ConnectionHub {
     /// 镜像拉取成功：把这一轮的相位喂给会话标记（跑完 → 做完未读、稍后提醒到点、剪枝）。
     private func observeMarks(_ link: ComputerLink) {
         guard link.status.isOnline, let mirror = link.mirror, mirror.loaded, mirror.lastOutcome == .ok else { return }
-        let cards = mirror.state.groups.flatMap(\.cards)
-        marks.observe(computerId: link.id, cards: cards)
+        let cards = mirror.liveCards // 藏起来的也在首页上，标记要跟着留
+        marks.observe(computerId: link.id, cards: cards, chats: link.chats.flatMap { $0.loaded ? $0.chats : nil } ?? [])
         #if DEBUG
         if link.id == mocks.ownerId, mocks.mirror { marks.seedForDebug(computerId: link.id, cards: cards) }
         #endif
@@ -469,8 +469,13 @@ final class ConnectionHub {
     var terminalBadge: Int {
         let book = marks.book, now = Date.now
         return links.reduce(0) { sum, link in
-            sum + book.badgeCount(computerId: link.id, cards: link.mirror?.state.groups.flatMap(\.cards) ?? [], now: now)
+            sum + book.badgeCount(computerId: link.id, cards: link.mirror?.liveCards ?? [], now: now)
         }
+    }
+    /// 做完未看的 Agent 对话。
+    var chatUnread: Int {
+        let book = marks.book, now = Date.now
+        return links.reduce(0) { $0 + book.unreadChats(computerId: $1.id, chats: $1.chats?.chats ?? [], now: now) }
     }
 }
 

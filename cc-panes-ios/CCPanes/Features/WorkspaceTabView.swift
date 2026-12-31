@@ -96,7 +96,7 @@ struct WorkspaceTabView: View {
                             launching = nil
                             openCard(card, computerId: link.id)
                         }, loadProfiles: { (try? await link.api?.launchProfiles()) ?? [] }) { chosen, tool, resumeId in
-                let request = try chosen.requireRequest(tool, resumeId: resumeId)
+                let request = try await chosen.requireRequest(tool, resumeId: resumeId, api: link.api)
                 let id = try await mirror.launch(request, tool: tool, resumeId: resumeId)
                 launching = nil
                 push(TerminalRoute(sessionId: id, title: request.title, computerId: link.id))
@@ -438,7 +438,7 @@ struct WorkspaceTabView: View {
     @ViewBuilder private func quickItems(_ target: LaunchTarget, canWrite: Bool) -> some View {
         Section("在 \(target.title) 启动") {
             ForEach(CliTool.allCases) { tool in
-                Button(tool.label, systemImage: tool.systemImage) { quickLaunch(target, tool) }
+                Button(LaunchProfileChoice.quickLabel(tool, computerId: target.computerId), systemImage: tool.systemImage) { quickLaunch(target, tool) }
                     .disabled(!canWrite || target.request == nil)
             }
         }
@@ -449,7 +449,7 @@ struct WorkspaceTabView: View {
         Task {
             guard let mirror = hub.link(target.computerId)?.mirror else { return }
             do {
-                let request = try target.requireRequest(tool)
+                let request = try await target.requireRequest(tool, api: hub.link(target.computerId)?.api)
                 let id = try await mirror.launch(request, tool: tool)
                 push(TerminalRoute(sessionId: id, title: request.title, computerId: target.computerId))
             } catch APIError.forbidden {

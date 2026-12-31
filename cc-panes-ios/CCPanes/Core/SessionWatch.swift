@@ -95,15 +95,34 @@ struct SessionAlertContext: Equatable, Sendable {
 
 /// 手机端本地提醒的筛选 + 限流合并（口径同电脑端 `push/policy.rs`）：
 /// worker 冒泡到 master、只提醒关注的会话、`cooldown` 内最多一条、多条合成「N 个会话有更新」。
+/// 例外：Agent 对话停下来等你时 agent 一直卡着，只隔 `blockedCooldown`。攒着的对话提醒发之前再看一眼还在不在等。
 struct LocalAlertPolicy: Sendable {
     static let cooldown: TimeInterval = 120
+    static let blockedCooldown: TimeInterval = 15
+    /// 攒了这么久还没发出去（App 在后台被挂起过）就不发了：几小时前的事不补报。
+    static let pendingTTL: TimeInterval = 180
+
+    private struct Pending: Sendable {
+        var alert: SessionAlert
+        var at: Date
+        var blockedChat: Bool { alert.chat != nil && alert.kind == .waiting }
+    }
 
     private var lastPosted: Date?
-    private var pending: [SessionAlert] = []
+    private var lastBlocked: Date?
+    private var pending: [Pending] = []
 
     /// 一轮观测得出的提醒 → 这一轮该发的（最多一条）。
+    /// `waitingChats` = 电脑 id → 此刻还在等你的对话 id；没有这台电脑 = 对话列表没拉到，不复核。
+    /// 只复核对话：待处理数是准的；终端的「等输入」会和空闲来回抖，复核会把还在等的提醒丢掉。
     mutating func process(_ alerts: [SessionAlert], context: [String: SessionAlertContext], book: SessionWatchBook,
-                          favorites: Set<String>, viewing: Set<String>, now: Date) -> [SessionAlert] {
+                          favorites: Set<String>, viewing: Set<String>, waitingChats: [String: Set<String>] = [:],
+                          now: Date) -> [SessionAlert] {
+        pending.removeAll { item in
+            if now.timeIntervalSince(item.at) > Self.pendingTTL { return true }
+            guard item.blockedChat, let waiting = waitingChats[item.alert.computerId] else { return false }
+            return !waiting.contains(item.alert.sessionId)
+        }
         for alert in alerts {
             guard let routed = Self.route(alert, context: context[alert.computerId] ?? SessionAlertContext()) else {
                 continue
@@ -121,12 +140,20 @@ struct LocalAlertPolicy: Sendable {
                                          favorites: favorites, now: now) {
                 continue
             }
-            pending.append(routed)
+            pending.append(Pending(alert: routed, at: now))
         }
         guard !pending.isEmpty else { return [] }
-        if let lastPosted, now.timeIntervalSince(lastPosted) < Self.cooldown { return [] }
+        if let lastPosted, now.timeIntervalSince(lastPosted) < Self.cooldown {
+            // 整体还在冷却：只放行等着你的对话，其余继续攒
+            let blocked = pending.filter(\.blockedChat)
+            guard !blocked.isEmpty, now.timeIntervalSince(lastBlocked ?? lastPosted) >= Self.blockedCooldown else { return [] }
+            lastBlocked = now
+            pending.removeAll(where: \.blockedChat)
+            return [Self.merge(blocked.map(\.alert))]
+        }
         lastPosted = now
-        let merged = Self.merge(pending)
+        lastBlocked = now
+        let merged = Self.merge(pending.map(\.alert))
         pending = []
         return [merged]
     }

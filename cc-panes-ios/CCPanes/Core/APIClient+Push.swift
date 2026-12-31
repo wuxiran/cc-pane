@@ -14,6 +14,8 @@ extension APIClient {
             var platform = "ios"
             var environment: String
             var bundleId: String
+            /// 这个版本认得的推送类型。电脑端只把对话提醒发给带 `chat` 的（1.0.0 会当成终端打开）；旧版电脑端忽略这一项。
+            var capabilities = ["chat"]
         }
         return try await send("POST", "/api/push/register",
                               body: Body(deviceToken: deviceToken, environment: environment, bundleId: bundleId))

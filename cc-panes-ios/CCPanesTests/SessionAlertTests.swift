@@ -291,6 +291,44 @@ final class LocalAlertPolicyTests: XCTestCase {
         XCTAssertEqual(later[0].displayTitle, "2 个会话有更新")
     }
 
+    private func approval(_ chat: String) -> SessionAlert {
+        SessionAlert(computerId: "mac", sessionId: chat, title: chat, kind: .waiting, exitCode: nil,
+                     chat: SessionAlertChat(engineId: "claude"))
+    }
+
+    func testBlockedChatOnlyWaitsForTheShortCooldown() {
+        var policy = LocalAlertPolicy()
+        let watched = book(opened: ["a", "b"])
+        func step(_ alerts: [SessionAlert], _ seconds: TimeInterval) -> [SessionAlert] {
+            policy.process(alerts, context: context, book: watched, favorites: [], viewing: [],
+                           now: t0.addingTimeInterval(seconds))
+        }
+        XCTAssertEqual(step([alert("a", .finished)], 0).count, 1)
+        XCTAssertTrue(step([alert("b", .finished), approval("c1")], 5).isEmpty)
+        let first = step([], LocalAlertPolicy.blockedCooldown)
+        XCTAssertEqual(first.map(\.sessionId), ["c1"])
+        XCTAssertNil(first.first?.summaryCount, "终端的继续攒着，不混进来")
+        XCTAssertTrue(step([approval("c2")], LocalAlertPolicy.blockedCooldown + 5).isEmpty)
+        XCTAssertEqual(step([], LocalAlertPolicy.blockedCooldown * 2).map(\.sessionId), ["c2"])
+        XCTAssertEqual(step([], LocalAlertPolicy.cooldown).map(\.sessionId), ["b"], "整体冷却不被对话推后")
+    }
+
+    func testQueuedAlertsAreRecheckedAndExpire() {
+        let watched = book(opened: ["a", "b", "c"])
+        func run(waiting: [String: Set<String>], after: TimeInterval) -> [String] {
+            var policy = LocalAlertPolicy()
+            _ = policy.process([alert("a", .finished)], context: context, book: watched, favorites: [], viewing: [], now: t0)
+            _ = policy.process([alert("b", .waiting), approval("chat")], context: context, book: watched, favorites: [],
+                               viewing: [], waitingChats: ["mac": ["chat"]], now: t0.addingTimeInterval(1))
+            return policy.process([], context: context, book: watched, favorites: [], viewing: [], waitingChats: waiting,
+                                  now: t0.addingTimeInterval(after)).map { "\($0.sessionId) \($0.summaryCount ?? 1)" }
+        }
+        XCTAssertEqual(run(waiting: ["mac": []], after: 120), ["b 1"], "对话已经处理掉就不发；终端的不复核")
+        XCTAssertEqual(run(waiting: ["mac": ["chat"]], after: 120), ["b 2"])
+        XCTAssertEqual(run(waiting: [:], after: 120), ["b 2"], "对话列表没拉到时照发")
+        XCTAssertEqual(run(waiting: ["mac": ["chat"]], after: 3600), [], "后台挂起几小时后不补报旧的")
+    }
+
     func testMutedAndViewedSessionsAreSilent() {
         var policy = LocalAlertPolicy()
         var muted = book(opened: ["a"], scope: .all)

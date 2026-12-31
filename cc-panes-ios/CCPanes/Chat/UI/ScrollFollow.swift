@@ -18,18 +18,27 @@ struct ScrollFollow: Equatable {
     enum Cause { case gesture, animation, layout }
 
     static let threshold: CGFloat = 32
+    /// 离底部这么近就算停在底部（回弹、取整的误差）。
+    static let atBottom: CGFloat = 2
 
     private(set) var following = true
     private(set) var hasNew = false
 
     /// 几何变化。内容变长、键盘弹出也会让末尾离开屏幕，那不是用户在翻：只有用户自己往上滚了才停止跟随。
     mutating func moved(from old: Geometry, to new: Geometry, cause: Cause) {
+        let up = new.offset < old.offset - 0.5
         if new.distanceToBottom <= Self.threshold {
-            following = true
-            hasNew = false
+            // 手指慢慢往上拖，还没拖出 32pt 就要松手让位：流式内容每一批都滚到底的话永远拖不出去。
+            // 停下后要自己往回滚（或真到了底）才重新跟随，内容变长不算。
+            if up, cause == .gesture, new.distanceToBottom > Self.atBottom {
+                following = false
+            } else if new.offset > old.offset || new.distanceToBottom <= Self.atBottom {
+                following = true
+                hasNew = false
+            }
             return
         }
-        guard new.offset < old.offset - 0.5 else { return }
+        guard up else { return }
         switch cause {
         case .gesture: following = false
         case .animation:

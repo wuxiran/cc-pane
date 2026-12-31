@@ -43,6 +43,8 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
     var origin: String?
     /// 是派发出来的任务（有派发信封或父绑定）；手工建的 / plan 登记的绑定不算 worker。
     var isDispatched: Bool
+    /// 最近一次更新（没有就用创建时间）。排序、筛选要反复比，建好时解析一次。
+    let updatedDate: Date?
 
     init(id: String, title: String, role: String? = "task", parentId: String? = nil, sessionId: String? = nil,
          tabId: String? = nil, status: String, progress: Int? = nil, createdAt: String? = nil,
@@ -60,6 +62,7 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
         self.progress = progress
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        updatedDate = parseServerTimestamp(updatedAt) ?? parseServerTimestamp(createdAt)
         self.parentTabId = parentTabId
         self.parentSessionId = parentSessionId
         self.parentBindingId = parentBindingId
@@ -98,6 +101,7 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
         progress = try? c.decodeIfPresent(Int.self, forKey: .progress)
         createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
         updatedAt = try? c.decodeIfPresent(String.self, forKey: .updatedAt)
+        updatedDate = parseServerTimestamp(updatedAt) ?? parseServerTimestamp(createdAt)
         // metadata 是任意 JSON：形状不对就当没有，不让一条坏数据拖垮整页
         let envelope = (try? c.decodeIfPresent(Metadata.self, forKey: .metadata))?.dispatchEnvelope
         parentTabId = envelope?.parentTabId
@@ -119,7 +123,6 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
     var parentKey: String? {
         nonEmpty(parentChatId) ?? nonEmpty(parentTabId) ?? nonEmpty(parentSessionId) ?? parentBinding
     }
-    var updatedDate: Date? { parseServerTimestamp(updatedAt) ?? parseServerTimestamp(createdAt) }
 }
 
 struct TaskBindingPage: Decodable, Sendable {
@@ -135,6 +138,13 @@ extension APIClient {
     }
 }
 
+/// 建一个很贵；配置好后只读，`ISO8601DateFormatter` 本身可跨线程用。
+private nonisolated(unsafe) let serverTimestampFormatter: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter
+}()
+
 /// 后端时间戳（RFC3339，小数秒位数不定，如 `2026-11-30T17:42:33.171570+00:00`）。
 func parseServerTimestamp(_ raw: String?) -> Date? {
     guard let raw, !raw.isEmpty else { return nil }
@@ -146,9 +156,7 @@ func parseServerTimestamp(_ raw: String?) -> Date? {
     } else if let dot = text.firstIndex(of: ".") {
         text.removeSubrange(dot..<text.endIndex)
     }
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter.date(from: text)
+    return serverTimestampFormatter.date(from: text)
 }
 
 // MARK: - 解析

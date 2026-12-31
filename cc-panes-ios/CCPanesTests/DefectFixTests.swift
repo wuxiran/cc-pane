@@ -47,6 +47,35 @@ final class ScrollFollowTests: XCTestCase {
         follow.returnToBottom()
         XCTAssertTrue(follow.following)
     }
+
+    func testSlowDragInsideTheThresholdStopsFollowing() {
+        var follow = ScrollFollow()
+        follow.moved(from: geo(1400), to: geo(1394), cause: .gesture)
+        XCTAssertFalse(follow.contentArrived(), "刚往上拖几 pt 就要让位，否则流式内容一直把人拽回去")
+        // 停在 32pt 以内时内容变长不恢复
+        follow.moved(from: geo(1394), to: geo(1394, content: 2010), cause: .layout)
+        XCTAssertFalse(follow.following)
+        follow.moved(from: geo(1394, content: 2010), to: geo(1404, content: 2010), cause: .gesture)
+        XCTAssertTrue(follow.following, "自己往回滚就恢复")
+    }
+
+    func testBounceAtBottomKeepsFollowing() {
+        var follow = ScrollFollow()
+        follow.moved(from: geo(1400), to: geo(1430), cause: .gesture)
+        follow.moved(from: geo(1430), to: geo(1400), cause: .gesture)
+        XCTAssertTrue(follow.following, "到底后的回弹不是在往上翻")
+    }
+}
+
+final class ComposerDraftRestoreTests: XCTestCase {
+    func testRestoringADraftNeverPressesReturn() {
+        XCTAssertEqual(ComposerDraft(text: "\n").restorableText, "")
+        for text in ["", "\n", "ab\n", "a\nb", "\n\n"] {
+            let restored = ComposerDraft(text: text).restorableText
+            XCTAssertNil(TerminalPaste.textBeforeReturn(old: "", new: restored), "放回 \(text.debugDescription)")
+        }
+        XCTAssertEqual(ComposerDraft(text: "ab\n").restorableText, "ab\n", "有字的草稿原样放回")
+    }
 }
 
 final class TerminalPasteTests: XCTestCase {

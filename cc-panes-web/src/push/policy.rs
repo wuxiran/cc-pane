@@ -13,6 +13,8 @@
 //!      做完 / 退出仍按范围，`session_ids` 对 chatId、`resume_ids` 对 acpSessionId。
 //! 3. **限流合并**：每台手机 `DEVICE_COOLDOWN` 内最多一条；冷却期内的事件攒着，冷却结束合成一条
 //!    （同一会话只算一次；多个会话 →「N 个会话有更新」，点开进最急的那个）。
+//!    - Agent 对话等审批 / 等回答例外：agent 一直卡着，只隔 `BLOCKED_CHAT_COOLDOWN` 就单独放行，其余继续攒；
+//!    - 攒着的对话「等你处理」发之前再核对一次，已经处理掉的不发。
 //!
 //! 「用户正在电脑前 / 正在桌面上看这个会话」目前 web 进程拿不到信号（焦点窗格与键盘输入时间都在桌面端），
 //! 这一层不做；手机正在看的会话由 App 前台横幅过滤（`willPresent`）。
@@ -26,6 +28,8 @@ use super::watcher::{PushEvent, PushEventKind};
 
 /// 每台手机两条推送之间的最短间隔。
 pub const DEVICE_COOLDOWN: Duration = Duration::from_secs(120);
+/// 等着用户的 Agent 对话只受这个短间隔限制（一口气来几个审批时仍合成一条）。
+pub const BLOCKED_CHAT_COOLDOWN: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,6 +99,15 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// 会话自己在等用户处理（worker 冒泡不算：记在 master 名下）。
+    pub fn waiting(&self) -> bool {
+        matches!(&self.kind, CandidateKind::Own(kind) if kind.waiting())
+    }
+
+    fn blocked_chat(&self) -> bool {
+        self.chat.is_some() && self.waiting()
+    }
+
     /// 越小越急：等输入 > 出错 > 退出 > 做完。
     fn urgency(&self) -> u8 {
         match &self.kind {
@@ -141,7 +154,7 @@ pub fn route(event: &PushEvent, graph: &SessionGraph) -> Option<Candidate> {
 
 /// 这台手机要不要这条。
 pub fn wants(watch: Option<&PushWatch>, candidate: &Candidate, graph: &SessionGraph) -> bool {
-    let waiting = matches!(&candidate.kind, CandidateKind::Own(kind) if kind.waiting());
+    let waiting = candidate.waiting();
     let Some(watch) = watch else {
         // 旧版 App：只推需要处理的
         return waiting || matches!(candidate.kind, CandidateKind::Workers { .. });
@@ -181,6 +194,8 @@ pub enum Outgoing {
 #[derive(Debug, Default)]
 struct DeviceQueue {
     last_sent: Option<Instant>,
+    /// 最近一次可能带上等待中对话的推送（整体的一条也算）。
+    last_blocked: Option<Instant>,
     pending: Vec<Candidate>,
 }
 
@@ -203,21 +218,39 @@ impl Coalescer {
             .push(candidate);
     }
 
-    /// 冷却已过的手机各出一条（没有待发的不出）。
-    pub fn drain(&mut self, now: Instant) -> Vec<(String, Outgoing)> {
+    /// 冷却已过的手机各出一条（没有待发的不出）。`still_waiting` 核对攒着的对话「等你处理」还成不成立
+    /// （只问对话：待处理数是准的；终端的「等输入」会和空闲来回抖，核对会把还在等的提醒丢掉）。
+    pub fn drain(
+        &mut self,
+        now: Instant,
+        still_waiting: impl Fn(&Candidate) -> bool,
+    ) -> Vec<(String, Outgoing)> {
+        let cooling = |at: Option<Instant>, cooldown: Duration| {
+            at.is_some_and(|at| now.duration_since(at) < cooldown)
+        };
         let mut out = Vec::new();
         for (device, queue) in &mut self.devices {
-            if queue.pending.is_empty() {
+            queue
+                .pending
+                .retain(|candidate| !candidate.blocked_chat() || still_waiting(candidate));
+            let pending = if !cooling(queue.last_sent, DEVICE_COOLDOWN) {
+                std::mem::take(&mut queue.pending)
+            } else if !cooling(queue.last_blocked, BLOCKED_CHAT_COOLDOWN) {
+                let (blocked, rest) = std::mem::take(&mut queue.pending)
+                    .into_iter()
+                    .partition(Candidate::blocked_chat);
+                queue.pending = rest;
+                blocked
+            } else {
+                continue;
+            };
+            if pending.is_empty() {
                 continue;
             }
-            if queue
-                .last_sent
-                .is_some_and(|at| now.duration_since(at) < DEVICE_COOLDOWN)
-            {
-                continue;
+            if !cooling(queue.last_sent, DEVICE_COOLDOWN) {
+                queue.last_sent = Some(now);
             }
-            let pending = std::mem::take(&mut queue.pending);
-            queue.last_sent = Some(now);
+            queue.last_blocked = Some(now);
             out.push((device.clone(), merge(pending)));
         }
         out

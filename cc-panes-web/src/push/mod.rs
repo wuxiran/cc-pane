@@ -165,17 +165,22 @@ async fn run_watcher(services: Services) {
                 let label = chats::engine_label(&services.app_paths, &row.engine_id);
                 let candidate = chats::candidate(row, kind, &label);
                 for registration in &registrations {
-                    if policy::wants(
-                        registration.watch.as_ref(),
-                        &candidate,
-                        &SessionGraph::default(),
-                    ) {
+                    // 旧版 App 会把 chatId 当终端会话打开，不发给它
+                    if registration.supports_chat()
+                        && policy::wants(
+                            registration.watch.as_ref(),
+                            &candidate,
+                            &SessionGraph::default(),
+                        )
+                    {
                         coalescer.offer(&registration.device_token, candidate.clone());
                     }
                 }
             }
         }
-        for (device_token, outgoing) in coalescer.drain(now) {
+        let still_waiting =
+            |candidate: &Candidate| chat_tracker.still_waiting(&candidate.session_id);
+        for (device_token, outgoing) in coalescer.drain(now, still_waiting) {
             let Some(registration) = registrations
                 .iter()
                 .find(|r| r.device_token == device_token)
