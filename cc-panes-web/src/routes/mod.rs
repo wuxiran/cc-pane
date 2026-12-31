@@ -1028,6 +1028,7 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             crate::browser_trust::guard,
         ))
+        .layer(crate::compression::layer())
         .with_state(state)
 }
 

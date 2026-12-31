@@ -15,7 +15,21 @@ use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
 use tokio::time::{self, Duration};
 use tokio_tungstenite::connect_async;
-use tracing::{debug, warn};
+use tracing::{info, warn};
+
+/// 与 `/ws/acp` 相同：定期 ping，让 NAT / 代理不掐空闲连接。浏览器和手机的协议栈会自动回 pong。
+#[cfg(not(test))]
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+/// 这么久什么都没收到（连 pong 都没有）= 对端已经不在了，收掉半开连接。
+#[cfg(not(test))]
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+#[cfg(test)]
+const PING_INTERVAL: Duration = Duration::from_millis(100);
+#[cfg(test)]
+const IDLE_TIMEOUT: Duration = Duration::from_millis(600);
+
+const SEND_FAILED: &str = "send failed";
+const ACCESS_REVOKED: &str = "access revoked";
 
 pub async fn ws_upgrade(
     ws: WebSocketUpgrade,
@@ -38,22 +52,36 @@ pub async fn ws_upgrade(
 }
 
 async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, access: Access) {
+    let opened = time::Instant::now();
+    info!(session_id, "terminal WebSocket opened");
     let (mut tx, mut rx) = socket.split();
+    let mut ping = time::interval_at(opened + PING_INTERVAL, PING_INTERVAL);
+    ping.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut output = state.ws_emitter.subscribe(&session_id);
     // Both directions belong to this connection. Dropping the losing future closes its
     // socket half/subscription immediately; no detached send task survives a disconnect.
     let send = async {
-        match state.output_mode {
-            TerminalOutputMode::Emitter => {
-                while let Some(message) = output.recv().await {
-                    if access.permissions(&state).is_none() {
-                        break;
+        let reason = match state.output_mode {
+            TerminalOutputMode::Emitter => loop {
+                let message = tokio::select! {
+                    message = output.recv() => message,
+                    _ = ping.tick() => {
+                        if tx.send(Message::Ping(Default::default())).await.is_err() {
+                            break SEND_FAILED;
+                        }
+                        continue;
                     }
-                    if tx.send(Message::Text(message.into())).await.is_err() {
-                        break;
-                    }
+                };
+                let Some(message) = message else {
+                    break "output ended";
+                };
+                if access.permissions(&state).is_none() {
+                    break ACCESS_REVOKED;
                 }
-            }
+                if tx.send(Message::Text(message.into())).await.is_err() {
+                    break SEND_FAILED;
+                }
+            },
             TerminalOutputMode::Polling => {
                 // daemon 模式下终端输出不经本进程 emitter，但本进程自己产生的会话级事件
                 // （续租丢失 `terminal-claim-lost` → `{"type":"claim-lost"}`）仍走 `output`，
@@ -62,8 +90,14 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                 if let Some(url) = state.terminal_backend.event_stream_url(&session_id) {
                     match connect_async(&url).await {
                         Ok((mut stream, _)) => {
-                            loop {
+                            let reason = loop {
                                 let text = tokio::select! {
+                                    _ = ping.tick() => {
+                                        if tx.send(Message::Ping(Default::default())).await.is_err() {
+                                            break SEND_FAILED;
+                                        }
+                                        continue;
+                                    }
                                     message = stream.next() => match message {
                                         Some(Ok(message)) if !message.is_close() => {
                                             match message.to_text() {
@@ -71,7 +105,7 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                                                 Err(_) => continue,
                                             }
                                         }
-                                        _ => break,
+                                        _ => break "daemon stream ended",
                                     },
                                     local = output.recv(), if local_open => match local {
                                         Some(local) => local,
@@ -82,14 +116,14 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                                     },
                                 };
                                 if access.permissions(&state).is_none() {
-                                    break;
+                                    break ACCESS_REVOKED;
                                 }
                                 if tx.send(Message::Text(text.into())).await.is_err() {
-                                    break;
+                                    break SEND_FAILED;
                                 }
-                            }
+                            };
                             let _ = tx.close().await;
-                            return;
+                            return reason;
                         }
                         Err(error) => {
                             warn!(session_id, %error, "daemon stream unavailable; using snapshot cursor")
@@ -102,13 +136,20 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                 loop {
                     tokio::select! {
                         _ = interval.tick() => {}
+                        _ = ping.tick() => {
+                            if tx.send(Message::Ping(Default::default())).await.is_err() {
+                                break SEND_FAILED;
+                            }
+                            continue;
+                        }
                         local = output.recv(), if local_open => {
                             match local {
                                 Some(local) => {
-                                    if access.permissions(&state).is_none()
-                                        || tx.send(Message::Text(local.into())).await.is_err()
-                                    {
-                                        break;
+                                    if access.permissions(&state).is_none() {
+                                        break ACCESS_REVOKED;
+                                    }
+                                    if tx.send(Message::Text(local.into())).await.is_err() {
+                                        break SEND_FAILED;
                                     }
                                 }
                                 None => local_open = false,
@@ -124,10 +165,10 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                     .await;
                     let snapshot = match snapshot {
                         Ok(Ok(Some(snapshot))) => snapshot,
-                        Ok(Ok(None)) => break,
+                        Ok(Ok(None)) => break "session gone",
                         error => {
                             warn!(session_id, ?error, "terminal snapshot polling failed");
-                            break;
+                            break "snapshot failed";
                         }
                     };
                     let message = match cursor.recovery(
@@ -149,31 +190,39 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                         }
                     };
                     if access.permissions(&state).is_none() {
-                        break;
+                        break ACCESS_REVOKED;
                     }
                     if tx
                         .send(Message::Text(message.to_string().into()))
                         .await
                         .is_err()
                     {
-                        break;
+                        break SEND_FAILED;
                     }
                 }
             }
-        }
+        };
         let _ = tx.close().await;
+        reason
     };
     let receive = async {
-        while let Some(Ok(message)) = rx.next().await {
+        loop {
+            // 收到任何东西（含自动回的 pong）都算活着。
+            let message = match time::timeout(IDLE_TIMEOUT, rx.next()).await {
+                Ok(Some(Ok(message))) => message,
+                Ok(Some(Err(_))) => break "connection lost",
+                Ok(None) => break "client disconnected",
+                Err(_) => break "no heartbeat",
+            };
             let Some(read_only) = access.permissions(&state) else {
-                break;
+                break ACCESS_REVOKED;
             };
             let command = match message {
                 Message::Text(text) => parse_command(&text, read_only),
                 Message::Binary(data) if !read_only => String::from_utf8(data.to_vec())
                     .map(ClientCommand::Input)
                     .map_err(anyhow::Error::from),
-                Message::Close(_) => break,
+                Message::Close(_) => break "client closed",
                 _ => continue,
             };
             let command = match command {
@@ -184,7 +233,7 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                 }
             };
             if matches!(command, ClientCommand::Input(_)) && !access.touch_input(&state) {
-                break;
+                break ACCESS_REVOKED;
             }
             let backend = state.terminal_backend.clone();
             let id = session_id.clone();
@@ -195,14 +244,23 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
             .await;
             if !matches!(result, Ok(Ok(()))) {
                 warn!(session_id, ?result, "terminal client operation failed");
-                break;
+                break "terminal operation failed";
             }
         }
     };
-    tokio::select! { _ = access.revoked(&state) => {}, _ = send => {}, _ = receive => {} }
+    let reason = tokio::select! {
+        _ = access.revoked(&state) => ACCESS_REVOKED,
+        reason = send => reason,
+        reason = receive => reason,
+    };
     drop(output);
     state.ws_emitter.cleanup_session(&session_id);
-    debug!(session_id, "WebSocket disconnected");
+    info!(
+        session_id,
+        reason,
+        seconds = opened.elapsed().as_secs(),
+        "terminal WebSocket closed"
+    );
 }
 
 /// 快照末尾的 PTY 网格：delta 窗口内最后一次 resize，否则 delta 起点网格。

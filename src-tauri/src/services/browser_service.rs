@@ -10,6 +10,7 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl,
 };
 
+mod address;
 mod computer_use;
 mod metadata;
 mod presentation;
@@ -215,6 +216,8 @@ struct BrowserPageState {
     generation: u64,
     token: Option<String>,
     url: Option<String>,
+    /// 最近一次要去 / 到达的地址。页面没加载出来时 webview 自己说不出地址，用它顶上。
+    address: String,
 }
 
 impl BrowserPageState {
@@ -467,7 +470,10 @@ impl BrowserTabManager {
         let load_tab_id = tab_id.to_string();
         let title_app = app.clone();
         let title_tab_id = tab_id.to_string();
-        let page_state = std::sync::Arc::new(Mutex::new(BrowserPageState::default()));
+        let page_state = std::sync::Arc::new(Mutex::new(BrowserPageState {
+            address: parsed_url.to_string(),
+            ..Default::default()
+        }));
         let load_page_state = page_state.clone();
         let title_page_state = page_state.clone();
         let webview = main_window
@@ -477,10 +483,11 @@ impl BrowserTabManager {
                     .devtools(true)
                     .enable_clipboard_access()
                     .on_page_load(move |_webview, payload| {
-                        if payload.event() == PageLoadEvent::Started {
-                            if let Ok(mut page) = load_page_state.lock() {
+                        if let Ok(mut page) = load_page_state.lock() {
+                            if payload.event() == PageLoadEvent::Started {
                                 page.invalidate();
                             }
+                            page.address = payload.url().to_string();
                         }
                         let event = BrowserPageLoadEvent {
                             tab_id: load_tab_id.clone(),
@@ -609,6 +616,9 @@ impl BrowserTabManager {
         let webview = self.webview(app, tab_id)?;
         let url = validate_browser_url(url)?;
         self.invalidate_snapshot(tab_id)?;
+        if let Ok(mut page) = self.page_state(tab_id)?.lock() {
+            page.address = url.to_string();
+        }
         webview
             .navigate(url)
             .map_err(|error| format!("failed to navigate browser webview: {error}").into())

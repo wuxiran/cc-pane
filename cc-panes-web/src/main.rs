@@ -1,4 +1,5 @@
 mod browser_trust;
+mod compression;
 mod data_db_guard;
 mod db_access;
 mod db_open;
@@ -16,6 +17,7 @@ mod ws_handler;
 use std::{net::SocketAddr, path::PathBuf, process::Command, sync::Arc};
 
 use cc_cli_adapters::CliToolRegistry;
+use cc_panes_core::utils::diagnostic_log::{self, Console};
 use cc_panes_core::{
     events::{EventEmitter, NoopNotifier},
     repository::{
@@ -385,13 +387,8 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn async_main(args: Args) -> anyhow::Result<()> {
-    // Initialize logging
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| DEFAULT_LOG_FILTER.into()),
-        )
-        .init();
+    // 桌面启动本进程时标准错误是没人读的管道，写满会堵住：控制台那份走标准输出。
+    let log = diagnostic_log::init(DEFAULT_LOG_FILTER, Console::Stdout)?;
 
     routes::device::mark_started();
     let require_token = args.headless || args.require_token;
@@ -427,6 +424,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
     let app_paths = Arc::new(AppPaths::new(data_dir));
     // 项目机器本地缓存（<data_dir>/project-cache/<key>）按本实例的数据目录解析。
     app_paths.install_as_process_data_dir();
+    log.log_to(app_paths.data_dir(), "web.log");
     info!(
         data_dir = %app_paths.data_dir().display(),
         source = web_paths.source,

@@ -5,4 +5,6 @@
 # CI runs clippy without `--all-targets`.
 disallowed-methods = [
     { path = "std::thread::spawn", reason = "panics on thread creation failure; use std::thread::Builder::spawn / pty::thread::spawn_named and handle the io::Error (issue #64)" },
+    { path = "tauri::webview::Webview::url", reason = "wry unwraps a nil URL on macOS and takes the main window down when a page never loaded; use browser_service::address" },
+    { path = "tauri::webview::WebviewWindow::url", reason = "see tauri::webview::Webview::url" },
 ]

@@ -1676,3 +1676,17 @@ async fn resume_inherits_the_last_profile_of_the_conversation() {
     );
     assert_eq!(created[1].launch_profile_id, None);
 }
+
+/// 后端慢的时候 I/O 线程还能干别的（单线程运行时上最容易看出来）。
+#[tokio::test(flavor = "current_thread")]
+async fn a_slow_backend_does_not_block_the_io_thread() {
+    let state = test_state(Arc::new(MockTerminalBackend::default()));
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let slow = with_backend(&state, move |_| {
+        wait.recv_timeout(Duration::from_secs(10))
+            .map_err(|error| AppError::from(error.to_string()))
+    });
+    // 占着线程的话，下面这句轮不到执行，上面就会超时出错。
+    let (result, ()) = tokio::join!(slow, async { release.send(()).unwrap() });
+    result.expect("the I/O thread was blocked by the backend call");
+}

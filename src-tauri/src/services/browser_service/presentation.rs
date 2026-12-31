@@ -162,13 +162,8 @@ impl BrowserTabManager {
             let presentation = &tabs.get(tab_id).ok_or("Unknown browser tab")?.presentation;
             (presentation.host.clone(), presentation.mode)
         };
-        let title = self
-            .tabs
-            .lock()
-            .map_err(|_| "browser registry unavailable")?
-            .get(tab_id)
-            .ok_or("Unknown browser tab")?
-            .page_state
+        let page = self.page_state(tab_id)?;
+        let title = page
             .lock()
             .map_err(|_| "browser page unavailable")?
             .title
@@ -177,7 +172,7 @@ impl BrowserTabManager {
             tab_id: tab_id.into(),
             host_window: host,
             mode,
-            url: view.url().map_err(|e| e.to_string())?.to_string(),
+            url: super::address::shown(&view, &page),
             title,
         })
     }
