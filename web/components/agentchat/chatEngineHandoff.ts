@@ -89,7 +89,7 @@ export async function switchChatEngine({ chatId, target, currentEngineLabel, cwd
       const engineTrail = trailBefore[trailBefore.length - 1] === target.id ? trailBefore : [...trailBefore, target.id];
       useAgentChatStore.getState().recordHandoff(chatId, {
         notice,
-        context: buildHandoffSummary(sourceItems, { fromLabel, toLabel }),
+        context: buildHandoffSummary(sourceItems, { fromLabel, toLabel, cwd: remote?.cwd || cwd }),
         engineTrail,
       });
       const after = useAgentChatStore.getState().chats[chatId];

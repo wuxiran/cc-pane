@@ -33,6 +33,14 @@ impl Access {
         }
     }
 
+    /// Process-local identity for replay suppression. Never retain raw credentials in the cache.
+    pub fn command_scope(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.device_token.as_deref(), self.token.as_deref()).hash(&mut hash);
+        hash.finish()
+    }
+
     /// Does not refresh idle time: output/heartbeats must not keep a session unlocked.
     pub fn permissions(&self, state: &AppState) -> Option<bool> {
         let settings = state

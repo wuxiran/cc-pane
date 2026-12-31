@@ -288,6 +288,14 @@ export function resolveDraftProjectPath(
   return workspace?.projects.find((project) => project.id === source.projectId)?.path;
 }
 
+export function resolveDraftLocalCwd(draft: LauncherDraft, deps: BuildDeps): string | undefined {
+  if (!isDraftLocalEnvironment(draft, deps.workspaces)) return undefined;
+  const resolved = resolveBaseOptions(draft, deps);
+  if ("issue" in resolved) return undefined;
+  const options = resolved.options;
+  return options.launchCwd ?? options.workspacePath ?? options.path;
+}
+
 /** 草稿是否为本地环境启动（worktree 仅本地可用；WSL/SSH 的路径不在本机语义下） */
 export function isDraftLocalEnvironment(draft: LauncherDraft, workspaces: Workspace[]): boolean {
   const source = draft.source;

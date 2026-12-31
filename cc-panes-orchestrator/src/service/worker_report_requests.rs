@@ -51,5 +51,15 @@ pub async fn report(runtime: CollabCtx, mut params: McpReportToLeaderParams) -> 
     if let Some(summary) = params.summary {
         worker.completion_summary = Some(summary);
     }
+    if params.intent == Some(DeliveryIntent::Inform) {
+        let text = workflow_tools::worker_report_line(
+            &worker,
+            worker.completion_summary.as_deref().unwrap_or_default(),
+        );
+        return match delivery::inform_parent(&runtime, &worker, &text) {
+            Ok(()) => LeaderReportResult::sent(),
+            Err(error) => LeaderReportResult::skipped(error),
+        };
+    }
     send_worker_report_to_leader_with_attempt(runtime, worker, 0).await
 }

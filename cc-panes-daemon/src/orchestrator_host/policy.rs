@@ -81,7 +81,7 @@ pub const GITHUB_READ_TOOLS: [&str; 4] = [
 ];
 
 /// 宿主可以写入后启用的工具。共享 MCP 导入必须交给持有可写配置的桌面。
-pub const S8B2_TOOLS: [&str; 47] = [
+pub const S8B2_TOOLS: [&str; 48] = [
     "check_ssh_machine",
     "gh_pr_status",
     "gh_ci_failed_logs",
@@ -105,6 +105,7 @@ pub const S8B2_TOOLS: [&str; 47] = [
     "ask_leader",
     "answer_worker_permission",
     "send_to_worker",
+    "delivery_queue",
     // 跨面板（U4：由 (b) 改为 (a)，在 daemon 执行；排队与补投在 S8b-2）
     "message_tab",
     // memory / todo 写

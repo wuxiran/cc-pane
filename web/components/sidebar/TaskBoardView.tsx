@@ -1,6 +1,6 @@
 // Explorer「任务」模式：不按工作空间，只按「轮到谁动」排的跨工作空间任务面板（参考 T3 Code）。
 //   等你处理（出错 / 等输入 / 跑完未看）→ 进行中（可折叠）→ 已结束（默认折叠）
-// 「看过」的判据沿用注意标记：标签一可见即清，任务自动沉到已结束（useTabAttentionWiring）。
+// 完成项通过「已查看」显式确认，之后进入已结束；切换标签保留完成提醒。
 // 卡片复用工作空间树的 SessionCard；右上角时间在这里是「进入当前状态多久」（等了 / 跑了多久）。
 // 启动入口：顶部「新任务 ⌄」（主按钮 = 启动器，⌄ = 最近项目 × 打开方式），
 // 卡片右键 = 树里同款菜单 + 「在此项目新开 ▸」（打开方式与空态最近启动共用 launchMethods）。
@@ -48,6 +48,8 @@ import { collectLayoutAgentChatTabs, collectLayoutResumeIds, collectTerminalRows
 import { toTaskItem, type TaskItem, type TaskKind } from "./taskBoardGroups";
 import { nestTaskItems, workerSummary, type TaskEntry } from "./taskBoardNesting";
 import { useRecentTaskBindings } from "./useRecentTaskBindings";
+import TaskResourceSummary from "./TaskResourceSummary";
+import TaskCompletionButton from "./TaskCompletionButton";
 
 const TICK_MS = 30_000;
 const HISTORY_FETCH = 60;
@@ -55,6 +57,7 @@ const NO_CHAT_TABS: { id: string; agentEngineId?: string }[] = [];
 
 /** 「等你处理」三种的图标外观；其余按实时状态画（与工作空间树一致）。 */
 const NEEDS_YOU_APPEARANCE: Partial<Record<TaskKind, StatusGlyphAppearance>> = {
+  blocked: { colorToken: "var(--app-status-warning)", shape: "triangle", filled: true },
   error: { colorToken: "var(--app-status-danger)", shape: "triangle", filled: true },
   waiting: { colorToken: "var(--app-status-warning)", shape: "diamond", filled: true },
   done: { colorToken: "var(--app-status-success)", shape: "circle", filled: true },
@@ -108,7 +111,7 @@ interface TaskBoardViewProps {
 }
 
 export default function TaskBoardView({ active }: TaskBoardViewProps) {
-  const { t } = useTranslation(["sidebar", "dialogs"]);
+  const { t } = useTranslation(["sidebar", "dialogs", "panes"]);
   const layouts = usePanesStore((s) => (active ? s.layouts : null));
   const rootPane = usePanesStore((s) => (active ? s.rootPane : null));
   const currentLayoutId = usePanesStore((s) => s.currentLayoutId);
@@ -149,11 +152,13 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
   const [workersOpen, setWorkersOpen] = useState<Record<string, boolean>>({});
   const bindings = useRecentTaskBindings(active);
 
-  const groups = useMemo(() => {
+  const taskRows = useMemo(() => {
     if (!layoutSlice || !statusMap) return null;
-    const rows = collectTerminalRows(layoutSlice, workspaces, statusMap, firstPrompts, agentChats);
-    return nestTaskItems(rows.map((row) => toTaskItem(row, attention, since)), bindings);
-  }, [layoutSlice, workspaces, statusMap, firstPrompts, agentChats, attention, since, bindings]);
+    return collectTerminalRows(layoutSlice, workspaces, statusMap, firstPrompts, agentChats);
+  }, [layoutSlice, workspaces, statusMap, firstPrompts, agentChats]);
+  const groups = useMemo(() => taskRows
+    ? nestTaskItems(taskRows.map((row) => toTaskItem(row, attention, since)), bindings)
+    : null, [taskRows, attention, since, bindings]);
 
   if (!groups) return null;
 
@@ -185,7 +190,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
       );
     }
     let statusLabel: string;
-    if (item.taskKind === "error" || item.taskKind === "waiting" || item.taskKind === "done") {
+    if (item.taskKind in NEEDS_YOU_APPEARANCE) {
       statusLabel = t(`sidebar:taskBoard.kind.${item.taskKind}` as never);
     } else {
       const key = statusLabelKey(item.status);
@@ -198,7 +203,9 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
       item.sessionTitle && !item.titleRenamed && item.firstPrompt !== name ? item.firstPrompt : null,
       name !== item.title ? item.title : null,
       item.taskKind === "working" ? item.toolName : null,
+      item.restoreIssue ? t(`panes:restoreBlocked.${item.restoreIssue.reason}`) : null,
     ].filter(Boolean).join("\n");
+    const completionAt = item.taskKind === "done" ? attention[item.tabId]?.at : undefined;
     const launchRecord = item.projectPath ? latestLaunchFor(records, item.projectPath) : null;
     const newHere = (
       <ContextMenuSub>
@@ -231,25 +238,34 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
         onRename={() => setEditing({ tabId: item.tabId, value: name })}
         leadingItems={newHere}
       >
-      <SessionCard
-        title={name}
-        projectName={item.projectName}
-        status={item.status}
-        statusLabel={statusLabel}
-        statusAppearance={NEEDS_YOU_APPEARANCE[item.taskKind]}
-        engines={item.engines}
-        lastActivityAt={time}
-        now={now}
-        active={item.tabId === activeTabId}
-        pinned={item.pinned}
-        sessionCount={item.sessionCount}
-        tooltip={tooltip}
-        aria-label={[name, item.projectName, statusLabel].filter(Boolean).join(" · ")}
-        data-kind={item.kind}
-        data-task-kind={item.taskKind}
-        className={item.taskKind === "settled" ? "opacity-70" : undefined}
-        onClick={() => focusTab(asTabId(item.tabId), { focusContent: true })}
-      />
+        <div className="flex min-w-0 items-center gap-1">
+          <SessionCard
+            title={name}
+            projectName={item.projectName}
+            status={item.status}
+            statusLabel={statusLabel}
+            statusAppearance={NEEDS_YOU_APPEARANCE[item.taskKind]}
+            engines={item.engines}
+            lastActivityAt={time}
+            now={now}
+            active={item.tabId === activeTabId}
+            pinned={item.pinned}
+            sessionCount={item.sessionCount}
+            tooltip={tooltip}
+            aria-label={[name, item.projectName, statusLabel].filter(Boolean).join(" · ")}
+            data-kind={item.kind}
+            data-task-kind={item.taskKind}
+            className={item.taskKind === "settled" ? "opacity-70" : undefined}
+            onClick={() => {
+              if (focusTab(asTabId(item.tabId), { focusContent: true }) && item.restoreIssue) {
+                usePanesStore.getState().setActiveTerminalPane(item.tabId, item.restoreIssue.terminalPaneId);
+              }
+            }}
+          />
+          {completionAt !== undefined && (
+            <TaskCompletionButton tabId={item.tabId} title={name} completedAt={completionAt} />
+          )}
+        </div>
       </WorkspaceTerminalRowMenu>
     );
   };
@@ -309,6 +325,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
   return (
     <div className="flex flex-col gap-3 px-3 pb-3 pt-1" onKeyDown={moveCardFocus}>
       <NewTaskButton records={records} />
+      {taskRows && statusMap && <TaskResourceSummary rows={taskRows} statuses={statusMap} />}
 
       {total === 0 ? (
         <div className="px-2 py-1.5 text-xs" style={{ color: "var(--app-text-tertiary)" }}>

@@ -5,13 +5,13 @@
 //   进行中：  忙碌态（thinking / toolRunning / compacting / legacy active）
 //   已结束：  其余（看过的 idle、exited、尚无状态）
 //
-// 实时状态优先于注意标记：标记只在标签可见时才清，若会话已重新忙起来（比如权限被别处批了），
+// 实时状态优先于注意标记：若会话已重新忙起来（比如权限被别处批了），
 // 它该回到「进行中」而不是卡在「等你处理」。
 import { isBusyStatus } from "@/types";
 import type { AttentionEntry } from "@/stores/useTabAttentionStore";
 import type { TerminalRowWithWorkspace } from "./workspaceTerminals";
 
-export type TaskKind = "error" | "waiting" | "done" | "working" | "settled";
+export type TaskKind = "blocked" | "error" | "waiting" | "done" | "working" | "settled";
 
 export interface TaskItem extends TerminalRowWithWorkspace {
   /** 任务分类（不与行自身的 kind = terminal/agent-chat 混淆） */
@@ -30,6 +30,7 @@ export function classifyTask(
   row: TerminalRowWithWorkspace,
   attention: AttentionEntry | undefined,
 ): TaskKind {
+  if (row.restoreIssue) return "blocked";
   if (row.status === "error") return "error";
   if (row.status === "waitingInput") return "waiting";
   if (isBusyStatus(row.status)) return "working";
@@ -45,6 +46,7 @@ function sinceOf(
   attention: AttentionEntry | undefined,
   since: Readonly<Record<string, number>>,
 ): number | null {
+  if (kind === "blocked") return null;
   // 「完成」的时刻就是打标时刻；之后 idle 的起点与之相同或更早，取标记更准
   if (kind === "done") return attention?.at ?? null;
   const statusSince = row.primarySessionId ? since[row.primarySessionId] : undefined;

@@ -218,7 +218,12 @@ async fn handle_ws(socket: WebSocket, session_id: String, state: AppState, acces
                 break ACCESS_REVOKED;
             };
             let command = match message {
-                Message::Text(text) => parse_command(&text, read_only),
+                Message::Text(text) => parse_frame(&text, read_only).and_then(|(command, id)| {
+                    if let Some(id) = id {
+                        remember_command(&session_id, access.command_scope(), id)?;
+                    }
+                    Ok(command)
+                }),
                 Message::Binary(data) if !read_only => String::from_utf8(data.to_vec())
                     .map(ClientCommand::Input)
                     .map_err(anyhow::Error::from),
@@ -280,20 +285,70 @@ enum ClientCommand {
     Input(String),
     Resize(u16, u16),
 }
+#[cfg(test)]
 fn parse_command(text: &str, read_only: bool) -> anyhow::Result<ClientCommand> {
+    parse_frame(text, read_only).map(|(command, _)| command)
+}
+
+// Legacy binary and unversioned JSON still work. Once either envelope field is
+// present both are mandatory. Claim atomically before dispatch, including reconnects.
+fn remember_command(session: &str, client: u64, id: String) -> anyhow::Result<()> {
+    use std::collections::{HashSet, VecDeque};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+    type Key = (String, u64, String);
+    #[derive(Default)]
+    struct Window {
+        seen: HashSet<Key>,
+        expiry: VecDeque<(Instant, Key)>,
+    }
+    static WINDOW: LazyLock<Mutex<Window>> = LazyLock::new(Default::default);
+    let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    while window.expiry.front().is_some_and(|(at, _)| *at <= now) {
+        if let Some((_, key)) = window.expiry.pop_front() {
+            window.seen.remove(&key);
+        }
+    }
+    anyhow::ensure!(
+        session.len() <= 256 && window.seen.len() < 65536,
+        "command replay window full"
+    );
+    let key = (session.to_owned(), client, id);
+    anyhow::ensure!(window.seen.insert(key.clone()), "duplicate requestId");
+    window
+        .expiry
+        .push_back((now + Duration::from_secs(120), key));
+    Ok(())
+}
+
+fn parse_frame(text: &str, read_only: bool) -> anyhow::Result<(ClientCommand, Option<String>)> {
     let message: serde_json::Value = serde_json::from_str(text)?;
     let kind = message.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if read_only {
         anyhow::bail!("remote read-only mode: command rejected");
     }
-    match kind {
-        "input" => Ok(ClientCommand::Input(
+    let id = match (message.get("version"), message.get("requestId")) {
+        (None, None) => None,
+        (Some(v), Some(id)) if v.as_u64() == Some(1) => {
+            let id = id
+                .as_str()
+                .filter(|s| {
+                    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic())
+                })
+                .ok_or_else(|| anyhow::anyhow!("invalid requestId"))?;
+            Some(id.to_owned())
+        }
+        _ => anyhow::bail!("expected version 1 and requestId"),
+    };
+    let command = match kind {
+        "input" => ClientCommand::Input(
             message
                 .get("data")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow::anyhow!("input data must be text"))?
                 .to_owned(),
-        )),
+        ),
         "resize" => {
             let dimension = |name: &str, min| {
                 message
@@ -303,13 +358,11 @@ fn parse_command(text: &str, read_only: bool) -> anyhow::Result<ClientCommand> {
                     .filter(|v| *v >= min)
                     .ok_or_else(|| anyhow::anyhow!("invalid {name}"))
             };
-            Ok(ClientCommand::Resize(
-                dimension("cols", 2)?,
-                dimension("rows", 1)?,
-            ))
+            ClientCommand::Resize(dimension("cols", 2)?, dimension("rows", 1)?)
         }
         _ => anyhow::bail!("unknown terminal command"),
-    }
+    };
+    Ok((command, id))
 }
 
 #[cfg(test)]

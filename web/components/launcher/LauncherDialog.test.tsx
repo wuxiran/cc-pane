@@ -7,6 +7,9 @@ import { prepareLocalSessionCwd } from "@/services/localLaunchService";
 import { toastErr } from "@/lib/feedback";
 import LauncherDialog from "./LauncherDialog";
 import type { LauncherDraft, LauncherProjectSource } from "./launcherModel";
+import { usePanesStore } from "@/stores/usePanesStore";
+import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
+import type { PaneNode } from "@/types";
 
 vi.mock("@/services/localLaunchService", () => ({ prepareLocalSessionCwd: vi.fn() }));
 vi.mock("@/lib/feedback", () => ({ toastErr: vi.fn() }));
@@ -24,6 +27,14 @@ vi.mock("./LauncherArgsPreviewView", () => ({ default: () => null }));
 beforeEach(() => {
   vi.clearAllMocks();
   useDialogStore.setState({ pendingLaunch: null, launcherOpen: true, launcherContext: null });
+  const rootPane: PaneNode = { type: "panel", id: "panel", activeTabId: "agent", tabs: [{
+    id: "agent", title: "Claude", contentType: "terminal", projectId: "project", projectPath: "/repo",
+    sessionId: "pty", cliTool: "claude",
+  }] };
+  usePanesStore.setState({ rootPane, currentLayoutId: "layout", layouts: [{
+    id: "layout", name: "layout", rootPane, activePaneId: "panel", kind: "normal",
+  }] });
+  useTerminalStatusStore.setState({ statusMap: new Map() });
 });
 async function setup() {
   render(<LauncherDialog />);
@@ -34,6 +45,25 @@ async function setup() {
 }
 
 describe("CLI configured launch", () => {
+  it("shows a non-blocking shared cwd warning and opens existing worktree settings", async () => {
+    render(<LauncherDialog />);
+    await userEvent.click(screen.getByRole("button", { name: "Choose project" }));
+    expect(screen.getByRole("status")).toHaveTextContent("已有 1 个终端型 AI 会话");
+    expect(screen.queryByRole("button", { name: "Configure worktree" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "启动" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "配置隔离环境" }));
+    expect(useDialogStore.getState().pendingLaunch).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Configure worktree" }));
+    expect(screen.queryByRole("button", { name: "配置隔离环境" })).not.toBeInTheDocument();
+  });
+  it("allows launching in the original directory without changing the draft", async () => {
+    vi.mocked(prepareLocalSessionCwd).mockResolvedValue("/repo");
+    render(<LauncherDialog />);
+    await userEvent.click(screen.getByRole("button", { name: "Choose project" }));
+    await userEvent.click(screen.getByRole("button", { name: "启动" }));
+    await waitFor(() => expect(useDialogStore.getState().pendingLaunch?.path).toBe("/repo"));
+    expect(prepareLocalSessionCwd).toHaveBeenCalledWith("/repo", undefined);
+  });
   it("waits for worktree creation, locks the draft, and dispatches the actual cwd once", async () => {
     let finish!: (path: string) => void;
     vi.mocked(prepareLocalSessionCwd).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));

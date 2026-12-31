@@ -53,6 +53,14 @@ pub struct TaskBindingService {
 pub type TerminalObserver = Arc<dyn Fn(&TaskBinding) + Send + Sync>;
 
 impl TaskBindingService {
+    pub fn read_only_leader(&self, session: &str) -> Result<Option<String>, String> {
+        self.repo.read_only_leader(session)
+    }
+
+    pub fn deliveries(&self) -> crate::repository::DeliveryStore<'_> {
+        self.repo.deliveries()
+    }
+
     pub fn writer(&self) -> &crate::repository::OrchestrationWriter {
         &self.repo.writer
     }
@@ -253,6 +261,9 @@ impl TaskBindingService {
         self.write_and_publish(|tx, publications| {
             let previous = tx.get(id)?.map(|binding| binding.report_revision);
             let binding = write_update(tx, id, &req, false)?;
+            if let Some(review) = req.metadata.as_ref().and_then(|m| m.get("codeReview")) {
+                tx.bind_review(&binding, review)?;
+            }
             publications.updated(&binding, true);
             Ok((previous, binding))
         })

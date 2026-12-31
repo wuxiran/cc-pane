@@ -31,6 +31,7 @@ import LauncherInjectionRow from "./LauncherInjectionRow";
 import LauncherWorktreeRow from "./LauncherWorktreeRow";
 import LauncherLayoutRow from "./LauncherLayoutRow";
 import LauncherAdvanced, { useAdvancedSummary } from "./LauncherAdvanced";
+import LauncherConcurrencyHint from "./LauncherConcurrencyHint";
 import { loadCliPrefs, saveCliPrefs } from "./launcherPrefs";
 // 文件名带 View 后缀：Windows 大小写不敏感，避免与纯函数 launcherArgsPreview.ts 解析冲突
 import LauncherArgsPreview from "./LauncherArgsPreviewView";
@@ -42,6 +43,7 @@ import {
   createDefaultDraft,
   isDraftLocalEnvironment,
   resolveDraftProjectPath,
+  resolveDraftLocalCwd,
   YOLO_INHERENT_CLI_TOOLS,
   type LauncherDraft,
 } from "./launcherModel";
@@ -85,6 +87,7 @@ export default function LauncherDialog() {
   );
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [advancedExpanded, setAdvancedExpanded] = useState(false);
   const launchLock = useRef(false);
   const launchGeneration = useRef(0);
 
@@ -92,6 +95,7 @@ export default function LauncherDialog() {
   useEffect(() => {
     launchGeneration.current += 1;
     if (!open) return;
+    setAdvancedExpanded(false);
     const ctxWorkspace = context?.workspaceName
       ? workspaces.find((ws) => ws.name === context.workspaceName)
       : undefined;
@@ -159,6 +163,9 @@ export default function LauncherDialog() {
       : recentEnvironment?.wsl ? "wsl" : draft.environment;
 
   const advancedSummary = useAdvancedSummary(draft, resolvedEnvironment);
+  const launchCwd = resolveDraftLocalCwd(draft, {
+    workspaces, machines: useSshMachinesStore.getState().machines,
+  });
 
   async function handleLaunch() {
     if (launchLock.current) return;
@@ -273,7 +280,13 @@ export default function LauncherDialog() {
             />
           </Field>
 
+          {open && draft.cliTool !== "none" && !draft.worktree?.enabled && launchCwd && (
+            <LauncherConcurrencyHint cwd={launchCwd} onConfigure={() => setAdvancedExpanded(true)} />
+          )}
+
           <LauncherAdvanced
+            expanded={advancedExpanded}
+            onExpandedChange={setAdvancedExpanded}
             summary={advancedSummary}
             environment={
               <LauncherWorktreeRow

@@ -27,6 +27,18 @@ function row(tabId: string, status: TerminalStatusType | null, sessionId = `s-${
 }
 
 describe("classifyTask", () => {
+  it("恢复受阻进等你处理，优先于其他分屏的忙碌或旧完成标记", () => {
+    const blocked = { ...row("blocked", null), restoreIssue: {
+      terminalPaneId: "leaf", reason: "claim-conflict" as const,
+    } };
+
+    expect(classifyTask(blocked, undefined)).toBe("blocked");
+    expect(classifyTask({ ...blocked, status: "thinking" }, { reason: "completed", at: 1 })).toBe("blocked");
+    const groups = groupTasks([blocked], { blocked: { reason: "completed", at: 1 } }, {});
+    expect(groups.needsYou[0]).toMatchObject({ taskKind: "blocked", since: null });
+    expect(groups.settled).toEqual([]);
+  });
+
   it("实时状态：出错 / 等输入 / 忙碌", () => {
     expect(classifyTask(row("a", "error"), undefined)).toBe("error");
     expect(classifyTask(row("a", "waitingInput"), undefined)).toBe("waiting");

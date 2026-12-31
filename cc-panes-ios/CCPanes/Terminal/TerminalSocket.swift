@@ -91,9 +91,8 @@ final class TerminalSocket: TerminalChannel, @unchecked Sendable {
         session.finishTasksAndInvalidate()
     }
 
-    private func send(_ payload: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let text = String(data: data, encoding: .utf8) else { return }
+    private func send(_ command: [String: Any]) {
+        guard let text = try? TerminalCommandFrame.encode(command) else { return }
         task.send(.string(text)) { _ in }
     }
 

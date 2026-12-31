@@ -23,6 +23,7 @@ import { applyRestoredTranscript, persistAgentChatTranscript } from "./agentChat
 import { contentText, useAgentChatStore } from "./useAgentChatStore";
 import { dropAgentChatRemote } from "./useAgentChatRemoteStore";
 import { useBotAskStore } from "./useBotAskStore";
+import { syncAgentChatAttention } from "./agentChatAttention";
 
 const FLUSH_INTERVAL_MS = 16;
 
@@ -155,7 +156,9 @@ function dispatchAgentChatEvent(event: AcpChatEvent): void {
     }
     case "state": {
       const snapshot = payload as AcpChatSnapshot;
+      const previousPhase = store.chats[chatId]?.snapshot?.phase;
       store.setSnapshot(chatId, snapshot);
+      syncAgentChatAttention(chatId, { kind: "state", previousPhase });
       if (snapshot.phase === "exited" || snapshot.phase === "failed") persistAgentChatTranscript(chatId);
       return;
     }
@@ -195,9 +198,11 @@ function dispatchAgentChatEvent(event: AcpChatEvent): void {
     }
     case "permission_request":
       store.enqueuePermission(chatId, payload as AcpPermissionRequest);
+      syncAgentChatAttention(chatId, { kind: "requests" });
       return;
     case "elicitation_request":
       store.enqueueElicitation(chatId, payload as AcpElicitationRequest);
+      syncAgentChatAttention(chatId, { kind: "requests" });
       return;
     case "permission_resolved":
     case "elicitation_resolved":
@@ -206,14 +211,17 @@ function dispatchAgentChatEvent(event: AcpChatEvent): void {
       if (typeof data?.requestKey === "string") {
         if (kind === "permission_resolved") store.finishPermissionResponse(chatId, data.requestKey);
         else store.finishElicitationResponse(chatId, data.requestKey);
+        syncAgentChatAttention(chatId, { kind: "requests" });
       }
       return;
     }
     case "turn_ended": {
-      const data = payload as { stopReason?: string; error?: string; usageLimit?: { resetsAt?: number | null } };
+      const data = payload as { stopReason?: string; error?: string | null; usageLimit?: { resetsAt?: number | null } };
+      const stopReason = data.stopReason ?? "end_turn";
       noteTurnLimit(chatId, data.usageLimit);
-      pauseQueueAfterTurn(chatId, data.stopReason ?? "end_turn");
-      store.turnEnded(chatId, data.stopReason ?? "end_turn", data.error);
+      pauseQueueAfterTurn(chatId, stopReason);
+      store.turnEnded(chatId, stopReason, data.error ?? undefined);
+      syncAgentChatAttention(chatId, { kind: "turn-ended", stopReason, error: data.error });
       persistAgentChatTranscript(chatId);
       return;
     }

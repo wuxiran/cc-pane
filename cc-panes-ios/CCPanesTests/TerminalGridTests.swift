@@ -26,6 +26,17 @@ final class TerminalGridTests: XCTestCase {
         XCTAssertEqual(TerminalReplayPlan.finalGeometry(input), g(200, 50))
     }
 
+    func testInputAndResizeUseDistinctVersionedRequests() throws {
+        let input = try TerminalCommandFrame.encode(["type": "input", "data": "x"])
+        let resize = try TerminalCommandFrame.encode(["type": "resize", "cols": 80, "rows": 24])
+        let ids = try [input, resize].map { text -> UUID in
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            XCTAssertEqual(json["version"] as? Int, 1)
+            return try XCTUnwrap(UUID(uuidString: try XCTUnwrap(json["requestId"] as? String)))
+        }
+        XCTAssertNotEqual(ids[0], ids[1])
+    }
+
     func testOutputFrameCarriesGeometry() {
         let frame = #"{"type":"output","data":"x","endSeq":7,"geometry":{"cols":200,"rows":50}}"#
         XCTAssertEqual(TerminalSocket.parse(.string(frame)), .output("x", endSeq: 7, geometry: g(200, 50)))
