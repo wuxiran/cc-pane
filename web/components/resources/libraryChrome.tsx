@@ -13,9 +13,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { workspaceNameForProject } from "@/hooks/useQuickCommandsSync";
 import { toastErr } from "@/lib/feedback";
-import { isTauriRuntime } from "@/services/runtime";
 import { useWorkspacesStore } from "@/stores";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
 import { useResourceLibraryStore } from "@/stores/useResourceLibraryStore";
 import type { LaunchProfile, McpLayerTarget } from "@/types";
@@ -46,15 +44,7 @@ function writeChosenProfiles(ids: readonly string[]) {
   }
 }
 
-/** 外链：桌面走 opener，浏览器壳用新窗口 */
-export async function openExternalUrl(url: string): Promise<void> {
-  try {
-    if (isTauriRuntime()) await openUrl(url);
-    else window.open(url, "_blank", "noopener,noreferrer");
-  } catch (error) {
-    handleErrorSilent(error, "open external url");
-  }
-}
+export { openExternalUrl } from "@/utils/openExternalUrl";
 
 export function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;

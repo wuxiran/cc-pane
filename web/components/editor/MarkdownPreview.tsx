@@ -49,6 +49,10 @@ const MarkdownPreview = forwardRef<HTMLDivElement, MarkdownPreviewProps>(
           urlTransform={urlTransform}
           components={{
             table: ({ children, ...props }) => <div className="markdown-table-scroll"><table {...props}>{children}</table></div>,
+            // 不带 target 的外链会让主窗口自己跳走；_blank 由 opener 交给系统浏览器。
+            a: ({ node: _node, href, children, ...props }) => (
+              <a {...props} href={href} {...(/^(https?|mailto):/i.test(href ?? "") ? { target: "_blank", rel: "noreferrer" } : {})}>{children}</a>
+            ),
             pre: ({ children, ...props }) => {
               const mermaid = mermaidSource(children);
               if (mermaid !== null) return <MermaidBlock code={mermaid} />;
