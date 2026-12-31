@@ -118,6 +118,22 @@ enum SlashCommands {
         var name: String
         var hint: String
         var id: String { name }
+        /// 点错代价大的（清空 / 退出 / 改写文件）：先问一句再执行。
+        var needsConfirm: Bool { ["/clear", "/new", "/quit", "/init"].contains(name) }
+    }
+
+    /// 输入框里正在打的命令（`/`、`/mo`）；普通文字、已带参数或多行的不算。
+    static func query(in text: String) -> String? {
+        guard text.hasPrefix("/"), !text.contains(where: \.isWhitespace) else { return nil }
+        return text.lowercased()
+    }
+
+    /// 按输入筛选：开头匹配的在前，名字里含有的在后。
+    static func matches(_ query: String, in commands: [Command]) -> [Command] {
+        let word = query.dropFirst()
+        guard !word.isEmpty else { return commands }
+        let starts = commands.filter { $0.name.dropFirst().hasPrefix(word) }
+        return starts + commands.filter { !starts.contains($0) && $0.name.contains(word) }
     }
 
     static func commands(for cliTool: String?) -> [Command] {

@@ -90,4 +90,24 @@ final class TerminalMenuTests: XCTestCase {
         XCTAssertTrue(SlashCommands.commands(for: "codex").contains { $0.name == "/approvals" })
         XCTAssertTrue(SlashCommands.commands(for: nil).contains { $0.name == "/compact" })
     }
+
+    func testSlashQueryOnlyWhileTypingACommand() {
+        XCTAssertEqual(SlashCommands.query(in: "/"), "/")
+        XCTAssertEqual(SlashCommands.query(in: "/Mo"), "/mo")
+        for text in ["", "hello", "看下 /model", "/model opus", "/a\nb"] {
+            XCTAssertNil(SlashCommands.query(in: text), text)
+        }
+    }
+
+    func testSlashMatchesPutPrefixFirst() {
+        let all = SlashCommands.commands(for: "claude")
+        XCTAssertEqual(SlashCommands.matches("/", in: all), all)
+        XCTAssertEqual(SlashCommands.matches("/m", in: all).prefix(3).map(\.name), ["/model", "/mcp", "/memory"])
+        XCTAssertTrue(SlashCommands.matches("/users/me", in: all).isEmpty)
+    }
+
+    func testRiskySlashCommandsAskFirst() {
+        let risky = SlashCommands.commands(for: "claude").filter(\.needsConfirm).map(\.name)
+        XCTAssertEqual(risky, ["/clear", "/init"])
+    }
 }

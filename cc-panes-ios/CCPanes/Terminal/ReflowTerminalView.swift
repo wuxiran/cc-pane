@@ -929,6 +929,12 @@ private struct ReflowInputBar: View {
     /// 锁定的粘滞修饰键：下一个按键栏 / 面板里的键或键盘上敲的字符带上它。
     @State private var sticky: StickyModifier?
     @State private var pins = TerminalKeyPins.shared
+    /// 点「/」打开的命令面板（输入框里打 `/` 也会出现）。
+    @State private var browsingCommands = false
+    /// 打着 `/…` 时手动收起了面板；命令打完或删掉后复位。
+    @State private var commandsDismissed = false
+    /// 等确认的命令。
+    @State private var confirming: SlashCommands.Command?
     /// 正在由菜单插入换行（不是按回车）。
     @State private var insertingNewline = false
 
@@ -958,6 +964,9 @@ private struct ReflowInputBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
+            if !shownCommands.isEmpty {
+                SlashCommandPanel(commands: shownCommands) { pick($0) }
+            }
             if !attachments.isEmpty { attachmentStrip }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -1058,7 +1067,20 @@ private struct ReflowInputBar: View {
             CameraPicker { image in attach([image]) }
                 .ignoresSafeArea()
         }
-        .onChange(of: text) { old, new in textChanged(old: old, new: new) }
+        .onChange(of: text) { old, new in
+            textChanged(old: old, new: new)
+            if SlashCommands.query(in: new) == nil { commandsDismissed = false }
+            // 开始打普通文字：点开的面板让位
+            if !new.isEmpty { browsingCommands = false }
+        }
+        .alert("执行 \(confirming?.name ?? "")？",
+               isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+               presenting: confirming) { command in
+            Button("执行", role: .destructive) { run(command) }
+            Button("取消", role: .cancel) {}
+        } message: { command in
+            Text(command.hint)
+        }
         // 识别中的文字实时写进输入框（接在开始录音前的内容后面）
         .onChange(of: voice.partial) { _, partial in
             if let base = voiceBase, !partial.isEmpty { text = VoiceDraft.live(partial, after: base) }
@@ -1123,20 +1145,38 @@ private struct ReflowInputBar: View {
         }
     }
 
-    /// 「/」：当前 CLI 的常用斜杠命令，点一下直接执行（`/model` 之类会弹选项菜单，再在上方按钮里选）。
+    /// 「/」：打开 / 收起命令面板。面板贴在输入栏上方，不盖住终端和输入框。
     private var commandMenu: some View {
-        Menu {
-            ForEach(commands()) { command in
-                Button { runCommand(command.name) } label: {
-                    Text(command.name)
-                    Text(command.hint)
-                }
-            }
+        Button {
+            let open = !shownCommands.isEmpty
+            browsingCommands = !open
+            commandsDismissed = open && SlashCommands.query(in: text) != nil
         } label: {
-            Image(systemName: "slash.circle.fill").font(.system(size: 28))
+            Image(systemName: shownCommands.isEmpty ? "slash.circle.fill" : "xmark.circle.fill")
+                .font(.system(size: 28))
                 .frame(width: 32, height: 32)
         }
-        .accessibilityLabel("斜杠命令")
+        .accessibilityLabel(shownCommands.isEmpty ? "斜杠命令" : "收起斜杠命令")
+        .accessibilityIdentifier("terminal-slash")
+    }
+
+    /// 面板里此刻的命令；空 = 不显示。
+    private var shownCommands: [SlashCommands.Command] {
+        if let query = SlashCommands.query(in: text), !commandsDismissed {
+            return SlashCommands.matches(query, in: commands())
+        }
+        return browsingCommands ? commands() : []
+    }
+
+    private func pick(_ command: SlashCommands.Command) {
+        if command.needsConfirm { confirming = command } else { run(command) }
+    }
+
+    /// 执行命令（`/model` 之类会弹选项菜单，再在上方按钮里选）。打了一半的 `/…` 清掉，其他草稿留着。
+    private func run(_ command: SlashCommands.Command) {
+        browsingCommands = false
+        if SlashCommands.query(in: text) != nil { text = "" }
+        runCommand(command.name)
     }
 
     /// 「＋」：从相册 / 拍照 / 剪贴板发图片给终端（对应桌面在终端里粘贴、拖入图片）。
@@ -1405,6 +1445,44 @@ private struct CameraPicker: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}
+
+/// 斜杠命令面板：一行一条，最多露出四行半（看得出还能往下划），常用的在最上面。
+private struct SlashCommandPanel: View {
+    let commands: [SlashCommands.Command]
+    let pick: (SlashCommands.Command) -> Void
+    private static let rowHeight: CGFloat = 44
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(commands) { command in
+                    Button { pick(command) } label: {
+                        HStack(spacing: 12) {
+                            Text(command.name)
+                                .font(.system(size: 15, weight: .medium).monospaced())
+                                .foregroundStyle(.white)
+                            Spacer(minLength: 8)
+                            Text(command.hint)
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(height: Self.rowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("slash-\(command.name.dropFirst())")
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(CGFloat(commands.count), 4.5) * Self.rowHeight)
+        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 8)
     }
 }
 
