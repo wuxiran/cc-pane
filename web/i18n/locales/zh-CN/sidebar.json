@@ -1120,6 +1120,8 @@
   "remoteSessions.autoOpened": "手机上开的会话已放到电脑标签里：{{title}}",
   "remoteSessions.autoOpenedMany": "手机上开的 {{count}} 个会话已放到电脑标签里",
   "remoteSessions.goTo": "去看看",
+  "sessionsActive": "活跃 ({{total}})",
+  "sessionsActiveInLayout": "在布局「{{layout}}」里",
   "sessionFilterAll": "全部",
   "sessionTagCli": "终端",
   "sessionTagChat": "对话",

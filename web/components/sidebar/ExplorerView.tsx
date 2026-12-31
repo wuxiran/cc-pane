@@ -14,6 +14,7 @@ import { useSelectedWorkspaceDevice } from "./WorkspaceDeviceSwitcher";
 import WorkspaceTree from "@/components/sidebar/WorkspaceTree";
 import RecentSessionsSection from "@/components/sidebar/RecentSessionsSection";
 import TaskBoardView from "@/components/sidebar/TaskBoardView";
+import TablessSessionsSection from "@/components/sidebar/TablessSessionsSection";
 import { SegmentedTabs } from "@/components/ui/segmented";
 import { useExplorerSectionsStore, type ExplorerMode } from "@/stores/useExplorerSectionsStore";
 import { toggleCommandPalette } from "@/lib/commands/paletteEvents";
@@ -66,6 +67,10 @@ export default function ExplorerView({ onOpenTerminal }: ExplorerViewProps) {
           </TooltipContent>
         </Tooltip>
       </div>
+
+      {/* 手机 / 网页 / 编排端开的、桌面上没有标签的活会话：默认视图里就能看到（空间 / 任务两个模式都在），
+          没有时整块不渲染。它们是本机 daemon 的会话，看其他电脑的工作空间时不显示。 */}
+      {(tasks || !device) && <TablessSessionsSection collapsible />}
 
       {/* 树按内容高度排，放不下才收缩滚动；「最近」紧跟在它下面，不再被顶到面板最底部 */}
       <div

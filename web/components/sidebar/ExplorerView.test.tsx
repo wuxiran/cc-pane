@@ -35,6 +35,11 @@ vi.mock("@/components/sidebar/TaskBoardView", () => ({
   default: ({ active }: { active: boolean }) => <div>task-board-stub:{String(active)}</div>,
 }));
 
+// --- 没有标签的活会话分区 stub：桩掉其引用收集 / 启动记录 IPC ---
+vi.mock("@/components/sidebar/TablessSessionsSection", () => ({
+  default: ({ collapsible }: { collapsible?: boolean }) => <div>tabless-sessions-stub:{String(collapsible)}</div>,
+}));
+
 // --- FileTree stub ---
 vi.mock("@/components/filetree", () => ({
   FileTree: ({ rootPath }: { rootPath: string }) => (
@@ -84,9 +89,12 @@ describe("ExplorerView", () => {
     renderView();
     const device = await screen.findByText("Windows 5090");
     expect(device).toBeVisible();
+    // 没有标签的活会话是本机 daemon 的：看其他电脑的工作空间时不显示，切到任务模式又回来
+    expect(screen.queryByText(/tabless-sessions-stub/)).not.toBeInTheDocument();
     expect(screen.getByText("workspace-tree-stub")).not.toBeVisible();
     fireEvent.click(screen.getByRole("tab", { name: "explorer.modeTasks" }));
     expect(device).not.toBeVisible();
+    expect(screen.getByText("tabless-sessions-stub:true")).toBeVisible();
   });
 
   it("defaults to workspaces mode: mode switch, search button, tree and recent", () => {
@@ -97,6 +105,8 @@ describe("ExplorerView", () => {
     expect(screen.getByRole("tablist", { name: "explorer.modeSwitch" })).toBeInTheDocument();
     expect(screen.getByText("workspace-tree-stub")).toBeVisible();
     expect(screen.getByText("recent-sessions-stub")).toBeVisible();
+    // 手机 / 远程开的、桌面没有标签的会话：默认视图里就挂着（可收起），不用切到会话视图
+    expect(screen.getByText("tabless-sessions-stub:true")).toBeVisible();
     // 标题旁只有「工作空间 | 任务」两档切换
     expect(screen.getAllByRole("tab")).toHaveLength(2);
     expect(screen.getByRole("tab", { name: "explorer.modeWorkspaces" })).toHaveAttribute("aria-selected", "true");
@@ -125,6 +135,7 @@ describe("ExplorerView", () => {
 
     expect(useExplorerSectionsStore.getState().explorerMode).toBe("tasks");
     expect(screen.getByText("task-board-stub:true")).toBeVisible();
+    expect(screen.getByText("tabless-sessions-stub:true")).toBeVisible();
     expect(screen.getByText("workspace-tree-stub")).not.toBeVisible();
     expect(screen.getByText("recent-sessions-stub")).not.toBeVisible();
     // 搜索按钮两种模式都在

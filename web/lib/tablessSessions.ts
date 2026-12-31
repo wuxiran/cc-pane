@@ -55,13 +55,18 @@ export function resolveAdoptRuntime(
   return { ok: false, kind };
 }
 
-/** 活着（未退出）且没有任何标签 / 后台用途引用的会话，最近有动静的在前。 */
+/**
+ * 活着（未退出）且桌面上没有任何地方显示的会话，最近有动静的在前。
+ * 侧栏列表给 `displayed` 传「有标签 / Self-Chat / Runner 在显示」的口径
+ * （collectDisplayedSessionIdsAcrossSources），不是杀会话的保护集：
+ * 只被 TaskBinding 指着、没有标签的会话仍然要列出来。
+ */
 export function selectTablessSessions(
   statuses: Iterable<TerminalStatusInfo>,
-  referenced: ReadonlySet<string>,
+  displayed: ReadonlySet<string>,
 ): TerminalStatusInfo[] {
   return [...statuses]
-    .filter((info) => info.status !== "exited" && !referenced.has(info.sessionId))
+    .filter((info) => info.status !== "exited" && !displayed.has(info.sessionId))
     .sort((a, b) => activity(b) - activity(a));
 }
 
