@@ -300,3 +300,30 @@ async fn native_codex_handshake_and_model_list() {
         .is_some_and(|models| !models.is_empty()));
     client.shutdown().await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_oversized_reply_fails_only_its_own_request() {
+    let (client, _events, _dir) = fixture(
+        &format!(
+            "{HANDSHAKE}\n{}",
+            r#"
+first=json.loads(sys.stdin.readline())
+print(json.dumps({'id':first['id'],'result':'x'*(40*1024*1024)}),flush=True)
+second=json.loads(sys.stdin.readline())
+print(json.dumps({'id':second['id'],'result':'fine'}),flush=True)
+third=json.loads(sys.stdin.readline())
+print(json.dumps({'method':'item/started','params':{'id':third['id'],'result':'x'*(17*1024*1024)}}),flush=True)
+time.sleep(30)
+"#
+        ),
+        Duration::from_secs(20),
+    )
+    .await;
+    let error = client.request("history", json!({})).await.unwrap_err();
+    assert_eq!(error.code(), Some("CODEX_APP_SERVER_FRAME_TOO_LARGE"));
+    assert_eq!(client.request("next", json!({})).await.unwrap(), "fine");
+    // 事件丢不得，仍然断开。
+    let error = client.request("event", json!({})).await.unwrap_err();
+    assert_eq!(error.code(), Some("CODEX_APP_SERVER_PROTOCOL"));
+}

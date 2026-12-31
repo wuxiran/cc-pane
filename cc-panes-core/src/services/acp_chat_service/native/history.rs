@@ -47,10 +47,10 @@ impl Session {
             return Ok(turns);
         }
         let thread = self.thread_id().await?;
-        let mut cursor = Value::Null;
+        let mut params = json!({"threadId":thread,"sortDirection":"asc","itemsView":"full","limit":100,"cursor":null});
         let mut result = Vec::new();
-        for _ in 0..200 {
-            let page=self.client.request("thread/turns/list",json!({"threadId":thread,"sortDirection":"asc","itemsView":"full","limit":100,"cursor":cursor})).await?;
+        for _ in 0..=20_000 {
+            let page = self.turns_page(&mut params).await?;
             result.extend(page["data"].as_array().into_iter().flatten().cloned());
             if result.len() > 20_000 {
                 return Err(AppError::from(
@@ -61,12 +61,40 @@ impl Session {
             if next.is_null() {
                 return Ok(result);
             }
-            if next == cursor {
+            if next == params["cursor"] {
                 return Err(AppError::from("Codex returned a repeated history cursor"));
             }
-            cursor = next;
+            params["cursor"] = next;
         }
         Err(AppError::from("Thread history exceeds pagination limit"))
+    }
+
+    /// 取一页回合。回复超过单帧上限就减小 `limit`（留给后面的页沿用）；只剩一个回合还
+    /// 放不下时，这一页的图片换成引用。
+    pub(super) async fn turns_page(&self, params: &mut Value) -> AppResult<Value> {
+        let mut attempt = params.clone();
+        loop {
+            match self
+                .client
+                .request("thread/turns/list", attempt.clone())
+                .await
+            {
+                Ok(page) if page["data"].is_array() => return Ok(page),
+                Ok(_) => return Err(AppError::from("Codex returned an invalid turn list")),
+                Err(error) if error.code() == Some("CODEX_APP_SERVER_FRAME_TOO_LARGE") => {
+                    let limit = attempt["limit"].as_u64().unwrap_or(1);
+                    if limit > 1 {
+                        attempt["limit"] = json!(limit / 2);
+                        params["limit"] = json!(limit / 2);
+                    } else if attempt["deferImages"] != true {
+                        attempt["deferImages"] = json!(true);
+                    } else {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
     async fn replay_item(&self, item: &Value) {
         match item["type"].as_str() {
