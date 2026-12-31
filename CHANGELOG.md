@@ -37,6 +37,7 @@
 - Frequent launches in empty panes now show the launch profile name and launch with that profile, instead of silently switching back to the default.
 - AI panels in installed builds show their styles and respond to their buttons again. The app's own security policy was blocking both.
 - Phone: reading back in a chat no longer jumps to the bottom when new text arrives, unsent text and attachments are kept when you leave or the app is closed, chats with history no longer sometimes open blank, and one slow computer no longer holds up the others.
+- Phone: "In progress" on the session home lists only sessions that are working, with the rest under "Idle"; workers stay under their leader after the desktop restarts; the tab bar no longer collapses while scrolling.
 - Phone: scrolling up in a terminal now shows messages that arrived while the page was open. The history was only fetched when the page opened, so part of the conversation was missing.
 - Phone: the session list no longer fills up with internal subagent records, which could not be started. The desktop session list is cleaned up too.
 - Agent Chat, automations and bots with Claude now use the Claude command set in Settings, like terminals do. Before, they ran the stock Claude and could fail with "Authentication required".

@@ -25,6 +25,19 @@ final class SessionHomeUITests: XCTestCase {
         XCTAssertFalse(app.buttons["open-leader"].exists)
     }
 
+    /// 往下滑时底部标签一直都在。
+    func testTabsStayWhileScrolling() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoMode", "YES", "-appearance", "dark"]
+        app.launch()
+        XCTAssertTrue(app.buttons["展开 worker"].firstMatch.waitForExistence(timeout: 20))
+        app.swipeUp()
+        attach(app, "home-scrolled")
+        for name in ["会话", "工作空间", "我的"] {
+            XCTAssertTrue(app.tabBars.buttons[name].firstMatch.isHittable, "滑动后看不到「\(name)」")
+        }
+    }
+
     /// 新建会话时能选运行配置，关掉再打开还记得。
     func testLaunchSheetRemembersProfile() throws {
         continueAfterFailure = false

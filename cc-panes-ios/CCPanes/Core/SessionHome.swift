@@ -4,8 +4,9 @@ import Foundation
 //
 // 规则：
 // - 同一个对话只出现一次（按 CLI 对话 id 去重；在跑的优先于历史）；
-// - 派活的会话（leader）固定在「团队」一栏，worker 只列在它下面，不进「做完未看 / 进行中」，
+// - 派活的会话（leader）固定在「团队」一栏，worker 只列在它下面，不进「做完未看 / 进行中 / 空闲」，
 //   开再多 worker 也不会把 leader 挤走；只有等你处理的 worker 会另外出现在「需要你」；
+// - 「进行中」只放真在跑的，开着但没在干活的进「空闲」；
 // - 「团队」的顺序只看置顶和名称，不随 worker 的动静跳来跳去。
 
 /// 一行会话的状态（全 App 只用这一套词）。
@@ -74,8 +75,8 @@ struct HomeTeam: Identifiable, Equatable, Sendable {
         worker.card.flatMap { titles[$0.sessionId] } ?? worker.title
     }
     var title: String { leader?.title ?? group.title }
-    var active: [OrchestrationWorker] { group.workers.filter(\.state.isActive) }
-    var finished: [OrchestrationWorker] { group.workers.filter { !$0.state.isActive } }
+    var active: [OrchestrationWorker] { group.workers.filter { $0.state.isActive || $0.isOpen } }
+    var finished: [OrchestrationWorker] { group.workers.filter { !($0.state.isActive || $0.isOpen) } }
 
     /// 「3 个 worker · 1 等你 · 2 在跑」；在跑的都没了就说「都结束了」。
     var summary: String {
@@ -84,6 +85,7 @@ struct HomeTeam: Identifiable, Equatable, Sendable {
         if counts.waiting > 0 { parts.append("\(counts.waiting) 等你") }
         if counts.running > 0 { parts.append("\(counts.running) 在跑") }
         if counts.idle > 0 { parts.append("\(counts.idle) 空闲") }
+        if counts.done > 0, !active.isEmpty { parts.append("\(counts.done) 完成") }
         if counts.failed > 0 { parts.append("\(counts.failed) 失败") }
         if active.isEmpty { parts.append("都结束了") }
         return parts.joined(separator: " · ")
@@ -115,9 +117,11 @@ struct SessionHome: Equatable {
     var teams: [HomeTeam] = []
     var unread: [HomeSession] = []
     var active: [HomeSession] = []
+    /// 开着但此刻没在干活（含出错的、离线电脑上的）。
+    var idle: [HomeSession] = []
     var recent: [HomeRecent] = []
 
-    var isEmpty: Bool { needsYou.isEmpty && teams.isEmpty && unread.isEmpty && active.isEmpty && recent.isEmpty }
+    var isEmpty: Bool { needsYou.isEmpty && teams.isEmpty && unread.isEmpty && active.isEmpty && idle.isEmpty && recent.isEmpty }
 
     static let recentLimit = 15
 
@@ -138,20 +142,18 @@ struct SessionHome: Equatable {
         var home = SessionHome()
         for source in sources { home.add(source, book: book, only: only, now: now) }
         if only == nil {
-            home.active += local.map { item in
-                HomeSession(computerId: LocalChatListItem.computerId, kind: .local(item), title: item.title,
-                            detail: item.preview, project: item.modelId,
-                            state: item.isGenerating ? .running : (item.hasError ? .failed : .idle),
-                            updatedAt: item.updatedAt)
+            for item in local {
+                home.place(HomeSession(computerId: LocalChatListItem.computerId, kind: .local(item), title: item.title,
+                                       detail: item.preview, project: item.modelId,
+                                       state: item.isGenerating ? .running : (item.hasError ? .failed : .idle),
+                                       updatedAt: item.updatedAt))
             }
         }
         home.needsYou.sort(by: newerFirst)
         home.unread.sort(by: newerFirst)
-        home.active.sort { a, b in
-            if a.pinned != b.pinned { return a.pinned }
-            if (a.state == .running) != (b.state == .running) { return a.state == .running }
-            return newerFirst(a, b)
-        }
+        let byPin = { (a: HomeSession, b: HomeSession) in a.pinned != b.pinned ? a.pinned : newerFirst(a, b) }
+        home.active.sort(by: byPin)
+        home.idle.sort(by: byPin)
         home.teams.sort { a, b in
             if (a.leader == nil) != (b.leader == nil) { return a.leader != nil }
             let pinA = a.leader?.pinned == true, pinB = b.leader?.pinned == true
@@ -169,6 +171,14 @@ struct SessionHome: Equatable {
         return x != y ? x > y : a.id < b.id
     }
 
+    private mutating func place(_ session: HomeSession) {
+        switch session.state {
+        case .running: active.append(session)
+        case .unread: unread.append(session)
+        default: idle.append(session)
+        }
+    }
+
     private mutating func add(_ source: Source, book: SessionMarkBook, only: Set<String>?, now: Date) {
         let key = { (id: String) in SessionMarkBook.key(computerId: source.computerId, sessionId: id) }
         let sessions = Self.sessions(source, book: book)
@@ -179,7 +189,7 @@ struct SessionHome: Equatable {
         let groups = source.orchestration.groups.filter { group in
             switch group.kind {
             case .live: group.master.map { byId[$0.sessionId] != nil } ?? false
-            case .ended: group.workers.contains { $0.state.isActive && $0.card.map { byId[$0.sessionId] != nil } ?? false }
+            case .ended: group.workers.contains { $0.card.map { byId[$0.sessionId] != nil } ?? false }
             case .direct: false
             }
         }
@@ -209,7 +219,7 @@ struct SessionHome: Equatable {
             }
             if session.leaderTitle != nil || leaders.contains(session.sessionId) { continue }
             if book.isHidden(key(session.sessionId), at: now) { continue }
-            if session.state == .unread { unread.append(session) } else { active.append(session) }
+            place(session)
         }
 
         guard only == nil else { return }

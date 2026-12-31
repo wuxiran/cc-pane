@@ -57,7 +57,7 @@ struct HomeSessionRow: View {
                         .font(.caption.weight(.medium)).foregroundStyle(.purple).lineLimit(1)
                 }
                 if !session.detail.isEmpty {
-                    Text(session.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    Text(session.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Text(homeMeta(session, computer: computer)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }

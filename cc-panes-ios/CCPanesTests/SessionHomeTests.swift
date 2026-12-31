@@ -39,6 +39,36 @@ final class SessionHomeTests: XCTestCase {
         XCTAssertTrue(home.active.isEmpty, "worker 和 leader 都不再混进普通列表")
     }
 
+    func testOnlyRunningSessionsCountAsInProgress() {
+        let home = build(source([card("run"), card("rest", status: "idle")]))
+        XCTAssertEqual(ids(home.active), ["run"])
+        XCTAssertEqual(ids(home.idle), ["rest"])
+    }
+
+    /// 电脑端重启后会话都换了新 id，早就交过活的 worker 仍归在 leader 下面。
+    func testTeamSurvivesDesktopRestart() {
+        func open(_ id: String, _ title: String, tab: String, status: String = "idle") -> MirrorCard {
+            var card = card(id, title, status: status)
+            card.projectPath = "/w/app"
+            card.tab = LayoutTabMeta(tabId: tab)
+            return card
+        }
+        func old(_ title: String) -> TaskBindingSummary {
+            TaskBindingSummary(id: "b-" + title, title: title, sessionId: "old-" + title, status: "completed",
+                               updatedAt: "2026-11-01T00:00:00Z", parentTabId: "tab-lead",
+                               parentSessionId: "old-lead", projectPath: "/w/app")
+        }
+        let home = build(source([open("new-lead", "总控", tab: "tab-lead"), open("new-a", "A 账号", tab: "a"),
+                                 open("new-b", "B 产品", tab: "b", status: "active"),
+                                 open("x1", "重名", tab: "x1"), open("x2", "重名", tab: "x2")],
+                                bindings: [old("A 账号"), old("B 产品"), old("重名"), old("早关掉的")]))
+        XCTAssertEqual(home.teams.map(\.title), ["总控"])
+        XCTAssertEqual(home.teams.first?.active.compactMap { $0.card?.sessionId }, ["new-b", "new-a"])
+        XCTAssertEqual(home.teams.first?.active.map(\.state), [.running, .done])
+        XCTAssertEqual(Set(ids(home.idle)), ["x1", "x2"], "对不准是谁的不乱归")
+        XCTAssertTrue(home.active.isEmpty)
+    }
+
     func testWaitingWorkerSurfacesWithItsLeaderName() {
         let home = build(source([card("lead", "负责人"), card("w1", status: "waitingInput"), card("w2")],
                                 bindings: [binding("w1", parent: "lead"), binding("w2", parent: "lead")]))
@@ -64,7 +94,7 @@ final class SessionHomeTests: XCTestCase {
         let home = build(input)
         XCTAssertEqual(ids(home.needsYou), ["chat-1"])
         XCTAssertEqual(home.needsYou.first?.state, .approval)
-        XCTAssertEqual(ids(home.active), ["chat-2"])
+        XCTAssertEqual(ids(home.idle), ["chat-2"])
         XCTAssertEqual(home.recent.map(\.id), ["c|r9"], "正在跑的对话不再出现在历史里")
     }
 
@@ -87,7 +117,7 @@ final class SessionHomeTests: XCTestCase {
         input.online = false
         let home = build(input)
         XCTAssertTrue(home.needsYou.isEmpty)
-        XCTAssertEqual(home.active.first?.state, .offline)
+        XCTAssertEqual(home.idle.first?.state, .offline)
     }
 
     func testDirectoryNamedTabUsesTheTaskTitle() {

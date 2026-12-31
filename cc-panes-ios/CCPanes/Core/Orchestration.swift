@@ -10,7 +10,10 @@ import Foundation
 // 4. 信封的 `parentSessionId`（派发时 master 的 PTY 会话）→ 同会话的活卡（master 重启过就对不上）。
 // 有父信息却都对不上的 → 「master 已结束」组（同一 master 一组，标题用派发时记下的 parentTitle）；
 // 派发出来但没有任何父信息的 → 「直接派发」组。
-// 每条 worker 只在「还没结束」或「24h 内有更新」时展示。
+// 每条 worker 只在「会话还开着」「还没结束」或「24h 内有更新」时展示。
+//
+// 绑定 → 活会话：先按 sessionId；电脑端重启后会话换了新 id、绑定还记着旧的，
+// 就按 tabId、再按「标题 + 项目目录」都相同且唯一的标签页对上。
 
 /// `/api/task-bindings/query` 的一条（只取编排视图要用的字段；metadata 里只读派发信封的父字段）。
 struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
@@ -20,6 +23,7 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
     var parentId: String?
     var sessionId: String?
     var tabId: String?
+    var projectPath: String?
     /// pending / running / waiting / completed / failed
     var status: String
     var progress: Int?
@@ -44,7 +48,8 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
          tabId: String? = nil, status: String, progress: Int? = nil, createdAt: String? = nil,
          updatedAt: String? = nil, parentTabId: String? = nil, parentSessionId: String? = nil,
          parentBindingId: String? = nil, parentChatId: String? = nil, parentTitle: String? = nil,
-         origin: String? = nil, isDispatched: Bool = true) {
+         origin: String? = nil, isDispatched: Bool = true, projectPath: String? = nil) {
+        self.projectPath = projectPath
         self.id = id
         self.title = title
         self.role = role
@@ -65,7 +70,7 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, role, parentId, sessionId, tabId, status, progress, createdAt, updatedAt, metadata
+        case id, title, role, parentId, sessionId, tabId, projectPath, status, progress, createdAt, updatedAt, metadata
     }
 
     private struct Metadata: Decodable {
@@ -88,6 +93,7 @@ struct TaskBindingSummary: Decodable, Sendable, Equatable, Identifiable {
         parentId = try? c.decodeIfPresent(String.self, forKey: .parentId)
         sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId)
         tabId = try? c.decodeIfPresent(String.self, forKey: .tabId)
+        projectPath = try? c.decodeIfPresent(String.self, forKey: .projectPath)
         status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "pending"
         progress = try? c.decodeIfPresent(Int.self, forKey: .progress)
         createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
@@ -181,6 +187,8 @@ struct OrchestrationWorker: Identifiable, Equatable, Sendable {
     var state: WorkerState
 
     var id: String { binding.id }
+    /// 会话还开着（任务可能已完成，但还能点进去接着用）。
+    var isOpen: Bool { card.map { $0.phase != .exited } ?? false }
     var title: String { card?.displayTitle ?? cleanSessionTitle(binding.title) }
 }
 
@@ -298,6 +306,20 @@ enum OrchestrationResolver {
             return candidates.first(where: \.isActiveLeaf) ?? candidates.first
         }
 
+        let cardsByName = Dictionary(grouping: terminals.filter { $0.phase != .exited }) {
+            [$0.projectPath ?? "", $0.displayTitle]
+        }
+
+        func workerCard(of binding: TaskBindingSummary) -> MirrorCard? {
+            if let session = nonEmpty(binding.sessionId), let live = cardBySession[session] { return live }
+            if let byTab = card(inTab: binding.tabId, preferring: nil) { return byTab }
+            let title = cleanSessionTitle(binding.title)
+            // 标题只是目录名时说明不了是谁
+            guard let project = nonEmpty(binding.projectPath), !title.isEmpty, title != pathBasename(project),
+                  let same = cardsByName[[project, title]], same.count == 1 else { return nil }
+            return same[0]
+        }
+
         func master(of binding: TaskBindingSummary) -> MirrorCard? {
             if let chat = nonEmpty(binding.parentChatId).flatMap({ chatById[$0] }) { return chat }
             if let byTab = card(inTab: binding.parentTabId, preferring: binding.parentSessionId) { return byTab }
@@ -323,7 +345,10 @@ enum OrchestrationResolver {
             if let session = nonEmpty(binding.sessionId) {
                 guard seenSessions.insert(session).inserted else { continue } // 同会话的旧绑定（重派 / 续接）
             }
-            let workerCard = nonEmpty(binding.sessionId).flatMap { cardBySession[$0] }
+            let workerCard = workerCard(of: binding)
+            if let live = workerCard?.sessionId, live != binding.sessionId {
+                guard seenSessions.insert(live).inserted else { continue }
+            }
             let worker = OrchestrationWorker(binding: binding, card: workerCard,
                                              state: state(of: binding, card: workerCard))
             guard isRecent(worker, now: now) else { continue }
@@ -361,14 +386,17 @@ enum OrchestrationResolver {
         return index
     }
 
-    /// 还没结束，或最近 24h 内有更新。
+    /// 会话还开着、还没结束，或最近 24h 内有更新。
     static func isRecent(_ worker: OrchestrationWorker, now: Date) -> Bool {
-        if worker.state.isActive { return true }
+        if worker.isOpen || worker.state.isActive { return true }
         guard let updated = worker.binding.updatedDate else { return false }
         return now.timeIntervalSince(updated) <= recentWindow
     }
 
     static func state(of binding: TaskBindingSummary, card: MirrorCard?) -> WorkerState {
+        // 交过活的 worker 又被叫起来干活：以会话此刻的情况为准
+        if card?.phase == .waiting { return .waiting }
+        if card?.phase == .running { return .running }
         switch binding.status {
         case "completed": return .done
         case "failed": return .failed
