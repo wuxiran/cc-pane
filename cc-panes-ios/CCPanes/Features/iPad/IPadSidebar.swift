@@ -14,6 +14,7 @@ struct IPadSidebar: View {
     @Environment(\.ipadSidebarPanelWidth) private var panelWidth
     @State private var data = SidebarDataModel()
     @State private var failure: String?
+    @State private var scheduling: TabScheduleTarget?
 
     private var link: ComputerLink? {
         hub.links.first { $0.id == bench.computerId } ?? hub.links.first
@@ -44,6 +45,7 @@ struct IPadSidebar: View {
             guard link.status.isOnline else { return }
             await data.poll(api: link.api, chats: link.chats?.service)
         }
+        .tabSchedulesSheet($scheduling, hub: hub)
         .alert("操作失败", isPresented: Binding { failure != nil } set: { if !$0 { failure = nil } }) {
             Button("好", role: .cancel) {}
         } message: {
@@ -77,6 +79,9 @@ struct IPadSidebar: View {
             open: { item, placement in withAnimation(.snappy(duration: 0.2)) { bench.open(item, placement: placement) } },
             launch: { request, tool, resumeId in await launch(request, tool: tool, resumeId: resumeId) },
             close: { row in await close(row) },
+            schedules: { row in link?.activeSchedules(link?.scheduleTarget(row)) ?? 0 },
+            openSchedules: link?.schedulesSupported == true ? { row in scheduling = link?.scheduleTarget(row) } : nil,
+            closeWarning: { base, row in link?.endWarning(base, for: link?.scheduleTarget(row)) ?? base },
             resumeChat: { entry in
                 guard let link else { return }
                 router.open(.resume(entry, computerId: link.id))
@@ -106,6 +111,7 @@ struct IPadSidebar: View {
         do {
             for item in row.items where item.kind == .terminal { try await mirror.kill(item.targetId) }
             for item in row.items { bench.remove(item) }
+            await link?.tabSchedules?.reload()
         } catch {
             failure = error.localizedDescription
         }
@@ -133,11 +139,31 @@ struct SidebarContext {
     /// 直接启动（落点 · CLI · 恢复 id）。
     var launch: (LaunchRequest, CliTool, String?) async -> Void
     var close: (SidebarRow) async -> Void
+    /// 还会触发的定时条数（行上的小钟）。
+    var schedules: (SidebarRow) -> Int
+    /// 打开定时任务；nil = 电脑端不支持。
+    var openSchedules: ((SidebarRow) -> Void)?
+    /// 关闭前的说明：原来的话 + 会停下的定时。
+    var closeWarning: (String, SidebarRow) -> String
     var resumeChat: (AcpHistoryEntry) -> Void
     var mirror: (MirrorGroup) -> Void
 
     func isActive(_ row: SidebarRow) -> Bool {
         guard let activeItem else { return false }
         return row.items.contains { $0.sameTarget(as: activeItem) }
+    }
+}
+
+extension ComputerLink {
+    /// 侧栏一行 = 桌面一个标签；分屏标签整行挂在标签上，不指定格。
+    func scheduleTarget(_ row: SidebarRow) -> TabScheduleTarget {
+        if row.kind == .agentChat {
+            return TabScheduleTarget(computerId: id, tabId: row.primary.targetId, sessionId: nil, title: row.title,
+                                     kind: .agentChat, projectPath: nonEmpty(row.projectPath), cliTool: row.engines.last)
+        }
+        let session = row.primary.targetId
+        // 不在桌面布局里的会话，行 id 就是会话 id：没有标签可带
+        return TabScheduleTarget(computerId: id, tabId: row.id == session ? nil : row.id, sessionId: session, title: row.title,
+                                 kind: .terminal, projectPath: nonEmpty(row.projectPath), cliTool: row.engines.last)
     }
 }

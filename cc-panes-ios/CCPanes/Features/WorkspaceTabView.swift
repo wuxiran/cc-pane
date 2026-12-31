@@ -21,6 +21,7 @@ struct WorkspaceTabView: View {
     @State private var quickError: String?
     @State private var query = ""
     @State private var resuming: String?
+    @State private var scheduling: TabScheduleTarget?
     @AppStorage("workspaceSort") private var sortRaw = WorkspaceSort.recent.rawValue
 
     static let continueLimit = 4
@@ -39,6 +40,7 @@ struct WorkspaceTabView: View {
                 .homeTabChrome()
                 .navigationDestination(for: WorkspaceRoute.self) { destination($0) }
                 .sheet(item: $launching) { target in launchSheet(target) }
+                .tabSchedulesSheet($scheduling, hub: hub)
                 .alert("没能打开", isPresented: Binding(get: { quickError != nil }, set: { if !$0 { quickError = nil } })) {
                     Button("好") {}
                 } message: {
@@ -235,15 +237,19 @@ struct WorkspaceTabView: View {
     }
 
     private func sessionButton(_ row: SessionRow, showPlace: Bool = true) -> some View {
-        Button { open(row) } label: {
+        let link = hub.link(row.computerId)
+        let target = row.live?.scheduleTarget(computerId: row.computerId)
+        let schedules = link?.activeSchedules(target) ?? 0
+        let schedule: (() -> Void)? = target != nil && link?.schedulesSupported == true ? { scheduling = target } : nil
+        return Button { open(row) } label: {
             SessionRowView(row: row, showPlace: showPlace, computer: multi ? hub.name(row.computerId) : nil,
                            busy: resuming == row.id,
                            unread: row.live.map { hub.marks.isUnread(row.computerId, $0.sessionId) } ?? false,
-                           favorite: FavoriteStore.shared.isFavorite(row))
+                           favorite: FavoriteStore.shared.isFavorite(row), schedules: schedules)
         }
         .tint(.primary)
         .disabled(resuming != nil)
-        .favoriteActions(row)
+        .favoriteActions(row, schedules: schedules, onSchedule: schedule)
     }
 
     @ViewBuilder private func workspaceList(_ link: ComputerLink, query q: String) -> some View {
@@ -471,7 +477,8 @@ struct WorkspaceTabView: View {
 
 extension View {
     /// 会话行的「收藏 / 取消收藏」：左滑 + 长按菜单。没有对话 id（不能续接的 CLI）的行不给。
-    @ViewBuilder func favoriteActions(_ row: SessionRow) -> some View {
+    /// 在跑的会话菜单里另有「定时任务」（`onSchedule`）。
+    @ViewBuilder func favoriteActions(_ row: SessionRow, schedules: Int = 0, onSchedule: (() -> Void)? = nil) -> some View {
         if let favorite = FavoriteConversation(row: row) {
             let on = FavoriteStore.shared.contains(favorite.id)
             swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -484,7 +491,10 @@ extension View {
                 Button { FavoriteStore.shared.toggle(favorite) } label: {
                     Label(on ? "取消收藏" : "收藏", systemImage: on ? "star.slash" : "star")
                 }
+                TabScheduleMenuItem(count: schedules, action: onSchedule)
             }
+        } else if onSchedule != nil {
+            contextMenu { TabScheduleMenuItem(count: schedules, action: onSchedule) }
         } else {
             self
         }
@@ -504,6 +514,7 @@ struct SessionRowView: View {
     var busy = false
     var unread = false
     var favorite = false
+    var schedules = 0
 
     var body: some View {
         let phase = row.phase
@@ -514,6 +525,7 @@ struct SessionRowView: View {
                 if favorite {
                     Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow).accessibilityLabel("已收藏")
                 }
+                TabScheduleMark(count: schedules)
                 Spacer(minLength: 6)
                 if busy {
                     ProgressView().controlSize(.small)

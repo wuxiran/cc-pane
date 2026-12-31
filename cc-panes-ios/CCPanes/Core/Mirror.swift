@@ -75,6 +75,8 @@ struct LayoutTabMeta: Equatable, Sendable {
     var pinned = false
     var titleRenamed = false
     var workspaceName: String?
+    /// 分屏标签里的哪一格（标签只有一格时为 nil）。
+    var paneId: String?
     /// 该 leaf 的 CLI 会话 id（leaf 级优先，其次 tab 级；"new" 视为无）。
     var resumeId: String?
 
@@ -87,10 +89,11 @@ struct LayoutTabMeta: Equatable, Sendable {
         self.resumeId = resumeId
     }
 
-    init(_ tab: LayoutTab, leafResumeId: String? = nil) {
+    init(_ tab: LayoutTab, leafResumeId: String? = nil, paneId: String? = nil) {
         let resume = [leafResumeId, tab.resumeId].compactMap { $0 }.first { !$0.isEmpty && $0 != "new" }
         self.init(tabId: tab.id, pinned: tab.pinned, titleRenamed: tab.titleRenamed,
                   workspaceName: nonEmpty(tab.workspaceName), resumeId: resume)
+        self.paneId = paneId
     }
 }
 
@@ -137,7 +140,7 @@ func collectSessionCards(_ snapshot: LayoutSnapshot) -> [SessionCard] {
                     continue
                 }
                 guard tab.isTerminal else { continue }
-                for (sid, cli, active, resume) in terminalSessions(of: tab, panelActiveTabId: panel.activeTabId)
+                for (sid, cli, active, resume, pane) in terminalSessions(of: tab, panelActiveTabId: panel.activeTabId)
                 where seen.insert(sid).inserted {
                     cards.append(SessionCard(
                         sessionId: sid,
@@ -149,7 +152,7 @@ func collectSessionCards(_ snapshot: LayoutSnapshot) -> [SessionCard] {
                         isCurrentLayout: layout.id == snapshot.currentLayoutId,
                         paneOrdinal: index + 1,
                         isActiveLeaf: active,
-                        tab: LayoutTabMeta(tab, leafResumeId: resume)))
+                        tab: LayoutTabMeta(tab, leafResumeId: resume, paneId: pane)))
                 }
             }
         }
@@ -157,18 +160,19 @@ func collectSessionCards(_ snapshot: LayoutSnapshot) -> [SessionCard] {
     return cards
 }
 
-/// 一个 terminal tab 里的 (sessionId, cliTool, 是否聚焦, leaf 级 resumeId)。
-private func terminalSessions(of tab: LayoutTab, panelActiveTabId: String?) -> [(String, String?, Bool, String?)] {
+/// 一个 terminal tab 里的 (sessionId, cliTool, 是否聚焦, leaf 级 resumeId, 分屏格 id——只有一格时 nil)。
+private func terminalSessions(of tab: LayoutTab, panelActiveTabId: String?) -> [(String, String?, Bool, String?, String?)] {
     let leaves = collectTerminalLeaves(tab.terminalRootPane)
     if !leaves.isEmpty {
         return leaves.compactMap { leaf in
             // 单 leaf 的 tab「聚焦」恒为真，不标「当前」（Flutter 版会每张卡都标）
             leaf.effectiveSessionId.map {
-                ($0, leaf.cliTool ?? tab.cliTool, leaves.count > 1 && leaf.id == tab.activeTerminalPaneId, leaf.resumeId)
+                ($0, leaf.cliTool ?? tab.cliTool, leaves.count > 1 && leaf.id == tab.activeTerminalPaneId, leaf.resumeId,
+                 leaves.count > 1 ? nonEmpty(leaf.id) : nil)
             }
         }
     }
     // 无 terminalRootPane 的旧/最小快照：回落 tab 顶层
     guard let sid = nonEmpty(tab.sessionId) ?? nonEmpty(tab.savedSessionId) else { return [] }
-    return [(sid, tab.cliTool, tab.id == panelActiveTabId, nil)]
+    return [(sid, tab.cliTool, tab.id == panelActiveTabId, nil, nil)]
 }

@@ -16,6 +16,8 @@ struct MirrorCardRow: View {
     var offline = false
     /// 手机上还排着没发出去的消息数（终端页发送队列）。
     var queued = 0
+    /// 还会触发的定时条数。
+    var schedules = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -37,6 +39,7 @@ struct MirrorCardRow: View {
                                 .rotationEffect(.degrees(45))
                                 .accessibilityLabel("已置顶")
                         }
+                        TabScheduleMark(count: schedules)
                     }
                     HStack(spacing: 4) {
                         if syncedAt != nil, !offline {
