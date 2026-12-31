@@ -9,6 +9,7 @@ pub mod rpc;
 pub mod shell;
 pub mod tools;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use self::tools::RemoteTools;
 use crate::models::SshMachine;
 use crate::services::{SshConnectionService, SshCredentialService, SshMachineService};
 use crate::utils::atomic_file::write_atomic;
+use crate::utils::error::AppError;
 
 const MAX_INSTRUCTIONS: usize = 64 * 1024;
 
@@ -64,6 +66,16 @@ pub fn prepare(
     machine: &SshMachine,
     path: &str,
 ) -> Result<PathBuf> {
+    // 远端工具在独立进程里连接，只读得到系统钥匙串；密码只在本进程内存里时会话打得开、工具却全部
+    // 失败，所以在这里就说清楚。
+    if let Some(name) = connection.machine_without_saved_password(machine) {
+        return Err(AppError::coded_with_params(
+            "REMOTE_WORKSPACE_PASSWORD_NOT_SAVED",
+            format!("The SSH password of {name} is not saved on this computer. Edit the SSH host, select \"Remember password\", then try again."),
+            HashMap::from([("name".to_string(), name)]),
+        )
+        .into());
+    }
     let shell = RemoteShell::new(connection, machine.clone());
     let root = shell.resolve_root(path)?;
     if !shell.is_dir(root.as_str())? {
@@ -94,6 +106,34 @@ pub fn prepare(
         serde_json::to_string_pretty(&marker)?.as_bytes(),
     )?;
     Ok(dir)
+}
+
+/// 占位目录只能由支持它的 CLI 在本机启动。别的 CLI 会在这个空目录里拿着本机工具干活，WSL 启动
+/// 不经过适配器、同样换不上远端工具。纯 shell 不受限。
+pub fn check_launch(
+    dir: &Path,
+    cli_name: &str,
+    supported: bool,
+    runtime_kind: &str,
+) -> Result<bool> {
+    let Some(marker) = read_marker(dir)? else {
+        return Ok(false);
+    };
+    if supported && runtime_kind == "local" {
+        return Ok(true);
+    }
+    Err(AppError::coded_with_params(
+        "REMOTE_WORKSPACE_LAUNCH_UNSUPPORTED",
+        format!(
+            "This folder stands for a project on {}. Only Claude Code running directly on this computer (not in WSL) can open it; {cli_name} ({runtime_kind}) cannot.",
+            marker.machine_name
+        ),
+        HashMap::from([
+            ("name".to_string(), marker.machine_name),
+            ("cli".to_string(), cli_name.to_string()),
+        ]),
+    )
+    .into())
 }
 
 /// 按占位目录里的标记打开远端工具。不连网：第一次调用工具时才连接。

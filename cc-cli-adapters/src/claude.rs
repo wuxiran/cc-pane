@@ -489,6 +489,10 @@ impl CliToolAdapter for ClaudeAdapter {
         })
     }
 
+    fn supports_remote_workspace(&self) -> bool {
+        true
+    }
+
     fn build_command(&self, ctx: &CliAdapterContext) -> Result<CliCommandResult> {
         let mut input = LaunchArgsInput::local(ctx);
         input.settings_path = Self::generate_provider_settings(ctx)?;
