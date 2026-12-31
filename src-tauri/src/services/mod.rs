@@ -44,6 +44,7 @@ use cc_panes_orchestrator::session_prompt as session_prompt_service;
 mod desktop_queue_worker;
 mod skill_market_catalog;
 mod skill_market_service;
+pub(crate) mod tab_scheduler;
 pub(crate) mod tailscale_api;
 pub(crate) mod tailscale_credentials;
 pub(crate) mod tailscale_service;

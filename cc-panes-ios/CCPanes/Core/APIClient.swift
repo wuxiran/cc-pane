@@ -246,7 +246,8 @@ final class APIClient: Sendable {
         try await send("GET", path, query: query, body: Optional<EmptyBody>.none)
     }
 
-    func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], body: B?) async throws -> T {
+    /// 只负责发请求：401 与网络错误在这里统一抛出，其余状态码原样交回（需要看错误体 `code` 的接口用它）。
+    func exchange<B: Encodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], body: B?) async throws -> (status: Int, data: Data) {
         var components = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!)
@@ -264,9 +265,14 @@ final class APIClient: Sendable {
             throw APIError.network(error.localizedDescription)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw unauthorizedError() }
+        return (status, data)
+    }
+
+    func send<T: Decodable, B: Encodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], body: B?) async throws -> T {
+        let (status, data) = try await exchange(method, path, query: query, body: body)
         switch status {
         case 200..<300: break
-        case 401: throw unauthorizedError()
         case 403: throw APIError.forbidden(Self.message(from: data))
         default: throw APIError.http(status, Self.message(from: data))
         }

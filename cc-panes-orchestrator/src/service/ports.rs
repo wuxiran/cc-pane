@@ -342,6 +342,8 @@ pub struct LateServices {
     pub mcp_hub: Late<cc_panes_core::services::McpHubService>,
     /// 工作台（docs/118）：hook 喂 prompt / clear / transcript，MCP 读写任务。
     pub workbench: Late<cc_panes_core::services::WorkbenchService>,
+    /// 标签定时任务（docs/127）。
+    pub tab_schedules: Late<cc_panes_core::services::TabScheduleService>,
     /// 编排宿主租约仓库（docs/123 §5.2，S1）：`start()` 用它申请并心跳租约。
     pub orchestration_lease: Late<cc_panes_core::repository::LeaseRepository>,
 }

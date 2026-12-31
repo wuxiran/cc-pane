@@ -18,6 +18,7 @@ import com.ccpanes.android.R
 import com.ccpanes.chat.AcpService
 import com.ccpanes.chat.ChatRoute
 import com.ccpanes.chat.ui.ChatScreen
+import com.ccpanes.chat.ui.ChatScreenExtras
 
 /** App 图标（连接页品牌头、空对话首屏共用）：圆角底 + 启动图标前景。 */
 @Composable
@@ -43,6 +44,7 @@ fun ChatScreenHost(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onOpen: (ChatRoute) -> Unit = {},
+    extras: ChatScreenExtras = ChatScreenExtras(),
 ) {
     ChatScreen(
         route = route,
@@ -53,5 +55,6 @@ fun ChatScreenHost(
         onBack = onBack,
         onOpen = onOpen,
         startLogo = { AppLogo(72.dp) },
+        extras = extras,
     )
 }

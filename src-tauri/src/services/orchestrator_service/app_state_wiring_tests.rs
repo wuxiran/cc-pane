@@ -223,6 +223,7 @@ fn logging_late_services(log: &Arc<Mutex<Vec<&'static str>>>) -> ports::LateServ
         session_index: late!("session_index"),
         mcp_hub: late!("mcp_hub"),
         workbench: late!("workbench"),
+        tab_schedules: late!("tab_schedules"),
         orchestration_lease: late!("orchestration_lease"),
     }
 }

@@ -538,4 +538,52 @@ pub(super) const V37_ONWARD: &[Migration] = &[
                 ON workbench_schedule_runs(task_id);
         ",
     },
+    // V57：标签定时任务（docs/127）。只建新表，旧代码不读。
+    Migration {
+        version: 57,
+        description: "tab schedules and tab schedule run history",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS tab_schedules (
+                id TEXT PRIMARY KEY,
+                tab_id TEXT NOT NULL,
+                tab_title TEXT,
+                tab_kind TEXT NOT NULL DEFAULT 'terminal',
+                pane_id TEXT,
+                session_id TEXT,
+                project_path TEXT,
+                cli_tool TEXT,
+                name TEXT,
+                prompt TEXT NOT NULL,
+                rule_json TEXT NOT NULL,
+                options_json TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                next_run_at TEXT,
+                queued_for TEXT,
+                run_requested_at TEXT,
+                last_run_at TEXT,
+                run_count INTEGER NOT NULL DEFAULT 0,
+                anchor_at TEXT NOT NULL,
+                closed_at TEXT,
+                deleted_at TEXT,
+                created_by TEXT NOT NULL DEFAULT 'user',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tab_schedules_tab ON tab_schedules(tab_id);
+
+            CREATE TABLE IF NOT EXISTS tab_schedule_runs (
+                id TEXT PRIMARY KEY,
+                schedule_id TEXT NOT NULL,
+                tab_id TEXT NOT NULL,
+                scheduled_for TEXT NOT NULL,
+                fired_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                session_id TEXT,
+                detail TEXT,
+                trigger_kind TEXT NOT NULL DEFAULT 'schedule'
+            );
+            CREATE INDEX IF NOT EXISTS idx_tab_schedule_runs_schedule
+                ON tab_schedule_runs(schedule_id, fired_at);
+        ",
+    },
 ];

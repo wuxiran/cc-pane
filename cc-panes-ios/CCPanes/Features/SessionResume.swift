@@ -51,6 +51,7 @@ extension ConnectionHub {
         guard let mirror = link(session.computerId)?.mirror else { return "这台电脑现在不在线。" }
         do {
             try await mirror.kill(session.sessionId)
+            await link(session.computerId)?.tabSchedules?.reload()
             return nil
         } catch APIError.forbidden {
             return "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"

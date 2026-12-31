@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.ccpanes.android.tabschedules.TabSchedulesModel
 import com.ccpanes.chat.AcpEnvironment
 import com.ccpanes.terminal.TerminalDebug
 import com.ccpanes.chat.ChatListModel
@@ -98,6 +99,10 @@ class ComputerLink(
     var mirror by mutableStateOf<MirrorModel?>(null)
         private set
 
+    /** 标签定时任务（docs/127）。 */
+    var tabSchedules by mutableStateOf<TabSchedulesModel?>(null)
+        private set
+
     /** 连续失败次数（退避用）与下次重试时间。 */
     var failures by mutableIntStateOf(0)
         private set
@@ -160,7 +165,9 @@ class ComputerLink(
                     mirror = MirrorModel(
                         scope, client, chatService = ChatListSource { service.chats() }, mock = mocks.mirror && mockHere, now = now,
                     )
+                    tabSchedules = TabSchedulesModel(scope, client, now)
                 }
+                tabSchedules?.markDue()
                 status = Status.Online
                 failures = 0
                 refreshFailures = 0
@@ -198,6 +205,8 @@ class ComputerLink(
             if (chats != null) launch { chats.reload() }
             if (workspaces != null) launch { workspaces.reload() }
             if (mirror != null) launch { mirror.refresh() }
+            // 自带节流；失败不计入链路健康度（旧版电脑没有这组接口）
+            tabSchedules?.let { launch { it.reloadIfDue() } }
         }
         recordRefresh(RefreshOutcome.combine(listOfNotNull(chats?.lastOutcome, workspaces?.lastOutcome, mirror?.lastOutcome)))
     }

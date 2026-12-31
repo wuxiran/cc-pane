@@ -1,6 +1,7 @@
 // 布局（layout）生命周期 actions：创建/改名/删除/切换/排序/星标布局、工作空间绑定、
 // 快照导出与套用。从 usePanesStore.ts 拆出（纯代码移动，逻辑不变）；
 // 在 usePanesStore 里 spread 挂载。
+import { canScheduleTab, noteTabsClosed } from "@/lib/tabLifecycle/tabScheduleLifecycle";
 import { createPanel, generateId, notifyTerminalLayoutChanged } from "@/lib/paneTree";
 import { collectTabs } from "@/lib/paneSessions";
 import { sweepOwnerState } from "@/lib/tabLifecycle/destroyPipeline";
@@ -85,6 +86,7 @@ export function createLayoutActions({ set, get }: PanesStoreAccess): LayoutActio
     deleteLayout: (id) => {
       let deleted = false;
       let doomedTabIds: string[] = [];
+      let schedulableTabIds: string[] = [];
       set((state) => {
         const index = findLayoutIndex(state.layouts, (layout) => layout.id === id);
         if (index === -1) return;
@@ -104,9 +106,10 @@ export function createLayoutActions({ set, get }: PanesStoreAccess): LayoutActio
             layout.rootPane ? collectTabs(layout.rootPane).map((tab) => tab.id) : [],
           ),
         );
-        doomedTabIds = (deletingLayout.rootPane ? collectTabs(deletingLayout.rootPane) : [])
-          .map((tab) => tab.id)
-          .filter((tabId) => !survivors.has(tabId));
+        const doomedTabs = (deletingLayout.rootPane ? collectTabs(deletingLayout.rootPane) : [])
+          .filter((tab) => !survivors.has(tab.id));
+        doomedTabIds = doomedTabs.map((tab) => tab.id);
+        schedulableTabIds = doomedTabs.filter((tab) => canScheduleTab(tab.contentType)).map((tab) => tab.id);
 
         if (deletingCurrent) {
           const normalLayouts = filterLayouts(state.layouts, isNormalLayout);
@@ -123,6 +126,7 @@ export function createLayoutActions({ set, get }: PanesStoreAccess): LayoutActio
       });
       if (!deleted) return;
       sweepOwnerState(doomedTabIds);
+      noteTabsClosed(schedulableTabIds);
       useFullscreenStore.getState().exitFullscreen();
       notifyTerminalLayoutChanged("layout.delete");
     },

@@ -31,6 +31,7 @@ struct SessionsTabView: View {
     @State private var resuming: String?
     @State private var problem: String?
     @State private var pendingKill: HomeSession?
+    @State private var scheduling: TabScheduleTarget?
 
     init(hub: ConnectionHub) {
         self.hub = hub
@@ -51,6 +52,9 @@ struct SessionsTabView: View {
                 .toolbar { toolbar }
                 .navigationDestination(for: Route.self) { destination($0) }
                 .task { await orchestration.poll { hub.links } }
+                #if DEBUG
+                .task { await openSchedulesForDebug() }
+                #endif
                 .sheet(isPresented: $showNew) {
                     NewChatSheet(hub: hub) { route in
                         showNew = false
@@ -64,8 +68,10 @@ struct SessionsTabView: View {
                                     titleVisibility: .visible, presenting: pendingKill) { session in
                     Button("关闭会话", role: .destructive) { Task { await kill(session) } }
                 } message: { session in
-                    Text("将终止「\(session.title)」及其整棵进程树。")
+                    let base = "将终止「\(session.title)」及其整棵进程树。"
+                    Text(hub.link(session.computerId)?.endWarning(base, for: session.scheduleTarget) ?? base)
                 }
+                .tabSchedulesSheet($scheduling, hub: hub)
                 .alert("没能完成", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                     Button("好") {}
                 } message: {
@@ -171,7 +177,7 @@ struct SessionsTabView: View {
 
     private func sessionRow(_ session: HomeSession) -> some View {
         Button { open(session) } label: {
-            HomeSessionRow(session: session, computer: computerName(session.computerId))
+            HomeSessionRow(session: session, computer: computerName(session.computerId), schedules: scheduleCount(session))
         }
         .tint(.primary)
         .modifier(actions(session))
@@ -180,8 +186,26 @@ struct SessionsTabView: View {
     private func actions(_ session: HomeSession) -> HomeSessionActions {
         let writable = hub.link(session.computerId)?.canWrite == true
         return HomeSessionActions(session: session, marks: marks,
-                                  onKill: writable && session.isTerminal ? { pendingKill = session } : nil,
-                                  onDelete: deletion(session))
+                                  onKill: writable && session.isTerminal ? { askKill(session) } : nil,
+                                  onDelete: deletion(session),
+                                  onSchedule: scheduler(session.computerId, session.scheduleTarget),
+                                  schedules: scheduleCount(session))
+    }
+
+    private func askKill(_ session: HomeSession) {
+        hub.link(session.computerId)?.tabSchedules?.refreshIfDue()
+        pendingKill = session
+    }
+
+    // MARK: - 定时任务
+
+    private func scheduleCount(_ session: HomeSession) -> Int {
+        hub.link(session.computerId)?.activeSchedules(session.scheduleTarget) ?? 0
+    }
+
+    private func scheduler(_ computerId: String, _ target: TabScheduleTarget?) -> (() -> Void)? {
+        guard let target, hub.link(computerId)?.schedulesSupported == true else { return nil }
+        return { scheduling = target }
     }
 
     private func deletion(_ session: HomeSession) -> (() -> Void)? {
@@ -200,7 +224,8 @@ struct SessionsTabView: View {
         let isOpen = expanded.contains(team.id)
         HStack(spacing: 8) {
             Button { if let leader = team.leader { open(leader) } else { toggle(team.id, in: $expanded) } } label: {
-                HomeLeaderRow(team: team, computer: computerName(team.group.computerId))
+                HomeLeaderRow(team: team, computer: computerName(team.group.computerId),
+                              schedules: team.leader.map(scheduleCount) ?? 0)
             }
             .buttonStyle(.plain)
             Button { toggle(team.id, in: $expanded) } label: {
@@ -233,10 +258,13 @@ struct SessionsTabView: View {
         let computerId = team.group.computerId
         let unread = worker.card.map { marks.isUnread(computerId, $0.sessionId) } ?? false
         if let card = worker.card {
+            let target = card.scheduleTarget(computerId: computerId)
+            let count = hub.link(computerId)?.activeSchedules(target) ?? 0
             Button { path.append(Route(card, computerId: computerId)) } label: {
-                HomeWorkerRow(worker: worker, title: team.title(of: worker), unread: unread)
+                HomeWorkerRow(worker: worker, title: team.title(of: worker), unread: unread, schedules: count)
             }
             .tint(.primary)
+            .contextMenu { TabScheduleMenuItem(count: count, action: scheduler(computerId, target)) }
         } else {
             HomeWorkerRow(worker: worker, title: team.title(of: worker), unread: false).opacity(0.6)
         }
@@ -445,6 +473,27 @@ struct SessionsTabView: View {
             }
         }
     }
+
+    #if DEBUG
+    /// 调试：`-openTabSchedules <会话 id>` 等会话出现后打开它的定时任务（截图用）；`-confirmKill <会话 id>` 弹出关闭确认。
+    private func openSchedulesForDebug() async {
+        let open = UserDefaults.standard.string(forKey: "openTabSchedules")
+        let kill = UserDefaults.standard.string(forKey: "confirmKill")
+        guard let id = open ?? kill else { return }
+        for _ in 0..<60 {
+            if hub.links.contains(where: \.schedulesSupported), let link = hub.links.first,
+               let card = link.mirror?.state.groups.flatMap(\.cards).first(where: { $0.sessionId == id }) {
+                if open != nil {
+                    scheduling = card.scheduleTarget(computerId: link.id)
+                } else {
+                    pendingKill = HomeSession(computerId: link.id, kind: .card(card), title: card.displayTitle, state: .idle)
+                }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+    #endif
 
     /// 调试：`-openSession` / `-openChat` / `-openLocalChat` 启动后直接进入。
     private static func debugPath() -> [Route] {

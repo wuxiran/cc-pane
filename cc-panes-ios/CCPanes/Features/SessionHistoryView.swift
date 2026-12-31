@@ -25,6 +25,7 @@ struct SessionHistoryView: View {
     @State private var favoritesOnly = false
     @State private var pendingKill: HomeSession?
     @State private var problem: String?
+    @State private var scheduling: TabScheduleTarget?
 
     private var favoriteItems: [SessionHistoryItem] {
         if let favorites { return favorites.sorted { $0.time > $1.time }.map { .session($0) } }
@@ -58,8 +59,10 @@ struct SessionHistoryView: View {
                             titleVisibility: .visible, presenting: pendingKill) { session in
             Button("关闭会话", role: .destructive) { Task { problem = await hub.kill(session) } }
         } message: { session in
-            Text("将终止「\(session.title)」及其整棵进程树。")
+            let base = "将终止「\(session.title)」及其整棵进程树。"
+            Text(hub.link(session.computerId)?.endWarning(base, for: session.scheduleTarget) ?? base)
         }
+        .tabSchedulesSheet($scheduling, hub: hub)
         .alert("没能完成", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("好") {}
         } message: {
@@ -105,7 +108,8 @@ struct SessionHistoryView: View {
                            unread: row.live.map { marks.isUnread(row.computerId, $0.sessionId) } ?? false,
                            favorite: FavoriteStore.shared.isFavorite(row))
         case .open(let session):
-            HomeSessionRow(session: session, computer: computerName(session.computerId))
+            HomeSessionRow(session: session, computer: computerName(session.computerId),
+                           schedules: scheduleCount(session))
         case .chat(let entry, let computerId):
             HistoryRow(entry: entry, engines: hub.link(computerId)?.chats?.engines ?? [], computer: computerName(computerId))
         }
@@ -117,7 +121,17 @@ struct SessionHistoryView: View {
         if case .local(let item) = session.kind { delete = { LocalEnvironment.shared.chats.delete(item.id) } }
         return HomeSessionActions(session: session, marks: marks,
                                   onKill: writable && session.isTerminal ? { pendingKill = session } : nil,
-                                  onDelete: delete, favorite: favorite)
+                                  onDelete: delete, onSchedule: scheduler(session),
+                                  schedules: scheduleCount(session), favorite: favorite)
+    }
+
+    private func scheduleCount(_ session: HomeSession) -> Int {
+        hub.link(session.computerId)?.activeSchedules(session.scheduleTarget) ?? 0
+    }
+
+    private func scheduler(_ session: HomeSession) -> (() -> Void)? {
+        guard let target = session.scheduleTarget, hub.link(session.computerId)?.schedulesSupported == true else { return nil }
+        return { scheduling = target }
     }
 
     private func canResume(_ row: SessionRow) -> Bool {

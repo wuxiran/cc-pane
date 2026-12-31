@@ -1,0 +1,49 @@
+{
+  "menu": "Schedules…",
+  "menuCount": "Schedules… ({{count}})",
+  "title": "Schedules · {{title}}",
+  "description": "Sends a message to this tab at the times you set. Schedules stop when the tab closes and resume when you reopen it.",
+  "descriptionShell": "Runs a command in this tab at the times you set. Schedules stop when the tab closes and resume when you reopen it.",
+  "add": "Add schedule",
+  "back": "Back to list",
+  "create": "Add",
+  "limit": "A tab can have up to {{max}} schedules",
+  "none": "No schedules yet.",
+  "queued": "Queued until the tab is idle",
+  "runRequested": "About to run",
+  "name": "Name (optional)",
+  "namePlaceholder": "Empty = show the content",
+  "pane": "Send to pane",
+  "paneOption": "Pane {{index}} · {{kind}}",
+  "paneMissing": "Its pane was closed, so nothing will be sent",
+  "shell": "Shell",
+  "prompt": "Message to send",
+  "promptPlaceholder": "For example: check CI again and fix any failures",
+  "command": "Command to run",
+  "commandPlaceholder": "For example: git fetch --all",
+  "toasts": {
+    "saved": "Schedule saved",
+    "requested": "Scheduled to run within a few seconds"
+  },
+  "runStatus": {
+    "pending": "Running",
+    "sent": "Sent",
+    "queued": "Queued",
+    "skipped_busy": "Tab was busy, skipped",
+    "missed": "Missed",
+    "failed": "Failed"
+  },
+  "indicator": "Schedules: {{count}} · next {{time}}",
+  "indicatorNoTime": "Schedules: {{count}}",
+  "closeTitle": "Schedules that will stop: {{count}}",
+  "closeHint": "They stop firing when the tab closes and resume if you reopen it.",
+  "layoutHint": "They stop firing when the layout is deleted, and \"Restore closed tabs\" cannot bring them back.",
+  "closeDescription": "This tab still has schedules.",
+  "errors": {
+    "tabNotOpen": "The tab is not open",
+    "terminalNotRunning": "The terminal session is not running",
+    "chatNotRunning": "The chat is not running; open it first",
+    "chatSetupFailed": "The chat failed to finish starting",
+    "paneClosed": "The pane this schedule targets was closed"
+  }
+}

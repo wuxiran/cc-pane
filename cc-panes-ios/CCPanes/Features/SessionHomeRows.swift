@@ -36,6 +36,8 @@ private struct StateWord: View {
 struct HomeSessionRow: View {
     let session: HomeSession
     var computer: String?
+    /// 还会触发的定时条数。
+    var schedules = 0
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -46,6 +48,7 @@ struct HomeSessionRow: View {
                     if session.pinned {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("已置顶")
                     }
+                    TabScheduleMark(count: schedules)
                     Spacer(minLength: 6)
                     StateWord(state: session.state)
                 }
@@ -116,6 +119,7 @@ private struct HomeSessionIcon: View {
 struct HomeLeaderRow: View {
     let team: HomeTeam
     var computer: String?
+    var schedules = 0
 
     static var background: some View { DK.card.overlay(Color.purple.opacity(0.10)) }
 
@@ -125,6 +129,7 @@ struct HomeLeaderRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(team.title).font(.body.weight(.bold)).lineLimit(1)
+                    TabScheduleMark(count: schedules)
                     Spacer(minLength: 4)
                     if let leader = team.leader { StateWord(state: leader.state) }
                 }
@@ -183,6 +188,7 @@ struct HomeWorkerRow: View {
     let worker: OrchestrationWorker
     let title: String
     let unread: Bool
+    var schedules = 0
 
     var body: some View {
         HStack(spacing: 8) {
@@ -198,12 +204,13 @@ struct HomeWorkerRow: View {
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 6)
+            TabScheduleMark(count: schedules)
             if unread { UnreadDot(size: 7) }
             Text(worker.state.label).font(.footnote.weight(.medium)).foregroundStyle(worker.state.color).fixedSize()
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("worker，\(title)，\(worker.state.label)")
+        .accessibilityLabel("worker，\(title)，\(worker.state.label)" + (schedules > 0 ? "，\(schedules) 条定时任务" : ""))
     }
 }
 
@@ -213,6 +220,9 @@ struct HomeSessionActions: ViewModifier {
     let marks: SessionMarks
     var onKill: (() -> Void)?
     var onDelete: (() -> Void)?
+    /// 打开定时任务；nil = 这台电脑不支持 / 不是标签里的会话。
+    var onSchedule: (() -> Void)?
+    var schedules = 0
     /// 非 nil 时多给一个「收藏」（历史页）。
     var favorite: FavoriteConversation?
 
@@ -227,7 +237,7 @@ struct HomeSessionActions: ViewModifier {
             content.swipeActions { Button("删除", systemImage: "trash", role: .destructive, action: onDelete) }
         } else if session.card == nil {
             // 标记（置顶 / 归档 / 稍后）跟着桌面会话卡存；没有卡的对话归档后会找不回来，所以不提供
-            content
+            content.contextMenu { TabScheduleMenuItem(count: schedules, action: onSchedule) }
         } else {
             content
                 .swipeActions(edge: .leading) {
@@ -256,6 +266,7 @@ struct HomeSessionActions: ViewModifier {
         Menu("稍后提醒", systemImage: "clock") {
             ForEach(SnoozeOption.allCases) { option in Button(option.label) { snooze(option) } }
         }
+        TabScheduleMenuItem(count: schedules, action: onSchedule)
         archiveButton
         if let favorite { FavoriteButton(item: favorite) }
         if let card = session.card, session.isTerminal {

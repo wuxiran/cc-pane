@@ -1,7 +1,7 @@
 import Foundation
 
 /// 演示电脑的「服务端」：按 cc-panes-web 的 REST 契约用 `DemoCatalog` 应答。纯同步、进程内，不联网。
-/// 可变状态只有手机在演示里新建 / 关闭的会话；附件上传只回一个假路径（数据随即丢弃）。
+/// 可变状态只有手机在演示里新建 / 关闭的会话和定时任务；附件上传只回一个假路径（数据随即丢弃）。
 final class DemoServer: @unchecked Sendable {
     static let shared = DemoServer()
 
@@ -31,6 +31,7 @@ final class DemoServer: @unchecked Sendable {
     private var created: [Created] = []
     private var killed = Set<String>()
     private var counter = 0
+    private var schedules = DemoSchedules()
     private let terminals: DemoTerminalStore
 
     init(terminals: DemoTerminalStore = .shared) {
@@ -42,6 +43,7 @@ final class DemoServer: @unchecked Sendable {
         created.removeAll()
         killed.removeAll()
         counter = 0
+        schedules = DemoSchedules()
         lock.unlock()
     }
 
@@ -65,6 +67,14 @@ final class DemoServer: @unchecked Sendable {
         if let fixed = route(method + " " + segments.joined(separator: "/"), query: query, json: json, now: now) {
             return fixed
         }
+        if segments.first == "tab-schedules" {
+            lock.lock()
+            defer { lock.unlock() }
+            let made = created.map(\.id)
+            return schedules.handle(method: method, parts: Array(segments.dropFirst()), query: query, body: body, now: now) { id in
+                DemoCatalog.session(id)?.tabId ?? (made.contains(id) ? "t-" + id : nil)
+            }
+        }
         // 带 id 的路径
         switch (method, segments.count, segments.first ?? "") {
         case ("GET", 2, "layout-snapshot"):
@@ -72,6 +82,7 @@ final class DemoServer: @unchecked Sendable {
         case ("DELETE", 2, "sessions"):
             lock.lock()
             killed.insert(segments[1])
+            schedules.sessionClosed(segments[1], now: now)
             lock.unlock()
             return .json([String: Any]())
         case ("GET", 3, "sessions"):

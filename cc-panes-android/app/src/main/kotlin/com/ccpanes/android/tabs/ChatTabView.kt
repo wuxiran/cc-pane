@@ -65,6 +65,11 @@ import com.ccpanes.android.mirror.IosText
 import com.ccpanes.android.mirror.LinkIssue
 import com.ccpanes.android.mirror.LinkIssueRow
 import com.ccpanes.android.mirror.UnavailableView
+import com.ccpanes.android.tabschedules.availableTabSchedules
+import com.ccpanes.android.tabschedules.scheduleTarget
+import com.ccpanes.android.tabschedules.TabScheduleMark
+import com.ccpanes.android.tabschedules.TabScheduleMenuItem
+import com.ccpanes.android.tabschedules.TabSchedulesSheet
 import com.ccpanes.chat.AcpHistoryEntry
 import com.ccpanes.chat.ChatRoute
 import com.ccpanes.core.AcpChatPhase
@@ -142,6 +147,7 @@ fun ChatTabView(
 ) {
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
+    var scheduling by remember { mutableStateOf<ChatRoute?>(null) }
     val links = hub.links
     val multi = links.size > 1
     val entries = links.flatMap { link -> link.chats?.chats.orEmpty().map { ChatEntry(link.id, hub.name(link.id), it) } }
@@ -182,8 +188,14 @@ fun ChatTabView(
                         SectionLabel("需要你处理", icon = Icons.Filled.BackHand, trailing = "${attention.size}", tint = DK.colors.orange)
                     }
                     cardRows(attention, key = { "a|${it.id}" }) { entry, shape ->
-                        ChatCardRow(shape, onClick = { onOpen(route(hub, entry)) }) {
-                            ChatSummaryRow(entry.chat, hub.link(entry.computerId)?.chats?.engines.orEmpty(), entry.computer.takeIf { multi })
+                        ChatCardRow(
+                            shape, onClick = { onOpen(route(hub, entry)) },
+                            onSchedules = onSchedules(hub, entry) { scheduling = it },
+                        ) {
+                            ChatSummaryRow(
+                                entry.chat, hub.link(entry.computerId)?.chats?.engines.orEmpty(), entry.computer.takeIf { multi },
+                                scheduled = isScheduled(hub, entry),
+                            )
                         }
                     }
                 }
@@ -191,10 +203,13 @@ fun ChatTabView(
                     header("active") { SectionLabel("进行中", icon = Icons.Filled.Forum, trailing = "${active.size}") }
                     cardRows(active, key = { "r|${it.id}" }) { row, shape ->
                         when (row) {
-                            is ActiveRow.Remote -> ChatCardRow(shape, onClick = { onOpen(route(hub, row.entry)) }) {
+                            is ActiveRow.Remote -> ChatCardRow(
+                                shape, onClick = { onOpen(route(hub, row.entry)) },
+                                onSchedules = onSchedules(hub, row.entry) { scheduling = it },
+                            ) {
                                 ChatSummaryRow(
                                     row.entry.chat, hub.link(row.entry.computerId)?.chats?.engines.orEmpty(),
-                                    row.entry.computer.takeIf { multi },
+                                    row.entry.computer.takeIf { multi }, scheduled = isScheduled(hub, row.entry),
                                 )
                             }
                             is ActiveRow.Local -> ChatCardRow(
@@ -232,6 +247,22 @@ fun ChatTabView(
             }
         }
     }
+
+    scheduling?.let { route ->
+        val link = hub.link(route.computerId)
+        if (link == null) scheduling = null else TabSchedulesSheet(link, link.scheduleTarget(route), onDismiss = { scheduling = null })
+    }
+}
+
+private fun isScheduled(hub: ConnectionHub, entry: ChatEntry): Boolean {
+    val link = hub.link(entry.computerId) ?: return false
+    return link.availableTabSchedules?.active(link.scheduleTarget(route(hub, entry)))?.isNotEmpty() == true
+}
+
+/** 这台电脑支持定时任务才有入口。 */
+private fun onSchedules(hub: ConnectionHub, entry: ChatEntry, open: (ChatRoute) -> Unit): (() -> Unit)? {
+    if (hub.link(entry.computerId)?.availableTabSchedules == null) return null
+    return { open(route(hub, entry).copy(computerId = entry.computerId)) }
 }
 
 private fun route(hub: ConnectionHub, entry: ChatEntry): ChatRoute =
@@ -275,6 +306,7 @@ private fun ChatCardRow(
     onClick: () -> Unit,
     enabled: Boolean = true,
     onDelete: (() -> Unit)? = null,
+    onSchedules: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -285,8 +317,11 @@ private fun ChatCardRow(
                 .clip(shape)
                 .background(DK.card)
                 .then(
-                    if (onDelete != null) {
-                        Modifier.combinedClickable(onClick = onClick, onLongClick = { menu = true }, onLongClickLabel = "删除")
+                    if (onDelete != null || onSchedules != null) {
+                        Modifier.combinedClickable(
+                            onClick = onClick, onLongClick = { menu = true },
+                            onLongClickLabel = if (onSchedules == null) "删除" else "更多操作",
+                        )
                     } else {
                         Modifier.clickable(enabled = enabled, onClick = onClick)
                     },
@@ -294,8 +329,14 @@ private fun ChatCardRow(
                 .alpha(if (enabled) 1f else 0.5f)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) { content() }
-        if (onDelete != null) {
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (onSchedules != null) {
+                TabScheduleMenuItem {
+                    menu = false
+                    onSchedules()
+                }
+            }
+            if (onDelete != null) {
                 DropdownMenuItem(
                     text = { Text("删除", color = DK.colors.red) },
                     onClick = {
@@ -315,7 +356,13 @@ fun EngineIcon(engineId: String, modifier: Modifier = Modifier, size: Dp = 40.dp
 
 /** 活对话行：引擎图标（带相位点）+ 标题 / 时间 + 来源 · 引擎 · 目录 + 待审批 / 生成中。 */
 @Composable
-fun ChatSummaryRow(chat: AcpChatSummary, engines: List<AcpEngineInfo>, computer: String?, modifier: Modifier = Modifier) {
+fun ChatSummaryRow(
+    chat: AcpChatSummary,
+    engines: List<AcpEngineInfo>,
+    computer: String?,
+    modifier: Modifier = Modifier,
+    scheduled: Boolean = false,
+) {
     val phase = AcpChatPhase.of(chat.status)
     val pending = chat.pendingPermissions ?: 0
     val phaseColor = when {
@@ -347,6 +394,7 @@ fun ChatSummaryRow(chat: AcpChatSummary, engines: List<AcpEngineInfo>, computer:
                     chat.displayTitle, style = IosText.body.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
+                if (scheduled) TabScheduleMark()
                 shortRelative(dateFromMillis(chat.updatedAt))?.let {
                     Text(it, color = DK.colors.secondary, style = IosText.caption, maxLines = 1, softWrap = false)
                 }

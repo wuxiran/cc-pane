@@ -86,13 +86,16 @@ data class LayoutTabMeta(
     val workspaceName: String? = null,
     /** 该 leaf 的 CLI 会话 id（leaf 级优先，其次 tab 级；"new" 视为无）。 */
     val resumeId: String? = null,
+    /** 分屏标签里这张卡所在那一格的 id；标签没分屏时为 null。 */
+    val splitPaneId: String? = null,
 ) {
-    constructor(tab: LayoutTab, leafResumeId: String? = null) : this(
+    constructor(tab: LayoutTab, leafResumeId: String? = null, splitPaneId: String? = null) : this(
         tabId = tab.id,
         pinned = tab.pinned,
         titleRenamed = tab.titleRenamed,
         workspaceName = nonEmpty(tab.workspaceName),
         resumeId = listOfNotNull(leafResumeId, tab.resumeId).firstOrNull { it.isNotEmpty() && it != "new" },
+        splitPaneId = splitPaneId,
     )
 }
 
@@ -153,7 +156,7 @@ fun collectSessionCards(snapshot: LayoutSnapshot): List<SessionCard> {
                         isCurrentLayout = isCurrent,
                         paneOrdinal = index + 1,
                         isActiveLeaf = session.active,
-                        tab = LayoutTabMeta(tab, leafResumeId = session.resumeId),
+                        tab = LayoutTabMeta(tab, leafResumeId = session.resumeId, splitPaneId = session.splitPaneId),
                     )
                 }
             }
@@ -162,7 +165,13 @@ fun collectSessionCards(snapshot: LayoutSnapshot): List<SessionCard> {
     return cards
 }
 
-private class TabSession(val sessionId: String, val cliTool: String?, val active: Boolean, val resumeId: String?)
+private class TabSession(
+    val sessionId: String,
+    val cliTool: String?,
+    val active: Boolean,
+    val resumeId: String?,
+    val splitPaneId: String? = null,
+)
 
 /** 一个 terminal tab 里的 (sessionId, cliTool, 是否聚焦, leaf 级 resumeId)。 */
 private fun terminalSessions(tab: LayoutTab, panelActiveTabId: String?): List<TabSession> {
@@ -171,7 +180,10 @@ private fun terminalSessions(tab: LayoutTab, panelActiveTabId: String?): List<Ta
         return leaves.mapNotNull { leaf ->
             // 单 leaf 的 tab「聚焦」恒为真，不标「当前」（Flutter 版会每张卡都标）
             leaf.effectiveSessionId?.let {
-                TabSession(it, leaf.cliTool ?: tab.cliTool, leaves.size > 1 && leaf.id == tab.activeTerminalPaneId, leaf.resumeId)
+                TabSession(
+                    it, leaf.cliTool ?: tab.cliTool, leaves.size > 1 && leaf.id == tab.activeTerminalPaneId, leaf.resumeId,
+                    splitPaneId = nonEmpty(leaf.id).takeIf { leaves.size > 1 },
+                )
             }
         }
     }

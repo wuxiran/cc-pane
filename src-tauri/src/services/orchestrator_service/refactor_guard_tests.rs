@@ -530,6 +530,10 @@ fn sub_tool_routers() -> Vec<(&'static str, ToolRouter<McpToolHandler>)> {
             "workbench_schedule_tool_router",
             McpToolHandler::workbench_schedule_tool_router(),
         ),
+        (
+            "tab_schedule_tool_router",
+            McpToolHandler::tab_schedule_tool_router(),
+        ),
     ]
 }
 

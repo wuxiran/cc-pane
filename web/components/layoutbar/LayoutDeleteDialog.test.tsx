@@ -6,6 +6,9 @@ import type { TFunction } from "i18next";
 import LayoutDeleteDialog, { type DeleteSummary } from "./LayoutDeleteDialog";
 import { usePanesStore } from "@/stores";
 import { createPanel } from "@/lib/paneTree";
+import { useTabSchedulesStore } from "@/stores/useTabSchedulesStore";
+import { makeTabSchedule } from "@/test/utils/tabSchedule";
+import type { Tab } from "@/types";
 
 const callOrder: string[] = [];
 
@@ -267,5 +270,30 @@ describe("删当前布局读实时树（re-review P2-4）", () => {
     await waitFor(() => expect(callOrder).toContain("deleteLayout"));
     expect(killSession).toHaveBeenCalledWith("S");
     expect(killSession).toHaveBeenCalledWith("R");
+  });
+});
+
+describe("布局里有挂着定时的标签", () => {
+  it("逐条列出会停下的定时；星标布局里还有同一个标签的不列", () => {
+    const tab = (id: string): Tab => ({ id, title: id, contentType: "terminal", projectId: "p", projectPath: "/tmp/p", sessionId: null });
+    const doomed = createPanel(tab("gone"));
+    doomed.tabs.push(tab("mirrored"));
+    const star = createPanel(tab("mirrored"));
+    const current = createPanel();
+    const layout = { id: "l-del", name: "Del", kind: "normal" as const, rootPane: doomed, activePaneId: doomed.id };
+    usePanesStore.setState({
+      rootPane: current, activePaneId: current.id, currentLayoutId: "l-cur",
+      layouts: [
+        { id: "l-cur", name: "Cur", kind: "normal", rootPane: current, activePaneId: current.id }, layout,
+        { id: "l-star", name: "Star", kind: "starred", rootPane: star, activePaneId: star.id },
+      ],
+    });
+    useTabSchedulesStore.setState({ schedules: [
+      makeTabSchedule({ id: "a", tabId: "gone", prompt: "stops" }), makeTabSchedule({ id: "b", tabId: "mirrored", prompt: "keeps going" }),
+    ] });
+    render(<LayoutDeleteDialog summary={makeSummary({ layout })} onClose={() => {}} t={t} />);
+    expect(screen.getByTestId("stopped-schedules")).toHaveTextContent("stops");
+    expect(screen.getByTestId("stopped-schedules")).not.toHaveTextContent("keeps going");
+    useTabSchedulesStore.setState({ schedules: [] });
   });
 });

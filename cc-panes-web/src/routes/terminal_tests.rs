@@ -309,6 +309,7 @@ fn test_state_and_db(
         launch_history_service,
         layout_snapshot_service: Arc::new(LayoutSnapshotService::new(database.clone())),
         launch_profile_service,
+        tab_schedule_service: crate::state::test_tab_schedule_service(),
         quick_command_service: Arc::new(cc_panes_core::services::QuickCommandService::new(
             app_paths.quick_commands_path(),
         )),

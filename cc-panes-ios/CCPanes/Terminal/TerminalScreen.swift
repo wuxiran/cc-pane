@@ -26,6 +26,8 @@ struct TerminalScreen: View {
     @Environment(HomeRouter.self) private var router: HomeRouter?
     /// 做完未读：页面在前台期间这个会话不会被标未读，进出都标已读。
     @Environment(SessionMarks.self) private var marks: SessionMarks?
+    @Environment(ConnectionHub.self) private var hub: ConnectionHub?
+    @State private var scheduling: TabScheduleTarget?
 
     init(sessionId: String, title: String, api: APIClient, canWrite: Bool, meta: SessionShareMeta? = nil,
          computerId: String = "",
@@ -86,6 +88,7 @@ struct TerminalScreen: View {
                     }
                     favoriteButton
                     reminderToggle
+                    scheduleItem
                     copyMenu
                     if mode == .reflow {
                         Button("刷新画面", systemImage: "arrow.triangle.2.circlepath") {
@@ -109,6 +112,7 @@ struct TerminalScreen: View {
                 }
             }
         }
+        .tabSchedulesSheet($scheduling, hub: hub)
         // 换显示方式 = 换输出接收端：新接收端已在创建时接上，重连一次让它从快照重建
         .onChange(of: modeRaw) { _, _ in session.attach() }
         // 镜像卡没带 CLI / 续接 id / 目录时按启动记录补（更早的对话、收藏、复制恢复命令用）。
@@ -219,6 +223,18 @@ struct TerminalScreen: View {
                 Label("提醒我", systemImage: "bell")
             }
             .disabled(!notifier.prefs.enabled)
+        }
+    }
+
+    /// 「定时任务」：到点把一句话（shell 里是一条命令）发进这个终端。
+    @ViewBuilder private var scheduleItem: some View {
+        if let link = hub?.link(computerId), link.schedulesSupported {
+            // 条数只按手上的 id 认（不读布局镜像，免得每轮刷新都重建打开着的菜单）；点开时再认准标签
+            let known = TabScheduleTarget(computerId: computerId, tabId: nonEmpty(share.tabId),
+                                          sessionId: session.sessionId, title: title, kind: .terminal)
+            TabScheduleMenuItem(count: link.activeSchedules(known)) {
+                scheduling = link.scheduleTarget(terminal: session.sessionId, title: title, meta: share)
+            }
         }
     }
 

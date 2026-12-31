@@ -114,6 +114,7 @@ pub(in crate::startup) struct DeviceServices {
     pub(in crate::startup) remote_session_router:
         Arc<cc_panes_core::services::remote_terminal::RemoteSessionRouter>,
     pub(in crate::startup) workbench_service: Arc<cc_panes_core::services::WorkbenchService>,
+    pub(in crate::startup) tab_schedule_service: Arc<cc_panes_core::services::TabScheduleService>,
     pub(in crate::startup) device_token_service: Arc<cc_panes_core::services::DeviceTokenService>,
     pub(in crate::startup) transfer_service: Arc<cc_panes_core::services::TransferService>,
 }
@@ -186,6 +187,9 @@ pub(super) fn create_device_services(
     terminal_backend_state.set_remote_router(remote_session_router.clone());
     // 工作台（docs/118）：会话上下文查 launch_history + TaskBinding，实时状态走终端后端
     // （daemon 模式下状态在 daemon 地址空间，必须经 backend 取，不能读本进程 TerminalService）。
+    let tab_schedule_service = Arc::new(cc_panes_core::services::TabScheduleService::new(
+        cc_panes_core::repository::TabScheduleRepository::new(db.clone()),
+    ));
     let workbench_service = {
         let status_backend = terminal_backend_state.clone();
         let statuses: cc_panes_core::services::workbench::StatusSource =
@@ -224,6 +228,7 @@ pub(super) fn create_device_services(
         port_preview_service,
         remote_session_router,
         workbench_service,
+        tab_schedule_service,
         device_token_service,
         transfer_service,
     }
