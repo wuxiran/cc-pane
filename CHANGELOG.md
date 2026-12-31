@@ -25,6 +25,7 @@
 - Agent Chat adds find in conversation (⌘F / Ctrl+F), reading replies aloud with offline system voices, and a draft stash (⌘S / Ctrl+S). Pasted text of 32 KiB or more becomes a file attachment; ⌘⇧V / Ctrl+Shift+V pastes it inline.
 
 ### Changed
+- Phone alerts now say which workspace and which task they are about, for example "「Fix login」做完了" under the workspace and project name, instead of only "done". Approval, question, error and exit alerts name the task too.
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
 - On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
 - The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
@@ -34,6 +35,7 @@
 
 ### Fixed
 - Resuming a Claude conversation from the phone no longer fails with "No conversation found" when it was started with another launcher or account: it keeps the conversation's own launch profile and also looks in the folders custom launchers use. Conversations started from the phone while the desktop window is closed are recognised as still running, so resuming goes back to them.
+- Phone: when a conversation has been compacted, scrolling up in a terminal shows one gray "context compacted" line instead of the whole English summary in blue as if you had sent it.
 - A Claude session that compacts its context while idle no longer shows as running for up to 10 minutes afterwards, on the phone and on the desktop. After a manual `/compact`, the session goes back to idle.
 - The phone can load earlier messages of sessions started by a custom launcher that keeps Claude's data in its own directory. No extra directories need to be set. If an account switch left several copies of a conversation, the newest one is read.
 - "Start on boot" in settings had no effect. It now opens CC-Panes when you log in, and is called "Open at login". If you had turned it on before, it takes effect after you run this version once; turn it off in General settings if you don't want it.

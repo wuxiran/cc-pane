@@ -78,8 +78,11 @@ pub enum CandidateKind {
 pub struct ChatRef {
     pub engine_id: String,
     pub acp_session_id: Option<String>,
-    /// 组好的通知标题。
-    pub title: String,
+    /// 引擎展示名（认不出工作空间时放在标题里）。
+    pub engine_label: String,
+    pub cwd: String,
+    /// 对话标题。
+    pub title: Option<String>,
 }
 
 /// 一条候选推送：`session_id` = 点开要去的会话（worker 冒泡时是 master；对话时是 chatId）。

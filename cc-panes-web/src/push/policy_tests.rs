@@ -32,7 +32,9 @@ fn chat(id: &str, kind: PushEventKind) -> Candidate {
         chat: Some(ChatRef {
             engine_id: "claude".into(),
             acp_session_id: Some(format!("acp-{id}")),
-            title: "t".into(),
+            engine_label: "Claude".into(),
+            cwd: "/w/demo".into(),
+            title: Some("t".into()),
         }),
         ..own(id, kind)
     }

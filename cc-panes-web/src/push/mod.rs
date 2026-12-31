@@ -14,19 +14,21 @@ pub mod chats;
 pub mod policy;
 pub mod store;
 pub mod watcher;
+mod wording;
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use cc_panes_core::models::task_binding::TaskBindingQuery;
+use cc_panes_core::models::task_binding::{TaskBindingQuery, TaskBindingRole};
 use cc_panes_core::services::{
-    DeviceTokenService, LaunchHistoryService, TaskBindingService, TerminalBackend,
+    DeviceTokenService, LaunchHistoryService, SessionIndexService, TaskBindingService,
+    TerminalBackend, WorkspaceService,
 };
 use cc_panes_core::utils::AppPaths;
 
 use self::apns::{ApnsClient, ConfigError, Notification, SendOutcome};
 use self::chats::ChatTracker;
-use self::policy::{Candidate, CandidateKind, Coalescer, Outgoing, SessionGraph};
+use self::policy::{Candidate, CandidateKind, ChatRef, Coalescer, Outgoing, SessionGraph};
 use self::store::{PushRegistration, PushStore};
 use self::watcher::{PushEvent, TransitionTracker};
 use crate::routes::acp::AcpHost;
@@ -51,6 +53,13 @@ impl PushHub {
     }
 }
 
+/// 通知文案要用的名字从哪来：会话标题、工作空间。
+#[derive(Clone)]
+pub struct NameSources {
+    pub session_index: Arc<SessionIndexService>,
+    pub workspaces: Arc<WorkspaceService>,
+}
+
 /// 启动时调用：建登记存储、读 APNs 配置；配置齐全时起监视任务。须在 tokio 运行时内调用。
 pub fn init(
     app_paths: Arc<AppPaths>,
@@ -59,6 +68,7 @@ pub fn init(
     launch_history: Arc<LaunchHistoryService>,
     device_tokens: Arc<DeviceTokenService>,
     task_bindings: Arc<TaskBindingService>,
+    names: NameSources,
 ) {
     let push_dir = app_paths.data_dir().join(PUSH_DIR);
     let store = PushStore::in_dir(&push_dir);
@@ -98,6 +108,7 @@ pub fn init(
             launch_history,
             device_tokens,
             task_bindings,
+            names,
         }));
     }
 }
@@ -110,6 +121,7 @@ struct Services {
     launch_history: Arc<LaunchHistoryService>,
     device_tokens: Arc<DeviceTokenService>,
     task_bindings: Arc<TaskBindingService>,
+    names: NameSources,
 }
 
 async fn run_watcher(services: Services) {
@@ -253,36 +265,105 @@ async fn describe(services: &Services, outgoing: &Outgoing) -> Notification {
         Outgoing::Single(candidate) => (candidate, 1),
         Outgoing::Summary { lead, sessions } => (lead, *sessions),
     };
-    if let Some(chat) = &lead.chat {
-        return compose(lead, sessions, &chat.title, instance_id);
+    let subject = match &lead.chat {
+        Some(chat) => {
+            let (names, chat) = (services.names.clone(), chat.clone());
+            tokio::task::spawn_blocking(move || chat_subject(&names, &chat)).await
+        }
+        None => {
+            let (names, history, bindings) = (
+                services.names.clone(),
+                services.launch_history.clone(),
+                services.task_bindings.clone(),
+            );
+            let session_id = lead.session_id.clone();
+            tokio::task::spawn_blocking(move || {
+                terminal_subject(&names, &history, &bindings, &session_id)
+            })
+            .await
+        }
     }
-    let launch_history = services.launch_history.clone();
-    let session_id = lead.session_id.clone();
-    let record = tokio::task::spawn_blocking(move || {
-        launch_history
-            .find_by_pty_session_id(&session_id)
-            .ok()
-            .flatten()
-    })
-    .await
-    .ok()
-    .flatten();
-    let name = notification_title(
-        record.as_ref().map(|r| r.project_name.as_str()),
-        record.as_ref().map(|r| r.cli_tool.as_str()),
-    );
-    compose(lead, sessions, &name, instance_id)
+    .unwrap_or_else(|_| Subject {
+        place: wording::place(None, None, None),
+        task: None,
+    });
+    compose(lead, sessions, &subject, instance_id)
 }
 
-/// 组成通知：`name` = 最急那条的标题，`sessions` > 1 时是汇总。Agent 对话在负载顶层多带
+/// 一条通知说的是哪里的哪件事。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Subject {
+    /// 通知标题：工作空间 · 项目。
+    place: String,
+    /// 任务名；查不到时正文只写状态。
+    task: Option<String>,
+}
+
+fn chat_subject(names: &NameSources, chat: &ChatRef) -> Subject {
+    let workspaces = names.workspaces.list_workspaces().unwrap_or_default();
+    Subject {
+        place: wording::place(
+            wording::workspace_of_cwd(&workspaces, &chat.cwd).as_deref(),
+            wording::folder(&chat.cwd),
+            Some(&chat.engine_label),
+        ),
+        task: wording::task([chat.title.as_deref()]),
+    }
+}
+
+/// 任务名依次取：派给 worker 的任务 → CLI 给会话起的标题 → 最近一句话 → 第一句话。
+fn terminal_subject(
+    names: &NameSources,
+    launch_history: &LaunchHistoryService,
+    task_bindings: &TaskBindingService,
+    session_id: &str,
+) -> Subject {
+    let record = launch_history
+        .find_by_pty_session_id(session_id)
+        .ok()
+        .flatten();
+    let worker_task = task_bindings
+        .find_by_session_id(session_id)
+        .ok()
+        .flatten()
+        .filter(|binding| binding.role != TaskBindingRole::Leader)
+        .map(|binding| binding.title);
+    let resume_id = record.as_ref().and_then(|r| r.resume_session_id.clone());
+    let indexed = resume_id
+        .and_then(|id| names.session_index.lookup_sessions(&[id]).ok())
+        .and_then(|entries| entries.into_iter().next());
+    let workspace = record
+        .as_ref()
+        .and_then(|r| r.workspace_name.as_deref())
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| {
+            let workspaces = names.workspaces.list_workspaces().unwrap_or_default();
+            wording::workspace_label(&workspaces, name)
+        });
+    Subject {
+        place: wording::place(
+            workspace.as_deref(),
+            record.as_ref().map(|r| r.project_name.as_str()),
+            record.as_ref().map(|r| r.cli_tool.as_str()),
+        ),
+        task: wording::task([
+            worker_task.as_deref(),
+            indexed.as_ref().map(|entry| entry.title.as_str()),
+            record.as_ref().and_then(|r| r.last_prompt.as_deref()),
+            indexed.as_ref().map(|entry| entry.first_prompt.as_str()),
+        ]),
+    }
+}
+
+/// 组成通知：`subject` = 最急那条说的事，`sessions` > 1 时是汇总。Agent 对话在负载顶层多带
 /// `type: "chat"` / `chatId` / `engineId`（`sessionId` 也是 chatId）。
 fn compose(
     lead: &Candidate,
     sessions: usize,
-    name: &str,
+    subject: &Subject,
     computer_instance_id: Option<String>,
 ) -> Notification {
-    let (title, body, category) = candidate_text(lead, name);
+    let (title, body, category) = candidate_text(lead, subject);
     let (title, body) = if sessions > 1 {
         (
             format!("{sessions} 个会话有更新"),
@@ -308,31 +389,24 @@ fn compose(
     }
 }
 
-/// 单条候选的（标题，正文，分类）。worker 冒泡：「编排 · X」「N 个 worker 等你处理」。
-fn candidate_text(candidate: &Candidate, name: &str) -> (String, String, &'static str) {
+/// 单条候选的（标题，正文，分类）。worker 冒泡：「编排 · X」「「任务」有 N 个 worker 等你处理」。
+fn candidate_text(candidate: &Candidate, subject: &Subject) -> (String, String, &'static str) {
+    let task = subject.task.as_deref();
     match &candidate.kind {
-        CandidateKind::Own(kind) => (name.to_string(), kind.body(), kind.category()),
-        CandidateKind::Workers { failed, count } => (
-            format!("编排 · {name}"),
-            if *failed {
-                format!("{count} 个 worker 出错了")
-            } else {
-                format!("{count} 个 worker 等你处理")
-            },
-            if *failed { "exited" } else { "waiting" },
+        CandidateKind::Own(kind) => (
+            subject.place.clone(),
+            wording::about(task, &kind.body()),
+            kind.category(),
         ),
-    }
-}
-
-/// 标题：项目名 · CLI（启动记录里查），查不到用通用名。
-pub fn notification_title(project: Option<&str>, cli_tool: Option<&str>) -> String {
-    let project = project.map(str::trim).filter(|p| !p.is_empty());
-    let cli = cli_tool.map(str::trim).filter(|c| !c.is_empty());
-    match (project, cli) {
-        (Some(project), Some(cli)) => format!("{project} · {cli}"),
-        (Some(project), None) => project.to_string(),
-        (None, Some(cli)) => cli.to_string(),
-        (None, None) => "CC-Panes 会话".to_string(),
+        CandidateKind::Workers { failed, count } => {
+            let has = if task.is_some() { "有 " } else { "" };
+            let state = if *failed { "出错了" } else { "等你处理" };
+            (
+                format!("编排 · {}", subject.place),
+                wording::about(task, &format!("{has}{count} 个 worker {state}")),
+                if *failed { "exited" } else { "waiting" },
+            )
+        }
     }
 }
 
