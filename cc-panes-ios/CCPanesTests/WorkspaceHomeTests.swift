@@ -28,6 +28,70 @@ final class WorkspaceHomeTests: XCTestCase {
         SessionRow(computerId: "c", entry: entry, title: entry.displayTitle, live: nil)
     }
 
+    // MARK: environments
+
+    private func indexed(_ id: String, file: String?, account: String? = nil) -> SessionIndexEntry {
+        var e = entry(id, cwd: "/w")
+        e.filePath = file
+        e.providerAccountName = account
+        return e
+    }
+
+    private func launch(_ resume: String, profile: String?, at: String) -> LaunchRecord {
+        LaunchRecord(cliTool: "claude", launchedAt: at, resumeSessionId: resume, launchProfileId: profile)
+    }
+
+    private let envProfiles = [
+        LaunchProfileOption(id: "rec", name: "Claude · reclaude", alias: "reclaude"),
+        LaunchProfileOption(id: "q", name: "Claude · qlaude"),
+        LaunchProfileOption(id: "d", name: "Claude Local YOLO"),
+    ]
+
+    func testEnvironmentUsesTheLatestRecordedProfile() {
+        let index = [indexed("a", file: "/h/.rec/config/projects/p/a.jsonl")]
+        let history = [launch("a", profile: "q", at: "2026-01-01T00:00:00Z"),
+                       launch("a", profile: "rec", at: "2026-01-02T00:00:00Z"),
+                       launch("a", profile: nil, at: "2026-01-03T00:00:00Z")]
+        let env = WorkspaceHome.environments(index: index, history: history, profiles: envProfiles)
+        XCTAssertEqual(env["a"], "reclaude")
+    }
+
+    func testEnvironmentShortLabelDropsTheCliPrefix() {
+        let index = [indexed("a", file: nil), indexed("b", file: nil)]
+        let history = [launch("a", profile: "q", at: "1"), launch("b", profile: "d", at: "1")]
+        let env = WorkspaceHome.environments(index: index, history: history, profiles: envProfiles)
+        XCTAssertEqual(env["a"], "qlaude")
+        XCTAssertEqual(env["b"], "Local YOLO")
+    }
+
+    func testEnvironmentFollowsTheDataDirectoryOnlyWhenItHasOneProfile() {
+        let index = [indexed("a", file: "/h/.rec/config/projects/p/a.jsonl"),
+                     indexed("b", file: "/h/.rec/config/projects/p/b.jsonl"),
+                     indexed("c", file: "/h/.claude/projects/p/c.jsonl"),
+                     indexed("d", file: "/h/.claude/projects/p/d.jsonl"),
+                     indexed("e", file: "/h/.claude/projects/p/e.jsonl")]
+        let history = [launch("a", profile: "rec", at: "1"), launch("c", profile: "q", at: "1"),
+                       launch("d", profile: "d", at: "1")]
+        let env = WorkspaceHome.environments(index: index, history: history, profiles: envProfiles)
+        XCTAssertEqual(env["b"], "reclaude")
+        XCTAssertNil(env["e"], "两份配置共用的目录不猜")
+    }
+
+    func testEnvironmentIgnoresDeletedProfilesAndFallsBackToTheAccount() {
+        let index = [indexed("a", file: nil, account: "工作账号"), indexed("b", file: nil)]
+        let history = [launch("a", profile: "gone", at: "1"), launch("b", profile: "gone", at: "1")]
+        let env = WorkspaceHome.environments(index: index, history: history, profiles: envProfiles)
+        XCTAssertEqual(env["a"], "工作账号")
+        XCTAssertNil(env["b"])
+    }
+
+    func testMetaShowsTheEnvironmentAfterTheCli() {
+        var r = row(entry("a", cwd: "/w"))
+        r.environment = "reclaude"
+        XCTAssertEqual(WorkspaceHome.meta(r, showPlace: false), "Claude · reclaude")
+        XCTAssertTrue(WorkspaceHome.matches(r, "reclaude"))
+    }
+
     // MARK: rows
 
     func testRowsSortByLastActivityAndDropUntitled() {

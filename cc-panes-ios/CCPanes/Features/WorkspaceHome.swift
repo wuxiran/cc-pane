@@ -7,6 +7,8 @@ struct SessionRow: Identifiable, Equatable {
     var title: String
     /// 仍在跑的会话卡（终端 tab 里同一张）；已结束为 nil。
     var live: MirrorCard?
+    /// 跑它的环境：运行配置的短名（如 reclaude / qlaude）；认不出为 nil。
+    var environment: String? = nil
 
     var id: String { computerId + "|" + entry.sessionId }
     var time: Int64 { entry.mtimeMs }
@@ -50,18 +52,53 @@ enum WorkspaceHome {
     /// 启动记录的时间戳还可能相同、顺序不定——所以要看它名下**所有** PTY，任何一个还活着就算活着；
     /// 电脑布局里标签记的 resume id 也算一条线索。认错成「已结束」会让手机再续接一份，同一个对话分叉。
     static func rows(computerId: String, index: [SessionIndexEntry], history: [LaunchRecord],
-                     cards: [MirrorCard]) -> [SessionRow] {
+                     cards: [MirrorCard], profiles: [LaunchProfileOption] = []) -> [SessionRow] {
         let live = liveCardsByResume(history: history, cards: cards)
+        let environments = environments(index: index, history: history, profiles: profiles)
         var seen = Set<String>()
         var rows: [SessionRow] = []
         for entry in index where seen.insert(entry.sessionId).inserted {
             let title = entry.displayTitle
             guard !title.isEmpty else { continue }
-            rows.append(SessionRow(computerId: computerId, entry: entry, title: title, live: live[entry.sessionId]))
+            rows.append(SessionRow(computerId: computerId, entry: entry, title: title, live: live[entry.sessionId],
+                                   environment: environments[entry.sessionId]))
         }
         return rows.enumerated().sorted { a, b in
             a.element.time != b.element.time ? a.element.time > b.element.time : a.offset < b.offset
         }.map(\.element)
+    }
+
+    /// resume id → 环境短名。启动记录里记了配置的直接用；没记的看对话存在哪个数据目录——
+    /// 那个目录里记过配置的对话都用同一份才跟着算，有两份以上就不猜。都没有时退到登录账号名。
+    static func environments(index: [SessionIndexEntry], history: [LaunchRecord],
+                             profiles: [LaunchProfileOption]) -> [String: String] {
+        let known = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var recorded: [String: (at: String, profile: String)] = [:]
+        for record in history {
+            guard let resume = nonEmpty(record.resumeSessionId), let profile = nonEmpty(record.launchProfileId),
+                  known[profile] != nil else { continue }
+            let at = record.launchedAt ?? ""
+            if let old = recorded[resume], old.at >= at { continue }
+            recorded[resume] = (at, profile)
+        }
+        func root(_ entry: SessionIndexEntry) -> String? {
+            ResumePlan.clientRoot(entry.filePath).map { entry.cliTool + "|" + $0 }
+        }
+        var byRoot: [String: Set<String>] = [:]
+        for entry in index {
+            guard let profile = recorded[entry.sessionId]?.profile, let root = root(entry) else { continue }
+            byRoot[root, default: []].insert(profile)
+        }
+        var out: [String: String] = [:]
+        for entry in index where out[entry.sessionId] == nil {
+            let shared = root(entry).flatMap { byRoot[$0] }.flatMap { $0.count == 1 ? $0.first : nil }
+            if let profile = (recorded[entry.sessionId]?.profile ?? shared).flatMap({ known[$0] }) {
+                out[entry.sessionId] = profile.shortLabel(cli: entry.cliTool)
+            } else if let account = entry.providerAccountName.flatMap(nonEmpty) {
+                out[entry.sessionId] = account
+            }
+        }
+        return out
     }
 
     /// resume id → 正在跑的会话卡。多个都活着时优先电脑布局里的（有标签），其次最近有输出的。
@@ -152,6 +189,7 @@ enum WorkspaceHome {
     static func matches(_ row: SessionRow, _ query: String) -> Bool {
         query.isEmpty || contains(row.title, query) || contains(row.entry.lastSummary, query)
             || contains(row.entry.firstPrompt, query) || contains(row.live?.info.lastPrompt, query) || contains(row.place, query)
+            || contains(row.environment, query)
     }
 
     static func matches(_ project: WorkspaceProject, _ query: String) -> Bool {
@@ -196,10 +234,10 @@ enum WorkspaceHome {
         return sameYear ? monthDay : "\(parts.year ?? 0)年" + monthDay
     }
 
-    /// 元信息行：位置 · CLI · 相对时间。
+    /// 元信息行：位置 · CLI · 环境 · 相对时间。
     static func meta(_ row: SessionRow, showPlace: Bool = true, now: Date = .now) -> String {
         let ago = row.time > 0 ? shortRelative(dateFromMillis(row.time), now: now) : nil
-        return [showPlace ? row.place : "", cliDisplayName(row.entry.cliTool), ago ?? ""]
+        return [showPlace ? row.place : "", cliDisplayName(row.entry.cliTool), row.environment ?? "", ago ?? ""]
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 

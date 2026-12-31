@@ -534,7 +534,7 @@ extension View {
     }
 }
 
-/// 一条会话：状态点 + 标题 + 状态词（做完未读再加蓝点）；第二行最近进展；第三行位置 · CLI · 时间。
+/// 一条会话：状态点 + 标题 + 状态词（做完未读再加蓝点）；第二行最近进展；第三行位置 · CLI · 环境 · 时间。
 struct SessionRowView: View {
     let row: SessionRow
     var showPlace = true

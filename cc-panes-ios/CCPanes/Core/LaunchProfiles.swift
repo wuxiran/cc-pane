@@ -4,11 +4,23 @@ import Foundation
 struct LaunchProfileOption: Decodable, Identifiable, Equatable, Sendable {
     var id: String
     var name: String
+    /// 用户起的短名；没起为 nil。
+    var alias: String? = nil
     var targetTools: [String]?
     var isDefault: Bool?
 
     /// 没写适用 CLI = 都能用（与电脑端同口径）。
     func matches(_ cli: String) -> Bool { targetTools?.isEmpty != false || targetTools?.contains(cli) == true }
+
+    /// 列表里挤在一行用的短名：别名优先；名称以 CLI 名开头时去掉这段（旁边已经写了 CLI）。
+    func shortLabel(cli: String) -> String {
+        if let alias = alias.flatMap(nonEmpty) { return alias }
+        let display = cliDisplayName(cli)
+        for prefix in [display + " · ", display + " "] where name.hasPrefix(prefix) {
+            if let rest = nonEmpty(String(name.dropFirst(prefix.count))) { return rest }
+        }
+        return name
+    }
 }
 
 extension APIClient {

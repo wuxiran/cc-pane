@@ -35,7 +35,7 @@ extension ConnectionHub {
     func sessionRows(_ link: ComputerLink) -> [SessionRow] {
         guard let model = link.workspaces else { return [] }
         return WorkspaceHome.rows(computerId: link.id, index: model.index, history: model.history,
-                                  cards: link.mirror?.liveCards ?? [])
+                                  cards: link.mirror?.liveCards ?? [], profiles: model.profiles)
     }
 
     /// 首页与「全部历史」共用的原始数据。`cards` 由调用方给（可能是离线时记下的那份）。
