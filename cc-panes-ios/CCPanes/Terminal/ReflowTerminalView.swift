@@ -57,7 +57,7 @@ struct ReflowTerminalView: View {
             }
             // 会话已退出：再发什么都没人收，不显示输入栏
             if session.canWrite, !hasExited {
-                ReflowInputBar(enabled: session.canWrite, online: session.isInteractive,
+                ReflowInputBar(enabled: session.canWrite, online: session.isInteractive, lost: session.phase == .reconnecting,
                                busy: hold != nil || !queue.isEmpty, cliTool: cliTool,
                                composer: composer, draftKey: draftKey, attachments: attachments) { bytes in
                     session.send(bytes)
@@ -892,6 +892,8 @@ private struct ReflowInputBar: View {
     let enabled: Bool
     /// 已连上（断网时仍可输入，发出的内容进队列）。
     let online: Bool
+    /// 连上过又断了（第一次连接、刚回前台不算断）。
+    let lost: Bool
     /// CLI 忙或队列里还有：发送会进队列（发送键换成「排队」图标）。
     let busy: Bool
     /// 会话的 CLI（「更多」面板把对应的快捷键组排在最前）。
@@ -1297,7 +1299,7 @@ private struct ReflowInputBar: View {
     private var queues: Bool { busy || !online }
 
     private var placeholder: String {
-        if !online { return "网络断了，发出的会在恢复后发送" }
+        if !online { return lost ? "连接断了，正在重连，发出的稍后发送" : "正在连接，发出的会在连上后发送" }
         if busy { return "正在忙，发出的会排队" }
         return attachments.isEmpty ? "发送到终端" : "写点说明（可不写）"
     }

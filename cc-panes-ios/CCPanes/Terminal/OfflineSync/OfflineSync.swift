@@ -56,6 +56,9 @@ final class OfflineSync {
     @ObservationIgnored private var mirrorsLoaded = Set<String>()
     @ObservationIgnored private var running = false
     @ObservationIgnored private var tick = 0
+    /// 最近一次点开会话的时间；这之后一小段时间不开始新的下载。
+    @ObservationIgnored private var openedAt: Date?
+    static let yieldAfterOpen: TimeInterval = 10
 
     init(disk: OfflineSyncDisk = OfflineSyncDisk(), defaults: UserDefaults = .standard) {
         self.disk = disk
@@ -99,6 +102,7 @@ final class OfflineSync {
 
     func noteOpened(_ sessionId: String) {
         openCounts[sessionId, default: 0] += 1
+        openedAt = .now
         touchViewed(sessionId)
     }
 
@@ -164,10 +168,12 @@ final class OfflineSync {
         while !Task.isCancelled {
             tick += 1
             if UIApplication.shared.applicationState != .background {
-                if enabled {
-                    await syncRound(hub: hub)
-                } else if tick % 4 == 1 {
-                    await TerminalPreloader.shared.preloadOnce(hub: hub)
+                await APIClient.$isBulk.withValue(true) {
+                    if enabled {
+                        await syncRound(hub: hub)
+                    } else if tick % 4 == 1 {
+                        await TerminalPreloader.shared.preloadOnce(hub: hub)
+                    }
                 }
             }
             try? await Task.sleep(for: Self.interval)
@@ -196,6 +202,8 @@ final class OfflineSync {
             guard !Task.isCancelled, enabled else { break }
             if let deadline, Date() > deadline { break }
             guard let api = apis[candidate.key.computerId] else { continue }
+            // 刚点开一个会话：带宽先让给它，剩下的下一轮再同步
+            if limit == nil, let openedAt, Date().timeIntervalSince(openedAt) < Self.yieldAfterOpen { break }
             let id = candidate.sessionId
             let due = OfflineSyncPolicy.isDue(candidate, meta: metas[id], now: .now, isOpen: isOpen(id),
                                               legacyServer: legacyComputers.contains(candidate.key.computerId),

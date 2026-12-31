@@ -104,7 +104,7 @@ final class QuotaStore {
         for link in links {
             guard link.status.isOnline, let api = link.api else { continue }
             if !force, let last = fetchedAt[link.id], Date.now.timeIntervalSince(last) < Self.interval - 1 { continue }
-            guard let found = await Self.load(api, computerId: link.id) else { continue }
+            guard let found = await APIClient.$isBulk.withValue(true, operation: { await Self.load(api, computerId: link.id) }) else { continue }
             fetchedAt[link.id] = .now
             if items[link.id] != found { items[link.id] = found }
         }

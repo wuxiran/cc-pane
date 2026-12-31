@@ -36,6 +36,7 @@
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed
+- Phone: one slow or failed request no longer marks the computer as offline; it takes three in a row, and coming back to the app no longer flashes "offline". Background sync and quota checks use their own connections and wait when you open a session, so it loads first.
 - Phone: typing in a terminal or an Agent Chat no longer redraws the whole page on every key, which made the keyboard feel slow.
 - Phone: the "/" button in a terminal no longer covers the whole screen with a menu. Commands now open in a small list above the input box with the most used ones first, and typing "/" filters them. Commands that clear, quit or rewrite files ask first.
 - Phone: resuming a conversation uses the client and account it was started with, even when that was not recorded because the desktop window was closed. If a terminal in the same folder may still be running that conversation, the phone asks whether to open it instead of starting a second copy. When a client says it cannot find the conversation, the terminal page explains why and lets you resume with another launch profile.

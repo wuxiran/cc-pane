@@ -239,7 +239,7 @@ struct SendQueue: Equatable, Sendable {
 enum SendQueueCaption {
     static func text(hold: SendQueue.Hold?, count: Int) -> String {
         switch hold {
-        case .disconnected: "网络断了 · \(count) 条等恢复后发送"
+        case .disconnected: "还没连上 · \(count) 条连上后发送"
         case .menu: "等你先选完菜单 · \(count) 条待发送"
         case .busy, .inFlight, .settling: "正在忙 · \(count) 条空闲后依次发送"
         case nil: "\(count) 条待发送"
