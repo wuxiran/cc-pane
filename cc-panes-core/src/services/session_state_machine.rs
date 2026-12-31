@@ -490,8 +490,13 @@ impl SessionStateMachine {
 
         // status 变化时广播；ToolBefore 即使仍是 ToolRunning 也广播，
         // 这样连续工具调用会重新启动长工具 timer。
-        let should_notify =
-            transition.from != transition.to || matches!(event, CcPaneEvent::ToolBefore(_));
+        // 压缩完落在空闲也广播：压缩期间的连续输出会解除终端侧的空闲保护，
+        // 这一条让它重新落回空闲，否则屏幕推断出的忙碌没人清。
+        let compacted_to_idle = detail.compact == Some(CompactPhase::Finished)
+            && transition.to == SessionStatus::Idle;
+        let should_notify = transition.from != transition.to
+            || matches!(event, CcPaneEvent::ToolBefore(_))
+            || compacted_to_idle;
         if should_notify {
             debug!(
                 pty_session_id = pty_session_id,
@@ -593,6 +598,11 @@ impl SessionStateMachine {
         let Some(entry) = entries.get(pty_session_id) else {
             return stored_status;
         };
+        // hook 说空闲，忙碌只是从屏幕文字猜出来的（空闲时自动压缩的转圈、重绘出的旧文本），
+        // 之后不会再有任何 hook 来收尾。走到这里终端已经安静了一阵：信 hook。
+        if entry.status == SessionStatus::Idle {
+            return SessionStatus::Idle;
+        }
         if !entry.status.is_busy() {
             return stored_status;
         }

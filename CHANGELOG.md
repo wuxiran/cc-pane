@@ -16,6 +16,10 @@
 - Phone: the gear at the bottom left of the side menu opens "Me", which now holds computers, usage limits, file transfer, desktop layouts, on-device models, schedules and settings on one page.
 - Phone: the new-session sheet has a new layout. Claude, Codex and Terminal each get a row that starts with one tap, with the launch profile picker on the right. The sheet opens over the session list instead of jumping to the workspace page first.
 
+### Fixed
+
+- A session no longer stays "running" after its context is compacted while idle. The screen updates during compaction were read as work, and nothing set the session back to idle afterwards, so it stayed busy on the phone and in the task view and kept the computer awake.
+
 ## 0.14.1 - 2026-12-31
 
 The phone app's home is rebuilt as one Sessions list, and sessions started on the phone show up on the computer by themselves. The Claude on this computer can open a project on another computer. Agent Chat gains queued and mid-turn messages, edit from here, `/goal` and side chats. Terminal tabs can carry scheduled tasks and switch run profile. Plus a batch of stability fixes.

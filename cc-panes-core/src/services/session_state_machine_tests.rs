@@ -726,3 +726,38 @@ fn finishing_a_compaction_is_not_reported_as_a_completed_turn() {
         ]
     );
 }
+
+/// 空闲时自动压缩：屏幕连续输出把终端侧推断成忙碌，hook 这边一直是空闲。
+/// 查询结果要回到空闲，压缩结束也要再广播一次空闲让终端侧收尾。
+#[test]
+fn a_busy_guess_from_the_screen_does_not_outlive_an_idle_compaction() {
+    let sm = SessionStateMachine::new();
+    sm.on_event("s", &CcPaneEvent::PromptBefore, None, &empty_payload());
+    sm.on_event("s", &CcPaneEvent::TurnEnd, None, &empty_payload());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    sm.subscribe(Arc::new(move |t: &StateTransition| {
+        sink.lock().unwrap().push((t.from, t.to, t.interrupted));
+    }));
+    let auto = compact(CompactPhase::AutoStart);
+    sm.on_event("s", &CcPaneEvent::BeforeCompact, None, auto);
+    let finished = compact(CompactPhase::Finished);
+    sm.on_event("s", &CcPaneEvent::SessionResume, None, finished);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(SessionStatus::Idle, SessionStatus::Idle, true)]
+    );
+
+    let now = current_epoch_millis();
+    let query = |stored, at| sm.status_for_query("s", stored, at);
+    // 还在输出：照实显示
+    assert_eq!(query(SessionStatus::Thinking, now), SessionStatus::Thinking);
+    let quiet = now - RECENT_OUTPUT_MS - 1;
+    assert_eq!(query(SessionStatus::Thinking, quiet), SessionStatus::Idle);
+    assert_eq!(query(SessionStatus::ToolRunning, quiet), SessionStatus::Idle);
+    // 等你回复不是「忙碌」，不受影响
+    assert_eq!(
+        query(SessionStatus::WaitingInput, quiet),
+        SessionStatus::WaitingInput
+    );
+}
