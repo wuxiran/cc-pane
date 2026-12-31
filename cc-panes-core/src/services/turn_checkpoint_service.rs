@@ -181,6 +181,12 @@ impl TurnCheckpointService {
         Ok(records)
     }
 
+    /// 模拟很慢的快照：拿着期间所有检查点操作都等着。
+    #[cfg(test)]
+    pub(crate) fn stall(&self) -> impl Drop + '_ {
+        self.active.lock().unwrap()
+    }
+
     fn lock(&self) -> AppResult<MutexGuard<'_, HashMap<String, PathBuf>>> {
         self.active
             .lock()

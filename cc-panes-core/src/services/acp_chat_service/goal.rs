@@ -168,10 +168,36 @@ impl AcpChatService {
                 if session.clear_goal_in_turn().await? {
                     return Ok(GoalOutcome::Applied);
                 }
-                "/goal clear".into()
+                return self
+                    .clear_goal_when_idle(work, chat_id, &session, user)
+                    .await;
             }
         };
         self.goal_turn(work, chat_id, command, user).await?;
+        Ok(GoalOutcome::Started)
+    }
+
+    /// 先收掉目标，agent 随后报来的 null 就不会记成「已结束」；这一轮没发出去则放回。
+    async fn clear_goal_when_idle(
+        self: &Arc<Self>,
+        work: impl Send + 'static,
+        chat_id: &str,
+        session: &AcpChatSession,
+        user: UserPrompt,
+    ) -> AppResult<GoalOutcome> {
+        let previous = session.snapshot.write().await.goal.take();
+        if let Err(error) = self
+            .goal_turn(work, chat_id, "/goal clear".into(), user)
+            .await
+        {
+            let mut snapshot = session.snapshot.write().await;
+            if snapshot.goal.is_none() {
+                snapshot.goal = previous;
+            }
+            drop(snapshot);
+            session.emit_state().await;
+            return Err(error);
+        }
         Ok(GoalOutcome::Started)
     }
 
@@ -212,11 +238,11 @@ impl AcpChatSession {
         let turn = self.turn_control.lock().await;
         let (id, previous) = {
             let mut snapshot = self.snapshot.write().await;
-            // 用户主动清除：先收掉，随后 agent 报来的 null 不再记成「已结束」。
-            let previous = snapshot.goal.take();
             if snapshot.phase != AcpChatPhase::Generating {
                 return Ok(false);
             }
+            // 用户主动清除：先收掉，随后 agent 报来的 null 不再记成「已结束」。
+            let previous = snapshot.goal.take();
             (snapshot.acp_session_id.clone(), previous)
         };
         let result = async {
