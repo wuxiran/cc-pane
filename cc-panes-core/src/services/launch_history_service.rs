@@ -410,6 +410,21 @@ impl LaunchHistoryService {
         self.repo.find_by_resume_session_id(resume_session_id)
     }
 
+    /// 续接一个对话时该沿用的运行配置：最近一次**带着配置**启动它的那份。
+    /// 中间可能夹着没带配置、因此没续上的记录，不能只看最新一条。
+    pub fn launch_profile_for_resume(
+        &self,
+        cli_tool: &str,
+        resume_session_id: &str,
+    ) -> Result<Option<String>, String> {
+        Ok(self
+            .list_by_resume_session_id(resume_session_id, 100)?
+            .into_iter()
+            .filter(|record| record.cli_tool == cli_tool)
+            .filter_map(|record| record.launch_profile_id)
+            .find(|profile| !profile.trim().is_empty()))
+    }
+
     pub fn list_by_resume_session_id(
         &self,
         resume_session_id: &str,
