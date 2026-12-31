@@ -13,7 +13,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     # 版本号：MARKETING_VERSION = 商店展示的版本；CURRENT_PROJECT_VERSION = 构建号，
     # 上传 App Store Connect 时必须单调递增，由 scripts/archive-appstore.sh 按时间戳（yyyyMMddHHmm）覆盖。
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.1.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
   SwiftTerm:
