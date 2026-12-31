@@ -39,8 +39,17 @@ export function noteTabReopened(oldTabId: string, newTabId: string): void {
   enqueue("resume tab schedules", () => tabScheduleService.tabReopened(oldTabId, newTabId));
 }
 
-/** 从历史续上了某个 ACP 会话：它以前所在标签的定时跟过来。 */
-export function noteChatResumed(acpSessionId: string, tabId: string): void {
+/**
+ * 对话在标签里启动了。标签自己停着的定时恢复（手机上结束过它，标签还开着）；
+ * 从历史续上的，它以前所在标签的定时也跟过来。
+ */
+export function noteChatStarted(tabId: string, resumedAcpSessionId?: string | null): void {
+  // 手机端的改动最多晚 10 秒才进列表，所以不看列表直接问后端；没有停着的定时就是空操作
+  noteTabReopened(tabId, tabId);
+  if (resumedAcpSessionId) noteChatResumed(resumedAcpSessionId, tabId);
+}
+
+function noteChatResumed(acpSessionId: string, tabId: string): void {
   const oldIds = new Set(
     useTabSchedulesStore.getState().schedules
       .filter((schedule) => schedule.closedAt && schedule.tabKind === "agentChat" && schedule.sessionId === acpSessionId)
@@ -49,5 +58,6 @@ export function noteChatResumed(acpSessionId: string, tabId: string): void {
   const closedTabId = closedChats.get(acpSessionId);
   if (closedTabId) oldIds.add(closedTabId);
   closedChats.delete(acpSessionId);
+  oldIds.delete(tabId);
   for (const oldId of oldIds) noteTabReopened(oldId, tabId);
 }

@@ -11,7 +11,7 @@ import type { LayoutEntry, Panel, Tab } from "@/types";
 import { liveGuardContext, planTabDestroy } from "./destroyPipeline";
 import { TAB_LIFECYCLE } from "./registry";
 import type { GuardContext } from "./registry";
-import { noteChatResumed } from "./tabScheduleLifecycle";
+import { noteChatStarted } from "./tabScheduleLifecycle";
 
 function makeTab(id: string, overrides: Partial<Tab> = {}): Tab {
   return {
@@ -165,10 +165,12 @@ describe("重开 → tab_schedule_tab_reopened", () => {
     setLayouts(layout("l1", [chatTab("c1"), makeTab("t2")]));
     useAgentChatStore.getState().setSnapshot("c1", { chatId: "c1", engineId: "claude", phase: "ready", acpSessionId: "acp-1" });
     close(["c1"], "user-close");
-    noteChatResumed("acp-1", "c-new");
-    noteChatResumed("acp-other", "c-x");
+    noteChatStarted("c-new", "acp-1");
+    noteChatStarted("c-x", "acp-other");
     await flush();
-    expect(calls("tab_schedule_tab_reopened")).toEqual([{ oldTabId: "c1", newTabId: "c-new" }]);
+    expect(calls("tab_schedule_tab_reopened")).toEqual([
+      { oldTabId: "c-new", newTabId: "c-new" }, { oldTabId: "c1", newTabId: "c-new" }, { oldTabId: "c-x", newTabId: "c-x" },
+    ]);
   });
 
   it("重启过应用：靠定时里记下的会话号找回，还开着的标签不抢", async () => {
@@ -176,8 +178,19 @@ describe("重开 → tab_schedule_tab_reopened", () => {
       makeTabSchedule({ id: "a", tabId: "old", tabKind: "agentChat", sessionId: "acp-2", closedAt: "2026-12-01T00:00:00Z", active: false }),
       makeTabSchedule({ id: "b", tabId: "open", tabKind: "agentChat", sessionId: "acp-2" }),
     ] });
-    noteChatResumed("acp-2", "c-new");
+    noteChatStarted("c-new", "acp-2");
     await flush();
-    expect(calls("tab_schedule_tab_reopened")).toEqual([{ oldTabId: "old", newTabId: "c-new" }]);
+    expect(calls("tab_schedule_tab_reopened")).toEqual([
+      { oldTabId: "c-new", newTabId: "c-new" }, { oldTabId: "old", newTabId: "c-new" },
+    ]);
+  });
+
+  it("手机上结束过、标签还开着的对话：在原标签重新启动就恢复，续不续上下文都一样", async () => {
+    noteChatStarted("c1");
+    noteChatStarted("c2", "acp-9");
+    await flush();
+    expect(calls("tab_schedule_tab_reopened")).toEqual([
+      { oldTabId: "c1", newTabId: "c1" }, { oldTabId: "c2", newTabId: "c2" },
+    ]);
   });
 });
