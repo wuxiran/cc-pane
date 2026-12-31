@@ -7,7 +7,7 @@ struct ChatScreen: View {
     /// 电脑端布局里有这个 chatId 的 Agent 标签（镜像卡）。404 时据此判断是「还没开始」还是「真的不在了」。
     var desktopTabExists = false
     @State private var session: AcpChatSession
-    @State private var draft: String
+    @State private var composer: ComposerText
     @State private var follow = ScrollFollow()
     @State private var confirmStop = false
     @State private var width: CGFloat = 0
@@ -24,7 +24,7 @@ struct ChatScreen: View {
         self.desktopTabExists = desktopTabExists
         let key = ComposerDraftStore.chatKey(computerId: route.computerId, chatId: route.chatId)
         draftKey = key
-        _draft = State(initialValue: ComposerDraftStore.shared.draft(key).text)
+        _composer = State(initialValue: ComposerText(ComposerDraftStore.shared.draft(key).text))
         _session = State(initialValue: AcpChatSession(chatId: route.chatId, service: service, canWrite: canWrite,
                                                       cache: .shared, cacheKey: key))
     }
@@ -54,7 +54,6 @@ struct ChatScreen: View {
                 session.detach()
                 SessionNotifier.shared.setViewing(route.chatId, false)
             }
-            .onChange(of: draft) { _, text in ComposerDraftStore.shared.setText(draftKey, text) }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .active: session.resume()
@@ -193,7 +192,7 @@ struct ChatScreen: View {
             if session.state.phase.isTerminal && !session.state.items.isEmpty {
                 ChatEndedBar()
             } else {
-                ChatComposer(session: session, draft: $draft, draftKey: draftKey)
+                ChatComposer(session: session, composer: composer, draftKey: draftKey)
             }
         }
         .padding(.horizontal, metrics.gutter)

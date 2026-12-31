@@ -9,9 +9,13 @@ import UniformTypeIdentifiers
 /// 语音转录：发送键左侧麦克风，系统语音识别（优先本机），识别结果追加进草稿、不自动发送（`VoiceTranscriber`）。
 struct ChatComposer: View {
     let session: AcpChatSession
-    @Binding var draft: String
+    @Bindable var composer: ComposerText
     /// 附件草稿存在哪个会话名下（`ComposerDraftStore`）。
     let draftKey: String
+    private var draft: String {
+        get { composer.text }
+        nonmutating set { composer.text = newValue }
+    }
     @State private var restored = false
     @FocusState private var focused: Bool
     @State private var attachments: [ComposerAttachment] = []
@@ -47,7 +51,7 @@ struct ChatComposer: View {
                     }
                     .padding(.bottom, metrics.narrow ? 8 : 12)
                 }
-                TextField("", text: $draft, prompt: Text(placeholder).foregroundStyle(CT.textSecondary), axis: .vertical)
+                TextField("", text: $composer.text, prompt: Text(placeholder).foregroundStyle(CT.textSecondary), axis: .vertical)
                     .font(CT.font(metrics.proseSize))
                     .foregroundStyle(CT.textPrimary)
                     .tint(CT.accent)
@@ -94,6 +98,7 @@ struct ChatComposer: View {
                       maxSelectionCount: max(1, remainingSlots),
                       matching: pickerFilter ?? .images, preferredItemEncoding: .compatible)
         .task { await restoreAttachments() }
+        .onChange(of: composer.text) { _, text in ComposerDraftStore.shared.setText(draftKey, text) }
         .onChange(of: attachments.map(\.id)) { old, ids in rememberAttachments(old: old, ids: ids) }
         #if DEBUG
         .task { await debugSampleAttachments() }
