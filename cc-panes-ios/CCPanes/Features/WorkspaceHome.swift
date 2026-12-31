@@ -99,9 +99,13 @@ enum WorkspaceHome {
 
     /// 会话属于某工作空间：cwd 在工作空间路径或它的项目之下；都对不上时才看索引记的工作空间名。
     static func belongs(_ row: SessionRow, to workspace: Workspace) -> Bool {
-        if let path = workspace.trimmedPath, isInside(row.entry.cwd, path) { return true }
-        if workspace.projects.contains(where: { belongs(row, to: $0) }) { return true }
-        return nonEmpty(row.entry.workspaceName) == workspace.name
+        contains(workspace, cwd: row.entry.cwd) || nonEmpty(row.entry.workspaceName) == workspace.name
+    }
+
+    /// 目录在工作空间路径或它的某个项目之下。
+    static func contains(_ workspace: Workspace, cwd: String) -> Bool {
+        if let path = workspace.trimmedPath, isInside(cwd, path) { return true }
+        return workspace.projects.contains { isInside(cwd, $0.path) }
     }
 
     /// 每个工作空间最后一次被用到的时间（毫秒）：它的会话的最后活动与启动记录取较晚者；没用过的不在表里。
@@ -160,15 +164,16 @@ enum WorkspaceHome {
             || workspace.projects.contains { matches($0, query) }
     }
 
-    struct DayGroup: Identifiable, Equatable {
+    struct DayGroup<Row>: Identifiable {
         var label: String
-        var rows: [SessionRow]
+        var rows: [Row]
         var id: String { label }
     }
 
     /// 按天分组（输入已按时间倒序）：今天 / 昨天 / 更早的给「M月d日」，跨年带年份。
-    static func dayGroups(_ rows: [SessionRow], now: Date = .now, calendar: Calendar = .current) -> [DayGroup] {
-        var groups: [DayGroup] = []
+    static func dayGroups<Row: HistoryTimed>(_ rows: [Row], now: Date = .now,
+                                             calendar: Calendar = .current) -> [DayGroup<Row>] {
+        var groups: [DayGroup<Row>] = []
         for row in rows {
             let label = dayLabel(Date(timeIntervalSince1970: Double(row.time) / 1000), now: now, calendar: calendar)
             if groups.last?.label == label {

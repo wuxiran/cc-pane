@@ -160,9 +160,15 @@ final class SessionAlertTargetTests: XCTestCase {
     }
 
     func testAlertTitleAndRemoteStateLabels() {
-        XCTAssertEqual(SessionObservation.alertTitle(project: "cc-pane", title: "claude"), "cc-pane · claude")
-        XCTAssertEqual(SessionObservation.alertTitle(project: "cc-pane", title: "cc-pane"), "cc-pane")
-        XCTAssertEqual(SessionObservation.alertTitle(project: nil, title: ""), "CC-Panes 会话")
+        XCTAssertEqual(SessionObservation.place(workspace: "速客OMS", project: "backend"), "速客OMS · backend")
+        XCTAssertEqual(SessionObservation.place(workspace: "cc-pane", project: "cc-pane"), "cc-pane")
+        XCTAssertEqual(SessionObservation.place(workspace: nil, project: ""), "CC-Panes 会话")
+        XCTAssertNil(SessionObservation.alertTask("backend", folder: "backend"), "只有目录名等于没说是什么任务")
+        var done = SessionAlert(computerId: "mac", sessionId: "s", title: "速客OMS · backend", task: "运费试算", kind: .finished)
+        XCTAssertEqual(done.displayTitle, "速客OMS · backend")
+        XCTAssertEqual(done.displayBody, "「运费试算」做完了")
+        done.summaryCount = 3
+        XCTAssertEqual(done.displayBody, "速客OMS · backend：「运费试算」做完了")
         XCTAssertEqual(RemotePushState.needsDeveloperSigning.label, "需要开发者账号签名后才能收推送")
         let noEntitlement = NSError(domain: NSCocoaErrorDomain, code: 3000,
                                     userInfo: [NSLocalizedDescriptionKey: "no valid “aps-environment” entitlement string found for application"])
@@ -227,6 +233,7 @@ final class LocalAlertPolicyTests: XCTestCase {
         ctx.workers = ["w1", "w2", "w3"]
         ctx.masterOfWorker = ["w1": "m", "w2": "m"]
         ctx.titles = ["m": "编排主"]
+        ctx.tasks = ["m": "重构推送"]
         ctx.resumeOf = ["fav": "resume-fav"]
         return ["mac": ctx]
     }
@@ -266,7 +273,7 @@ final class LocalAlertPolicyTests: XCTestCase {
         XCTAssertEqual(out[0].sessionId, "m")
         XCTAssertEqual(out[0].workerCount, 2)
         XCTAssertEqual(out[0].displayTitle, "编排 · 编排主")
-        XCTAssertEqual(out[0].displayBody, "2 个 worker 等你处理")
+        XCTAssertEqual(out[0].displayBody, "「重构推送」有 2 个 worker 等你处理")
     }
 
     func testCooldownCoalescesIntoSummary() {

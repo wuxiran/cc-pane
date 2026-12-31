@@ -90,7 +90,7 @@ function sameDays(a: readonly number[], b: readonly number[]): boolean {
 }
 
 /** 已存的定时 → 编辑草稿。 */
-export function draftFromSchedule(schedule: ThreadSchedule): ScheduleDraft {
+export function draftFromSchedule(schedule: Pick<ThreadSchedule, "id" | "rule" | "options" | "prompt" | "enabled">): ScheduleDraft {
   const draft = emptyScheduleDraft();
   const { rule, options } = schedule;
   draft.id = schedule.id;

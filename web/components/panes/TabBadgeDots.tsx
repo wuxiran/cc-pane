@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 import { useTabAttentionStore } from "@/stores/useTabAttentionStore";
 import { useTabResourceBadgeStore } from "@/stores/useTabResourceBadgeStore";
 import { useResourcePopoverStore } from "@/stores/useResourcePopoverStore";
+import TabScheduleIndicator from "@/components/tabSchedules/TabScheduleIndicator";
 import { formatSize } from "@/utils";
 
 interface TabBadgeDotsProps {
@@ -10,10 +11,11 @@ interface TabBadgeDotsProps {
 }
 
 /**
- * 标签右侧的两个小点，各自只订阅自己的条目，避免任何标记变化全列表重渲：
+ * 标签右侧的小标记，各自只订阅自己的条目，避免任何标记变化全列表重渲：
  * - 红点：后台注意（完成 / 出错 / 等输入），切过去即灭（docs/78）；
  * - 琥珀点：正在吃资源（docs/107 W4），**不随可见清除**，条件消失才灭；
- *   点一下打开资源管理器并定位到该会话。
+ *   点一下打开资源管理器并定位到该会话；
+ * - 时钟：标签上有还会触发的定时（docs/127），点开定时任务弹窗。
  */
 export default function TabBadgeDots({ tabId, t }: TabBadgeDotsProps) {
   const hasAttentionMark = useTabAttentionStore((st) => Boolean(st.entries[tabId]));
@@ -22,6 +24,7 @@ export default function TabBadgeDots({ tabId, t }: TabBadgeDotsProps) {
 
   return (
     <>
+      <TabScheduleIndicator tabId={tabId} />
       {hasAttentionMark && (
         <span
           aria-label={t("tabAttentionDot")}

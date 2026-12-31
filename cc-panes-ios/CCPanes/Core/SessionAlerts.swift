@@ -20,7 +20,10 @@ enum SessionAlertKind: String, CaseIterable, Sendable, Identifiable {
 struct SessionAlert: Equatable, Sendable {
     var computerId: String
     var sessionId: String
+    /// 在哪：「工作空间 · 项目」。
     var title: String
+    /// 哪件事：会话标题（nil = 不知道，正文只写状态）。
+    var task: String? = nil
     var kind: SessionAlertKind
     var exitCode: Int?
     /// 编排 worker 冒泡到 master：涉及的 worker 数（nil = 会话自己的事件）。
@@ -40,12 +43,13 @@ struct SessionAlert: Equatable, Sendable {
 
     /// 通知正文（合并时带上最急那条的会话名）。
     var displayBody: String {
-        let own = workerCount == nil ? body : "\(workerCount ?? 1) 个 worker \(workersFailed ? "出错了" : "等你处理")"
+        let state = workerCount.map { "\(task == nil ? "" : "有 ")\($0) 个 worker \(workersFailed ? "出错了" : "等你处理")" } ?? body
+        let own = task.map { "「\($0)」\(state)" } ?? state
         if summaryCount != nil { return "\(workerCount == nil ? title : "编排 · " + title)：\(own)" }
         return own
     }
 
-    /// 通知正文：与电脑端 APNs 推送同一套措辞。
+    /// 状态短句：与电脑端 APNs 推送同一套措辞。
     var body: String {
         switch kind {
         case .finished: "做完了"
@@ -88,6 +92,7 @@ struct SessionAlertPrefs: Equatable, Sendable {
 struct SessionObservation: Equatable, Sendable {
     var sessionId: String
     var title: String
+    var task: String? = nil
     var phase: SessionPhase
     var exitCode: Int?
     /// 最后一次输出（电脑端 `lastOutputAt`）；nil = 不知道（当旧会话）。
@@ -172,7 +177,7 @@ struct SessionAlertTracker: Sendable {
             guard prefs.allows(kind), !viewing.contains(obs.sessionId) else { continue }
             tracked.lastAlert = now
             alerts.append(SessionAlert(computerId: computerId, sessionId: obs.sessionId, title: obs.title,
-                                       kind: kind, exitCode: kind == .exited ? obs.exitCode : nil,
+                                       task: obs.task, kind: kind, exitCode: kind == .exited ? obs.exitCode : nil,
                                        chat: obs.chat))
         }
         sessions = sessions.filter { !$0.key.hasPrefix(prefix) || seen.contains($0.key) }
@@ -182,7 +187,7 @@ struct SessionAlertTracker: Sendable {
 
 extension SessionObservation {
     /// 活的 Agent 对话（来自 `/api/acp/chats`，含不在桌面布局里的手机 / Bot 对话）。
-    static func from(_ chats: [AcpChatSummary], now: Date) -> [SessionObservation] {
+    static func from(_ chats: [AcpChatSummary], workspaces: [Workspace] = [], now: Date) -> [SessionObservation] {
         chats.map { chat in
             let phase: SessionPhase
             switch AcpChatPhase(chat.status) {
@@ -193,7 +198,9 @@ extension SessionObservation {
             }
             let updated = chat.updatedAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0) / 1000) : nil }
             let folder = chat.cwd.map(pathBasename)
-            return SessionObservation(sessionId: chat.chatId, title: alertTitle(project: folder, title: chat.displayTitle),
+            let workspace = chat.cwd.flatMap { cwd in workspaces.first { WorkspaceHome.contains($0, cwd: cwd) } }
+            return SessionObservation(sessionId: chat.chatId, title: place(workspace: workspace?.displayName, project: folder),
+                                      task: alertTask(chat.title, folder: folder),
                                       phase: phase, lastOutputAt: updated ?? now, pending: chat.pendingTotal,
                                       chat: SessionAlertChat(engineId: chat.engineId,
                                                              questionsOnly: (chat.pendingPermissions ?? 0) == 0))
@@ -201,12 +208,13 @@ extension SessionObservation {
     }
 
     /// 镜像状态里的终端卡（Agent 对话卡不在这里取：另从活对话列表来，免得同一个对话算两次）。
-    static func from(_ state: MirrorState) -> [SessionObservation] {
+    static func from(_ state: MirrorState, workspaces: [Workspace] = []) -> [SessionObservation] {
         var seen = Set<String>()
         var out: [SessionObservation] = []
         for card in state.groups.flatMap(\.cards) where !card.isAgentChat && seen.insert(card.sessionId).inserted {
             out.append(SessionObservation(sessionId: card.sessionId,
-                                          title: alertTitle(project: card.projectName, title: card.displayTitle),
+                                          title: place(card, workspaces: workspaces),
+                                          task: alertTask(card.displayTitle, folder: card.projectName),
                                           phase: card.phase, exitCode: card.info.exitCode,
                                           lastOutputAt: card.info.lastOutputAt.map {
                                               Date(timeIntervalSince1970: TimeInterval($0) / 1000)
@@ -215,16 +223,26 @@ extension SessionObservation {
         return out
     }
 
-    /// 通知标题：「项目 · 会话标题」，两者相同或缺一时只显示一个。
-    static func alertTitle(project: String?, title: String) -> String {
-        let project = project?.trimmingCharacters(in: .whitespaces) ?? ""
-        let title = title.trimmingCharacters(in: .whitespaces)
-        switch (project.isEmpty, title.isEmpty) {
-        case (true, true): return "CC-Panes 会话"
-        case (true, false): return title
-        case (false, true): return project
-        case (false, false): return project == title ? title : "\(project) · \(title)"
+    /// 通知标题：「工作空间 · 项目」，相同或缺一时只写一个（与电脑端 `push/wording.rs` 一致）。
+    static func place(workspace: String?, project: String?) -> String {
+        var parts: [String] = []
+        for part in [workspace, project].compactMap({ $0?.trimmingCharacters(in: .whitespaces) })
+        where !part.isEmpty && !parts.contains(part) {
+            parts.append(part)
         }
+        return parts.isEmpty ? "CC-Panes 会话" : parts.joined(separator: " · ")
+    }
+
+    static func place(_ card: MirrorCard, workspaces: [Workspace]) -> String {
+        let name = card.workspaceName ?? card.tab?.workspaceName
+        return place(workspace: workspaces.first { $0.name == name }?.displayName ?? name, project: card.projectName)
+    }
+
+    /// 任务名：只有目录名时等于没说，不写；过长截断。
+    static func alertTask(_ title: String?, folder: String?) -> String? {
+        let title = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !title.isEmpty, title != folder else { return nil }
+        return title.count > 40 ? title.prefix(39) + "…" : title
     }
 }
 

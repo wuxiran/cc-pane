@@ -1,3 +1,4 @@
+import { noteTabReopened } from "@/lib/tabLifecycle/tabScheduleLifecycle";
 import type { Draft } from "immer";
 
 import type { PaneNode, Tab } from "@/types";
@@ -219,6 +220,8 @@ export function createBrowserTabActions(
         target.setActivePaneId(pane.id);
         actualTabId = newTab.id;
       });
+      // 指定了 id = 可能是同一个对话重新打开（Bot 对话、从右侧面板移过来）：它停着的定时要恢复。
+      if (actualTabId && options?.tabId) noteTabReopened(actualTabId, actualTabId);
       return actualTabId;
     },
     updateBrowserTab: (tabId, patch) => {

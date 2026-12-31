@@ -137,6 +137,10 @@ export interface RemoveTabsInternalOptions {
 }
 
 export interface ClosedTabSnapshot {
+  /** 关闭前的标签 id：撤销会建出新 id，标签上的定时要靠它改绑过来（docs/127）。 */
+  tabId?: string;
+  /** 关闭前各终端格的 id（按树的顺序）：定时可以指定某一格，重开时要对得上。 */
+  terminalLeafIds?: string[];
   projectId: string;
   projectPath: string;
   title: string;

@@ -14,6 +14,7 @@ enum WorkspaceRoute: Hashable {
 struct WorkspaceTabView: View {
     let hub: ConnectionHub
     @Environment(HomeRouter.self) private var router
+    @Environment(SessionMarks.self) private var marks
     /// iPad 三栏：启动 / 打开的会话交给右侧窗格组（nil = iPhone 原有导航）。
     @Environment(\.deckOpener) private var opener
     @State private var path: [WorkspaceRoute] = []
@@ -73,8 +74,9 @@ struct WorkspaceTabView: View {
                 ContentUnavailableView("这个工作空间不在了", systemImage: "folder.badge.questionmark")
             }
         case .history(let computerId, let workspaceId):
-            SessionHistoryView(rows: allRows, favorites: favoriteRows, workspaces: historyWorkspaces(computerId),
-                               initialWorkspace: workspaceId, resuming: resuming, onOpen: open)
+            SessionHistoryView(hub: hub, items: historyItems, favorites: favoriteRows,
+                               workspaces: historyWorkspaces(computerId),
+                               initialWorkspace: workspaceId, resuming: resuming, onOpen: openHistory)
         }
     }
 
@@ -144,6 +146,12 @@ struct WorkspaceTabView: View {
         hub.links.flatMap(rows).sorted { $0.time > $1.time }
     }
 
+    /// 「全部历史」：终端会话 + Agent 对话 + 本机对话。
+    private var historyItems: [SessionHistoryItem] {
+        SessionHome.history(hub.links.map { hub.homeSource($0, cards: cards($0)) },
+                            local: LocalEnvironment.shared.chats.listItems, book: marks.book)
+    }
+
     /// 收藏的对话（收藏顺序）：索引里有的用索引那条，活着的挂上会话卡。
     private var favoriteRows: [SessionRow] {
         let favorites = FavoriteStore.shared.items
@@ -178,6 +186,26 @@ struct WorkspaceTabView: View {
         Task {
             defer { resuming = nil }
             do { push(try await hub.resume(row)) } catch { quickError = error.localizedDescription }
+        }
+    }
+
+    /// 历史里的一条。对话在 iPad 进窗格，在 iPhone 交给「会话」栏打开（和点桌面布局里的对话卡一样）。
+    private func openHistory(_ item: SessionHistoryItem) {
+        switch item {
+        case .session(let row): open(row)
+        case .chat(let entry, let computerId): router.open(.resume(entry, computerId: computerId))
+        case .open(let session):
+            let route: ChatRoute
+            switch session.kind {
+            case .card(let card): return openCard(card, computerId: session.computerId)
+            case .chat(let chat):
+                route = ChatRoute(chatId: chat.chatId, title: chat.displayTitle, engineId: chat.engineId,
+                                  computerId: session.computerId)
+            case .local(let item):
+                route = ChatRoute(chatId: item.id, title: item.title, engineId: "local",
+                                  computerId: LocalChatListItem.computerId)
+            }
+            if let opener { opener.open(DeckItem(chat: route)) } else { router.open(.chat(route)) }
         }
     }
 
@@ -582,88 +610,6 @@ private struct WorkspaceRowView: View {
     private var subtitle: String {
         let used = lastUsed.flatMap { shortRelative(dateFromMillis($0)) }
         return ["\(workspace.projects.count) 个项目", used ?? "还没用过"].joined(separator: " · ")
-    }
-}
-
-/// 「全部历史」：按天分组，可按工作空间筛选、可搜标题 / 进展 / 首条输入。
-struct SessionHistoryView: View {
-    struct Scope: Identifiable, Hashable {
-        var computerId: String
-        var workspace: Workspace
-        var id: String { computerId + "|" + workspace.id }
-    }
-
-    let rows: [SessionRow]
-    /// 收藏的对话（「只看收藏」时列它们，含电脑索引里已经没有的）。
-    var favorites: [SessionRow] = []
-    let workspaces: [Scope]
-    let initialWorkspace: String?
-    let resuming: String?
-    let onOpen: (SessionRow) -> Void
-    @State private var query = ""
-    @State private var scopeId: String?
-    @State private var seeded = false
-    @State private var favoritesOnly = false
-
-    var body: some View {
-        let q = WorkspaceHome.normalizedQuery(query)
-        let scope = workspaces.first { $0.id == scopeId }
-        let source = favoritesOnly ? favorites.sorted { $0.time > $1.time } : rows
-        let shown = source.filter { row in
-            WorkspaceHome.matches(row, q)
-                && (scope.map { $0.computerId == row.computerId && WorkspaceHome.belongs(row, to: $0.workspace) } ?? true)
-        }
-        List {
-            ForEach(WorkspaceHome.dayGroups(shown)) { group in
-                Section(group.label) {
-                    ForEach(group.rows) { row in
-                        Button { onOpen(row) } label: {
-                            SessionRowView(row: row, showPlace: scope == nil, busy: resuming == row.id,
-                                           favorite: FavoriteStore.shared.isFavorite(row))
-                        }
-                        .tint(.primary)
-                        .disabled(resuming != nil)
-                        .favoriteActions(row)
-                    }
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .overlay {
-            if shown.isEmpty {
-                if favoritesOnly, q.isEmpty {
-                    ContentUnavailableView("还没有收藏的对话", systemImage: "star",
-                                           description: Text("在会话上左滑或长按，选「收藏」"))
-                } else if q.isEmpty {
-                    ContentUnavailableView("这里还没有会话记录", systemImage: "clock")
-                } else {
-                    ContentUnavailableView.search(text: query)
-                }
-            }
-        }
-        .navigationTitle("全部历史")
-        .navigationBarTitleDisplayMode(.large)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜标题、进展或第一句话")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Toggle(isOn: $favoritesOnly) { Label("只看收藏", systemImage: "star") }
-                    Picker("工作空间", selection: $scopeId) {
-                        Text("全部工作空间").tag(String?.none)
-                        ForEach(workspaces) { Text($0.workspace.displayName).tag(Optional($0.id)) }
-                    }
-                } label: {
-                    Label(favoritesOnly ? "收藏" : (scope?.workspace.displayName ?? "全部"),
-                          systemImage: favoritesOnly ? "star.fill" : "line.3.horizontal.decrease.circle")
-                        .labelStyle(.titleAndIcon)
-                }
-            }
-        }
-        .onAppear {
-            guard !seeded else { return }
-            seeded = true
-            scopeId = workspaces.first { $0.workspace.id == initialWorkspace }?.id
-        }
     }
 }
 

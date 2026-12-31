@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { usePluginRuntime } from "@/plugins/usePluginRuntime";
 import AutomationsDialog from "@/components/automations/AutomationsDialog";
+import TabSchedulesDialogHost from "@/components/tabSchedules/TabSchedulesDialogHost";
 import PopupTerminalWindow from "@/components/PopupTerminalWindow";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import WebAuthGate from "@/components/WebAuthGate";
@@ -37,6 +38,7 @@ import { useTrayActions } from "@/hooks/useTrayActions";
 import { useShortcutRegistrations } from "@/hooks/useShortcutRegistrations";
 import { useOpenTerminal } from "@/hooks/useOpenTerminal";
 import { useWorkbenchScheduleRunner } from "@/hooks/useWorkbenchScheduleRunner";
+import { useTabSchedules } from "@/hooks/useTabSchedules";
 import { useQuickCommandsSync } from "@/hooks/useQuickCommandsSync";
 import { useQuickTerminalSessionSync } from "@/hooks/useQuickTerminalSessionSync";
 import { usePipeEventListener } from "@/hooks/usePipeEventListener";
@@ -164,6 +166,9 @@ function MainApp() {
   // 工作台卡片定时：后端到点后由这里发进会话 / 开新会话
   useWorkbenchScheduleRunner(handleOpenTerminal);
 
+  // 标签定时任务：同步列表，到点把话发进对应标签
+  useTabSchedules();
+
   if (!terminalRestoreReady) return null;
 
   return (
@@ -176,6 +181,7 @@ function MainApp() {
       {/* 全局唯一启动器弹窗（产物走 pendingLaunch，由上面的 useOpenTerminal 消费） */}
       <LauncherDialog />
       <AutomationsDialog />
+      <TabSchedulesDialogHost />
       {/* worktree 建好后执行 .ccpanes/worktree.json 的 setup 前的确认（docs/116） */}
       <WorktreeSetupDialog />
       {/* macOS 缺完全磁盘访问 / 辅助功能时启动弹一次（设置 → 隐私与安全 里常驻同一块） */}

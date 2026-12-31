@@ -66,6 +66,14 @@ struct HomeSession: Identifiable, Equatable, Sendable {
     var card: MirrorCard? { if case .card(let card) = kind { card } else { nil } }
 }
 
+extension HomeSession {
+    init(local item: LocalChatListItem) {
+        self.init(computerId: LocalChatListItem.computerId, kind: .local(item), title: item.title,
+                  detail: item.preview, project: item.modelId,
+                  state: item.isGenerating ? .running : (item.hasError ? .failed : .idle), updatedAt: item.updatedAt)
+    }
+}
+
 /// 一个 leader 和它派出去的 worker。
 struct HomeTeam: Identifiable, Equatable, Sendable {
     /// nil = leader 已经结束，只剩 worker。
@@ -147,10 +155,7 @@ struct SessionHome: Equatable {
         for source in sources { home.add(source, book: book, only: only, now: now) }
         if only == nil {
             for item in local {
-                home.place(HomeSession(computerId: LocalChatListItem.computerId, kind: .local(item), title: item.title,
-                                       detail: item.preview, project: item.modelId,
-                                       state: item.isGenerating ? .running : (item.hasError ? .failed : .idle),
-                                       updatedAt: item.updatedAt))
+                home.place(HomeSession(local: item))
             }
         }
         home.needsYou.sort(by: newerFirst)
@@ -237,7 +242,7 @@ struct SessionHome: Equatable {
     }
 
     /// 一台电脑上在跑的全部会话；桌面标签里的对话和对话列表里的同一个对话只留一行。
-    private static func sessions(_ source: Source, book: SessionMarkBook) -> [HomeSession] {
+    static func sessions(_ source: Source, book: SessionMarkBook) -> [HomeSession] {
         let rowByLive = Dictionary(source.rows.compactMap { row in row.live.map { ($0.sessionId, row) } },
                                    uniquingKeysWith: { a, _ in a })
         let chatById = Dictionary(source.chats.map { ($0.chatId, $0) }, uniquingKeysWith: { a, _ in a })
