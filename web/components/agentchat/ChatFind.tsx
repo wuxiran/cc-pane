@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
+import { isImeKeyEvent } from "@/utils/imeKey";
 import { useChatFind, type ChatFindOptions } from "./useChatFind";
 import { isAppModKey } from "./chatShortcutKeys";
 import "./chatFind.css";
@@ -28,7 +29,7 @@ function ChatFindBar({ query, onQuery, focusSeq, onClose, ...options }: BarProps
       aria-label={t("find")}
       className="absolute right-3 top-2 z-20 flex w-80 max-w-[calc(100%-1.5rem)] items-center gap-0.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-bg)] py-1 pl-2.5 pr-1 text-xs shadow-lg"
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (isImeKeyEvent(event)) return;
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
@@ -92,7 +93,7 @@ export default function ChatFind(options: ChatFindOptions) {
     };
     // 冒泡阶段：用户把 Ctrl+F 绑给别的动作时，全局快捷键在捕获阶段先处理并拦下。
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || isImeKeyEvent(event)) return;
       if (event.key === "Escape" && openRef.current && event.target === document.body && ownsKey(event)) {
         event.preventDefault();
         close();

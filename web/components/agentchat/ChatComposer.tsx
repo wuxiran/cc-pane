@@ -8,16 +8,16 @@ import { useTranslation } from "react-i18next";
 import type { AcpAvailableCommand, AcpChatPhase, AcpUsage } from "@/types/agentChat";
 import { screenshotService } from "@/services/screenshotService";
 import ChatAttachmentList from "./ChatAttachmentList";
-import { agentChatService } from "@/services/agentChatService";
 import { isTauriRuntime } from "@/services/runtime";
 import { useAgentChatStore } from "@/stores/useAgentChatStore";
 import { acquireChatDraft, isChatDraftCurrent, useAgentChatDraftStore } from "@/stores/useAgentChatDraftStore";
 import { detectAppPlatform } from "@/utils/workspaceLaunch";
 import { handleErrorSilent } from "@/utils/errorHandler";
+import { isImeKeyEvent } from "@/utils/imeKey";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { buildPromptBlocks } from "./chatPrompt";
 import { submitReservedPrompt } from "./submitReservedPrompt";
-import { sendQueuedNow, shouldQueue } from "./chatQueue";
+import { enqueuePrompt, sendQueuedNow, shouldQueue, stopTurn } from "./chatQueue";
 import ChatQueueList from "./ChatQueueList";
 import ChatGoalBar from "./ChatGoalBar";
 import { interceptGoalCommand, useGoalCommands } from "./chatGoal";
@@ -208,7 +208,7 @@ export default function ChatComposer({
     const excluded = mentionTokens(mentions, knownBots);
     const blocks = buildPromptBlocks(text, attachments, cwd, excluded);
     const prompt = { text, attachments, promptBlocks: blocks };
-    const queuedId = shouldQueue(chatId) ? useChatQueueStore.getState().enqueue(chatId, prompt, excluded) : null;
+    const queuedId = shouldQueue(chatId) ? enqueuePrompt(chatId, prompt, excluded) : null;
     const token = queuedId === null && phase === "ready" ? useAgentChatStore.getState().beginPrompt(chatId, prompt) : null;
     if (queuedId === null && token === null) return;
 
@@ -246,11 +246,7 @@ export default function ChatComposer({
   );
 
   const cancel = useCallback(() => {
-    // 用户喊停：排队的消息留着，但不接着发。
-    useChatQueueStore.getState().pause(chatId);
-    void agentChatService.cancel(chatId).catch((error) => {
-      handleErrorSilent(error, "cancel acp chat turn");
-    });
+    void stopTurn(chatId).catch((error) => handleErrorSilent(error, "cancel acp chat turn"));
   }, [chatId]);
 
   /** 重试上一轮：保留原始 blocks，包含仅附件消息以及发送时解析出的绝对引用。 */
@@ -329,9 +325,11 @@ export default function ChatComposer({
             }}
             onPaste={handlePaste}
             onKeyDown={(event) => {
+              // 组字中的按键（选字、上屏、取消）归输入法，不触发下面任何动作。
+              if (isImeKeyEvent(event)) return;
               if (handleStashKey(event)) return;
-              // 补全菜单打开时接管 ↑↓/Tab/Enter/Esc（输入法组字中的 Enter 不算）。
-              if (suggestions.items.length > 0 && !event.nativeEvent.isComposing) {
+              // 补全菜单打开时接管 ↑↓/Tab/Enter/Esc。
+              if (suggestions.items.length > 0) {
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                   event.preventDefault();
                   suggestions.move(event.key === "ArrowDown" ? 1 : -1);
@@ -349,14 +347,14 @@ export default function ChatComposer({
                 }
               }
               if (handlePasteKey(event)) return;
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 send(event.metaKey || event.ctrlKey);
                 return;
               }
               // Esc 停止正在生成的这一轮（与 Claude Code 终端一致）。补全菜单打开时上面已经
-              // 先拦下用来关菜单；输入法组字中的 Esc 是取消组字，不能当成停止。
-              if (event.key === "Escape" && generating && !botRoute && !event.nativeEvent.isComposing) {
+              // 先拦下用来关菜单。
+              if (event.key === "Escape" && generating && !botRoute) {
                 event.preventDefault();
                 cancel();
                 return;

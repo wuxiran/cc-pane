@@ -16,7 +16,10 @@ export interface StashedDraft {
 }
 
 export const DRAFT_STASH_KEY = "cc-panes-agent-chat-draft-stash";
+/** localStorage 由全部 store 共用（一般约 500 万字符），暂存只占其中一部分。图片另算，是所有暂存合计。 */
 const MAX_PERSISTED_IMAGE_CHARS = 1_000_000;
+const MAX_PERSISTED_CHARS = 2_000_000;
+export const MAX_STASHED_DRAFTS = 50;
 
 /** 落盘时去掉了图片的草稿，这里留着完整的。 */
 const fullCopies = new Map<string, StashedDraft>();
@@ -52,9 +55,11 @@ function writePersisted(entries: StashedDraft[]): boolean {
 const loadEntries = (): StashedDraft[] =>
   [...readPersisted().map((entry) => fullCopies.get(entry.id) ?? entry), ...unsaved.values()].sort((a, b) => a.at - b.at);
 
-function trimImages(entry: StashedDraft): StashedDraft {
-  const size = entry.attachments.reduce((sum, attachment) => sum + attachment.data.length, 0);
-  if (size <= MAX_PERSISTED_IMAGE_CHARS) return entry;
+const imageChars = (entry: StashedDraft) => entry.attachments.reduce((sum, attachment) => sum + attachment.data.length, 0);
+
+function trimImages(entry: StashedDraft, persisted: readonly StashedDraft[]): StashedDraft {
+  const size = imageChars(entry);
+  if (size === 0 || size + persisted.reduce((sum, other) => sum + imageChars(other), 0) <= MAX_PERSISTED_IMAGE_CHARS) return entry;
   const inline = entry.attachments.filter((attachment) => attachment.data);
   return {
     ...entry,
@@ -63,7 +68,8 @@ function trimImages(entry: StashedDraft): StashedDraft {
   };
 }
 
-export type StashDurability = "saved" | "images-in-memory" | "memory-only";
+/** full：没有收下，草稿必须留在原处。 */
+export type StashDurability = "saved" | "images-in-memory" | "memory-only" | "full";
 
 interface ChatDraftStashStore {
   /** 旧的在前，最新的在最后。 */
@@ -78,9 +84,12 @@ export const useChatDraftStashStore = create<ChatDraftStashStore>((set) => ({
   entries: loadEntries(),
   add: (draft) => {
     const entry: StashedDraft = { ...draft, id: crypto.randomUUID(), at: Date.now() };
-    const trimmed = trimImages(entry);
     // 先重新读一遍：别的窗口可能也暂存过，不能拿旧列表盖掉。
-    const saved = writePersisted([...readPersisted(), trimmed]);
+    const persisted = readPersisted();
+    const trimmed = trimImages(entry, persisted);
+    const next = [...persisted, trimmed];
+    if (next.length + unsaved.size > MAX_STASHED_DRAFTS || JSON.stringify(next).length > MAX_PERSISTED_CHARS) return "full";
+    const saved = writePersisted(next);
     if (!saved) unsaved.set(entry.id, entry);
     else if (trimmed !== entry) fullCopies.set(entry.id, entry);
     set({ entries: loadEntries() });

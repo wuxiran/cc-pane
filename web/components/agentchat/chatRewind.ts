@@ -11,8 +11,9 @@ import { getAgentChatRemoteTarget } from "@/stores/useAgentChatRemoteStore";
 import { useAgentChatStore, type AgentChatSessionState } from "@/stores/useAgentChatStore";
 import { useChatQueueStore } from "@/stores/useChatQueueStore";
 import { useChatRewindStore, type ChatRewindEdit } from "@/stores/useChatRewindStore";
+import type { AcpRewindOutcome } from "@/services/agentChatService";
 import { botIdOfChat } from "@/types/bot";
-import { getErrorMessage } from "@/utils";
+import { getErrorCode, getErrorMessage } from "@/utils";
 import { handleErrorSilent } from "@/utils/errorHandler";
 import { canSwitchEngine } from "./chatEngineHandoff";
 import { findRewindFiles } from "./chatRewindFiles";
@@ -24,6 +25,13 @@ const chatOf = (chatId: string) => useAgentChatStore.getState().chats[chatId];
 const editOf = (chatId: string) => useChatRewindStore.getState().edits[chatId];
 const usersOf = (chat: AgentChatSessionState) => chat.items.filter((item): item is UserItem => item.type === "user");
 const message = (key: "busy" | "needsRestart") => i18n.t(key, { ns: "chatRewind" });
+
+/** 会话在忙（例如 Codex 目标的两轮之间）是暂时的，不说成失败。 */
+const failureText = (error: unknown): string => {
+  if (error instanceof RewindNotice) return error.message;
+  if (getErrorCode(error) === "ACP_TURN_IN_PROGRESS") return message("busy");
+  return i18n.t("failed", { ns: "chatRewind", error: getErrorMessage(error) });
+};
 
 /** 本机、空闲的会话才能编辑。Bot 的人设和线程由 Bot 自己管，不在这里重开。 */
 export function canEditFromHere(chatId: string, chat: AgentChatSessionState | undefined): boolean {
@@ -51,16 +59,23 @@ export async function refreshRewindPlan(chatId: string): Promise<void> {
   const check = (planChecks.get(chatId) ?? 0) + 1;
   planChecks.set(chatId, check);
   const fresh = () => planChecks.get(chatId) === check && editOf(chatId)?.running === false;
-  patch(chatId, edit.token, { plan: "checking", files: null, restoreFiles: false });
+  patch(chatId, edit.token, {
+    plan: "checking", files: null, restoreFiles: false, ...(edit.plan === "failed" ? { error: null } : {}),
+  });
   const request = edit.nativeRefused ? null : buildRewindRequest(chat, item.id, false);
   const files = edit.filesRestored ? Promise.resolve(null) : findRewindFiles(chatId, chat.items, item).catch((error) => {
     handleErrorSilent(error, "find rewind checkpoint");
     return null;
   });
-  const outcome = request ? await agentChatService.rewind(chatId, request).catch((error) => {
+  let outcome: AcpRewindOutcome = "unsupported";
+  try {
+    if (request) outcome = await agentChatService.rewind(chatId, request);
+  } catch (error) {
+    // 没检查成不等于不支持：重开会话代价大，只在引擎明确说不支持时才走。
     handleErrorSilent(error, "check chat rewind");
-    return "unsupported" as const;
-  }) : "unsupported";
+    if (fresh()) patch(chatId, edit.token, { plan: "failed", error: failureText(error) });
+    return;
+  }
   if (!fresh()) return;
   patch(chatId, edit.token, { plan: outcome === "ready" ? "native" : "restart" });
   const review = await files;
@@ -116,7 +131,7 @@ async function restoreFiles(chatId: string, edit: ChatRewindEdit): Promise<void>
 
 export async function submitRewindEdit(chatId: string, cwd: string): Promise<void> {
   const edit = editOf(chatId);
-  if (!edit || edit.running || edit.plan === "checking") return;
+  if (!edit || edit.running || edit.plan === "checking" || edit.plan === "failed") return;
   const prompt = composeEditedPrompt(edit.original, edit.text, cwd);
   if (!prompt) return;
   const { patch, close } = useChatRewindStore.getState();
@@ -153,7 +168,7 @@ export async function submitRewindEdit(chatId: string, cwd: string): Promise<voi
     patch(chatId, edit.token, {
       running: false,
       ...(needsRestart ? { nativeRefused: true, plan: "restart" as const } : {}),
-      error: error instanceof RewindNotice ? error.message : i18n.t("failed", { ns: "chatRewind", error: getErrorMessage(error) }),
+      error: failureText(error),
     });
     relocate(chatId);
   }

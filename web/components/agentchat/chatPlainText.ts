@@ -4,6 +4,7 @@ import type { Nodes, Root } from "hast";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { normalizeWindowsLinkDestinations } from "./ChatMarkdown";
+import { isRenderedFence } from "./visual/chatVisualSource";
 
 /** 块之间的分隔符：不是空白字符，一次匹配不会跨段落。 */
 export const BLOCK_BREAK = "\u0000";
@@ -15,18 +16,19 @@ const BLOCK_TAGS = new Set([
 
 export const isBlockTag = (tag: string): boolean => BLOCK_TAGS.has(tag.toLowerCase());
 
-function parseMarkdown(text: string): Root {
+function parseMarkdown(source: string): Root {
   let captured: Root = { type: "root", children: [] };
   // ReactMarkdown 是不带 hooks 的同步函数；末位插件取走语法树并清空，省掉生成元素。
   const capture = () => (tree: Root): Root => {
     captured = tree;
     return { type: "root", children: [] };
   };
-  ReactMarkdown({ children: normalizeWindowsLinkDestinations(text), remarkPlugins: [remarkGfm], rehypePlugins: [capture] });
+  ReactMarkdown({ children: source, remarkPlugins: [remarkGfm], rehypePlugins: [capture] });
   return captured;
 }
 
 export function markdownPlainText(text: string, { skipCodeBlocks = false } = {}): string {
+  const source = normalizeWindowsLinkDestinations(text);
   let out = "";
   const visit = (node: Nodes) => {
     if (node.type === "text" || (node.type as string) === "raw") {
@@ -36,9 +38,11 @@ export function markdownPlainText(text: string, { skipCodeBlocks = false } = {})
     if (!("children" in node)) return;
     const block = node.type === "element" && isBlockTag(node.tagName);
     if (block) out += BLOCK_BREAK;
-    if (!(skipCodeBlocks && node.type === "element" && node.tagName === "pre")) node.children.forEach(visit);
+    // 画成图的围栏在界面上没有源码可看，不算正文。
+    const skipped = node.type === "element" && node.tagName === "pre" && (skipCodeBlocks || isRenderedFence(node, source));
+    if (!skipped) node.children.forEach(visit);
     if (block) out += BLOCK_BREAK;
   };
-  visit(parseMarkdown(text));
+  visit(parseMarkdown(source));
   return out;
 }

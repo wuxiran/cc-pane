@@ -5,6 +5,7 @@ import type { ClipboardEventHandler, ReactElement, ReactNode, RefObject } from "
 import { FolderOpen } from "lucide-react";
 import logoUrl from "@/assets/logo.svg";
 import { useTranslation } from "react-i18next";
+import { isImeKeyEvent } from "@/utils/imeKey";
 
 interface CompactStartPageProps {
   projectName: string | null;
@@ -85,7 +86,7 @@ export default function CompactStartPage({
           onChange={(event) => onDraft(event.target.value)}
           onPaste={onPaste}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (event.key === "Enter" && !event.shiftKey && !isImeKeyEvent(event)) {
               event.preventDefault();
               onSubmit();
             }

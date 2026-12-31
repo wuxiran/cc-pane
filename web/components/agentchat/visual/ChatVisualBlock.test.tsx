@@ -67,7 +67,8 @@ describe("inline visuals in ChatMarkdown", () => {
     expect(container.querySelector("pre")).toHaveTextContent("<p>x</p>");
     fireEvent.click(screen.getByRole("button", { name: t("showPreview") }));
     expect(frames()).toHaveLength(1);
-    expect(container.querySelector("pre")).toBeNull();
+    // 代码只是藏起来：查找按源码计数，DOM 里要留着。
+    expect(container.querySelector("pre")).not.toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: t("showCode") }));
     expect(frames()).toHaveLength(0);
   });

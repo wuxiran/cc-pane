@@ -8,6 +8,7 @@ mod crash_log;
 mod event_wiring;
 mod exit_cleanup;
 mod import_links;
+mod navigation_guard;
 mod orchestrator;
 mod plugins;
 mod services;

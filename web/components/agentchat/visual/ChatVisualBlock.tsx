@@ -99,9 +99,11 @@ export default function ChatVisualBlock({ code, autoPreview, children }: ChatVis
     <div
       ref={containerRef}
       data-testid="chat-visual"
+      // 查找按源码计数：专用围栏整块不搜；普通 html / svg 只搜下面的代码。
+      data-chat-find-skip={autoPreview || undefined}
       className="my-4 min-w-0 overflow-hidden rounded-xl border border-[var(--app-border)]"
     >
-      <div className="flex h-8 items-center gap-0.5 border-b border-[var(--app-border)] pl-3 pr-1.5 text-xs text-[var(--app-text-secondary)]">
+      <div data-chat-find-skip className="flex h-8 items-center gap-0.5 border-b border-[var(--app-border)] pl-3 pr-1.5 text-xs text-[var(--app-text-secondary)]">
         <span className="min-w-0 flex-1 truncate">{preview ? t("preview") : t("code")}</span>
         <IconTooltipButton
           label={preview ? t("showCode") : t("showPreview")}
@@ -144,6 +146,7 @@ export default function ChatVisualBlock({ code, autoPreview, children }: ChatVis
             <button
               type="button"
               style={{ height }}
+              data-chat-find-skip
               className="flex w-full items-center justify-center text-xs text-[var(--app-text-tertiary)] hover:text-[var(--app-text-primary)]"
               onClick={show}
             >
@@ -151,7 +154,7 @@ export default function ChatVisualBlock({ code, autoPreview, children }: ChatVis
             </button>
           )}
           {notes ? (
-            <div className="border-t border-[var(--app-border)] px-3 py-1 text-[length:var(--text-micro)] text-[var(--app-text-tertiary)]">
+            <div data-chat-find-skip className="border-t border-[var(--app-border)] px-3 py-1 text-[length:var(--text-micro)] text-[var(--app-text-tertiary)]">
               {notes}
             </div>
           ) : null}
@@ -159,7 +162,7 @@ export default function ChatVisualBlock({ code, autoPreview, children }: ChatVis
       ) : null}
 
       {error ? (
-        <div role="alert" className="flex items-center gap-2 px-3 py-1.5 text-xs text-[var(--app-status-danger)]">
+        <div role="alert" data-chat-find-skip className="flex items-center gap-2 px-3 py-1.5 text-xs text-[var(--app-status-danger)]">
           <span className="min-w-0 flex-1">{t(`error.${error}`)}</span>
           {error === "failed" ? (
             <button type="button" className="shrink-0 underline" onClick={() => setFailed(false)}>
@@ -168,8 +171,9 @@ export default function ChatVisualBlock({ code, autoPreview, children }: ChatVis
           ) : null}
         </div>
       ) : null}
-      {!preview || error ? (
-        <div className="[&>pre]:!m-0 [&>pre]:!rounded-none [&>pre]:!border-0">{children}</div>
+      {/* 预览时代码只藏不拆：查找数得到它，DOM 里也要有，匹配的序号才对得上。 */}
+      {!autoPreview || !preview || error ? (
+        <div hidden={preview && !error} className="[&>pre]:!m-0 [&>pre]:!rounded-none [&>pre]:!border-0">{children}</div>
       ) : null}
 
       {expanded && visual ? (

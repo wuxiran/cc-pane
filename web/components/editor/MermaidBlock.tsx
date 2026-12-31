@@ -1,6 +1,15 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useThemeStore } from "@/stores/useThemeStore";
+import { openExternalUrl } from "@/utils/openExternalUrl";
+import { detachMermaidLinks, mermaidLinkAt } from "./mermaidLinks";
+
+function openLink(event: SyntheticEvent) {
+  const url = mermaidLinkAt(event.target);
+  if (!url) return;
+  event.preventDefault();
+  void openExternalUrl(url);
+}
 
 // mermaid 走动态 import：~2MB 依赖只在文档真的含 ```mermaid 块时才拉取独立 chunk。
 // 渲染失败（语法错/环境不支持）回落为原始代码块 + 错误行，不炸预览。
@@ -19,12 +28,14 @@ export default function MermaidBlock({ code }: { code: string }) {
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
+          // 默认会往 document.body 末尾留一张错误图；这里自己显示错误。
+          suppressErrorRendering: true,
           theme: isDark ? "dark" : "default",
         });
         const domId = `mermaid-${reactId.replace(/[^a-zA-Z0-9]/g, "")}`;
         const rendered = await mermaid.render(domId, code);
         if (!cancelled) {
-          setSvg(rendered.svg);
+          setSvg(detachMermaidLinks(rendered.svg));
           setError(null);
         }
       } catch (err) {
@@ -54,6 +65,13 @@ export default function MermaidBlock({ code }: { code: string }) {
       </pre>
     );
   }
-  // biome-ignore/eslint 说明：svg 由 mermaid strict 模式生成，无用户注入 HTML 通路
-  return <div className="mermaid-diagram" dangerouslySetInnerHTML={{ __html: svg }} />;
+  // biome-ignore/eslint 说明：svg 由 mermaid strict 模式生成并清洗，链接已拆掉
+  return (
+    <div
+      className="mermaid-diagram"
+      onClick={openLink}
+      onKeyDown={(event) => { if (event.key === "Enter") openLink(event); }}
+      dangerouslySetInnerHTML={{ __html: svg }}
+    />
+  );
 }

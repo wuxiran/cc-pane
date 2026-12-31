@@ -9,7 +9,7 @@ import { acquireChatDraft, useAgentChatDraftStore } from "@/stores/useAgentChatD
 import { useAgentChatRemoteStore, type AgentChatRemoteTarget } from "@/stores/useAgentChatRemoteStore";
 import { useAgentChatStore } from "@/stores/useAgentChatStore";
 import { useBotAskStore } from "@/stores/useBotAskStore";
-import { DRAFT_STASH_KEY, useChatDraftStashStore } from "@/stores/useChatDraftStashStore";
+import { DRAFT_STASH_KEY, MAX_STASHED_DRAFTS, useChatDraftStashStore } from "@/stores/useChatDraftStashStore";
 import ChatComposer from "./ChatComposer";
 
 vi.mock("@/services/runtime", async (importOriginal) => ({ ...(await importOriginal<object>()), isTauriRuntime: () => true }));
@@ -124,6 +124,32 @@ describe("draft stash", () => {
       setItem.mockRestore();
       if (own) Object.defineProperty(localStorage, "setItem", own);
     }
+  });
+
+  it("keeps the draft in the input when the stash is full", () => {
+    for (let index = 0; index < MAX_STASHED_DRAFTS; index++) {
+      act(() => { useChatDraftStashStore.getState().add({ text: `d${index}`, attachments: [], mentions: [] }); });
+    }
+    type("one more");
+    cmdS();
+    expect(draft().text).toBe("one more");
+    expect(entries()).toHaveLength(MAX_STASHED_DRAFTS);
+    expect(notices().join()).toContain("暂存已满");
+  });
+
+  it("shares one image budget and one size limit between all stashed drafts", () => {
+    const add = (text: string, data = "") => useChatDraftStashStore.getState().add({
+      text, mentions: [], attachments: data ? [{ name: "a.png", mimeType: "image/png", data, kind: "image" }] : [],
+    });
+    act(() => {
+      expect(add("a", "x".repeat(600_000))).toBe("saved");
+      expect(add("b", "x".repeat(600_000))).toBe("images-in-memory");
+      expect(add("c")).toBe("saved");
+      expect(add("x".repeat(1_500_000))).toBe("full");
+    });
+    expect(entries().map((entry) => entry.text)).toEqual(["a", "b", "c"]);
+    expect(entries()[1].attachments).toHaveLength(1);
+    expect(localStorage.getItem(DRAFT_STASH_KEY)!.length).toBeLessThan(2_000_000);
   });
 
   it("warns when a stashed file has since been cleaned up", async () => {

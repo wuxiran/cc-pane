@@ -74,6 +74,25 @@ describe("matching", () => {
     expect(totalMatches(search("soft break"))).toBe(1);
   });
 
+  it("ignores drawn fences and their buttons on both sides, but finds ordinary html code", async () => {
+    const source = [
+      "needle", "", "```mermaid", "graph TD; needle-->代码", "```", "",
+      "```html-preview", "<p>needle</p>", "```", "", "```html", "<p>needle</p>", "```", "", "needle 代码",
+    ].join("\n");
+    store().appendStreamText(CHAT, "assistant", source);
+    const { container } = render(<TooltipProvider><ChatMarkdown text={source} /></TooltipProvider>);
+    const drawn = container.querySelector("[data-chat-find-skip]")!;
+    drawn.innerHTML = "<svg><style>.needle{}</style><text>needle</text></svg>";
+    const same = (query: string, expected: number) => {
+      expect(totalMatches(search(query))).toBe(expected);
+      expect(collectFindRanges([container], buildFindPattern(query)!)).toHaveLength(expected);
+    };
+    same("needle", 3);
+    same("代码", 1);
+    fireEvent.click(screen.getAllByRole("button", { name: "预览" }).slice(-1)[0]);
+    same("needle", 3);
+  });
+
   it("treats the query as plain text", () => {
     store().addUserMessage(CHAT, "a.b (c) [d] a+b s\\s C++ 你好");
     for (const query of ["a.b", "(c)", "[d]", "a+b", "s\\s", "c++", "你好"]) expect(totalMatches(search(query))).toBe(1);
