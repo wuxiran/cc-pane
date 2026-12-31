@@ -5,6 +5,7 @@ import { current, isDraft, type Draft } from "immer";
 
 import { TAB_LIFECYCLE } from "@/lib/tabLifecycle/registry";
 
+import { collectTerminalLeaves } from "@/lib/paneTree";
 import {
   resetTerminalTreeForRelaunch,
   stripInitialPrompt,
@@ -31,6 +32,7 @@ export function trimClosedTabs(
 
 /** closeTab / closePane 记入 closedTabs 的快照映射（两处共用，字段一字不差） */
 export function toClosedTabSnapshot(t: {
+  id?: string;
   projectId: string;
   projectPath: string;
   title: string;
@@ -58,6 +60,8 @@ export function toClosedTabSnapshot(t: {
   terminalRootPane?: TerminalPaneNode;
 }): ClosedTabSnapshot {
   return {
+    tabId: t.id,
+    terminalLeafIds: collectTerminalLeaves(t.terminalRootPane).map((leaf) => leaf.id),
     projectId: t.projectId,
     projectPath: t.projectPath,
     title: t.title,
@@ -164,6 +168,22 @@ export function restoreClosedTabSplitTree(
   const tabId = pane.tabs[pane.tabs.length - 1].id;
   const restored = resetTerminalTreeForRelaunch(root);
   applyTree(tabId, restored, firstLeafId(restored));
+}
+
+/**
+ * 有定时指定了某一格时，重开后的各格沿用原来的 id，否则那条定时会一直报「格已关闭」。
+ * 平时格 id 一律换新（见 resetTerminalTreeForRelaunch），只在真的需要时沿用。
+ */
+export function restorePinnedLeafIds(
+  tab: { terminalRootPane?: TerminalPaneNode; activeTerminalPaneId?: string },
+  leafIds: readonly string[] | undefined,
+  isPinned: (leafId: string) => boolean,
+): void {
+  const leaves = collectTerminalLeaves(tab.terminalRootPane);
+  if (!leafIds?.some(isPinned) || leaves.length !== leafIds.length) return;
+  const activeIndex = leaves.findIndex((leaf) => leaf.id === tab.activeTerminalPaneId);
+  leaves.forEach((leaf, index) => { leaf.id = leafIds[index]; });
+  tab.activeTerminalPaneId = leafIds[Math.max(activeIndex, 0)];
 }
 
 function firstLeafId(node: TerminalPaneNode): string {

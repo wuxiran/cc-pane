@@ -15,6 +15,7 @@ import {
   sweepOwnerState,
 } from "@/lib/tabLifecycle/destroyPipeline";
 import { TAB_LIFECYCLE } from "@/lib/tabLifecycle/registry";
+import { canScheduleTab, noteTabsClosed } from "@/lib/tabLifecycle/tabScheduleLifecycle";
 import type { DestroyPolicy, DestroyReason } from "@/lib/tabLifecycle/destroyPipeline";
 import { collectTerminalLeaves, collectTerminalSessionIdsWithSaved } from "@/lib/paneSessions";
 import type { Tab } from "@/types";
@@ -124,6 +125,7 @@ function spliceAcrossLayouts(
   tabIds: string[],
   policy: DestroyPolicy,
   removedIds: Set<string>,
+  schedulableIds: Set<string>,
 ): void {
   for (const tabId of tabIds) {
     for (const layout of state.layouts) {
@@ -147,6 +149,7 @@ function spliceAcrossLayouts(
       const nextTree = closeTabInTree(tree, panel.id, tabId, true);
       assignTreeAndConvergeActive(isCurrent ? state : layout, nextTree);
       removedIds.add(tabId);
+      if (canScheduleTab(tab.contentType)) schedulableIds.add(tabId);
     }
   }
   if (removedIds.size > 0) {
@@ -157,13 +160,13 @@ function spliceAcrossLayouts(
 /**
  * removeTabsInternal 第三段：附属状态清理——poppedOutTabs / 全屏退出 /
  * owner 键卫星态清扫（视图聚合 + 注意标记，不清的话死标签会被 hidden 上报
- * 当「可见」报给 daemon）+ 布局变更通知。
+ * 当「可见」报给 daemon）+ 布局变更通知。返回所有布局里都已不在的标签 id。
  */
 function cleanupSatelliteState(
   set: (recipe: (state: PanesDraft) => void) => void,
   get: () => PanesState,
   removedIds: Set<string>,
-): void {
+): Set<string> {
   const state = get();
   const retiredIds = new Set([...removedIds].filter((id) => !state.layouts.some((layout) => {
     const tree = layout.id === state.currentLayoutId ? state.rootPane : layout.rootPane;
@@ -184,6 +187,7 @@ function cleanupSatelliteState(
   }
   sweepOwnerState(retiredIds);
   notifyTerminalLayoutChanged("tab.remove");
+  return retiredIds;
 }
 
 export function createPaneRemovalActions(
@@ -202,11 +206,14 @@ export function createPaneRemovalActions(
       const policy = DESTROY_POLICY[reason];
       relocateAndCollect(get(), tabIds, policy, reason, opts);
       const removedIds = new Set<string>();
+      const schedulableIds = new Set<string>();
       set((state) => {
-        spliceAcrossLayouts(state, tabIds, policy, removedIds);
+        spliceAcrossLayouts(state, tabIds, policy, removedIds, schedulableIds);
       });
       if (removedIds.size === 0) return;
-      cleanupSatelliteState(set, get, removedIds);
+      const retiredIds = cleanupSatelliteState(set, get, removedIds);
+      // 快照覆盖只是换一棵树，不是用户关了标签：定时不动。
+      if (reason !== "snapshot-apply") noteTabsClosed([...schedulableIds].filter((id) => retiredIds.has(id)));
     },
 
     removeTerminalLeafInternal: (tabId, terminalPaneId, reason) => {

@@ -26,12 +26,16 @@ interface ScheduleEditorProps {
   fallbackPrompt?: string | null;
   /** 预览出错时告诉外面（保存按钮据此禁用） */
   onValidity?: (valid: boolean) => void;
+  /** 标签定时用：prompt 必填，没有「不填就用卡的目标」这回事 */
+  requiredPrompt?: { label: string; placeholder: string };
+  /** 标签定时用：目标固定为一个标签，不提供「新开会话」 */
+  hideNewSession?: boolean;
 }
 
 const LABEL = "text-[length:var(--text-small)]";
 const SELECT_SM = "h-7 text-[length:var(--text-small)]";
 
-export function ScheduleEditor({ draft, onChange, fallbackPrompt, onValidity }: ScheduleEditorProps) {
+export function ScheduleEditor({ draft, onChange, fallbackPrompt, onValidity, requiredPrompt, hideNewSession = false }: ScheduleEditorProps) {
   const { t, i18n } = useTranslation("workbench");
   const [more, setMore] = useState(
     draft.windowOn || Boolean(draft.startDate || draft.endDate || draft.maxRuns) || draft.missed !== "catch_up" || draft.overlap !== "skip",
@@ -40,7 +44,8 @@ export function ScheduleEditor({ draft, onChange, fallbackPrompt, onValidity }: 
   const rule = ruleFromDraft(draft);
   const options = optionsFromDraft(draft);
   const preview = useSchedulePreview(rule, options);
-  const valid = !preview.loading && preview.error === null && preview.next.length > 0;
+  const valid = !preview.loading && preview.error === null && preview.next.length > 0
+    && (!requiredPrompt || draft.prompt.trim() !== "");
   useEffect(() => onValidity?.(valid), [valid, onValidity]);
   const now = Date.now();
   const kind = draft.kind;
@@ -137,15 +142,17 @@ export function ScheduleEditor({ draft, onChange, fallbackPrompt, onValidity }: 
       )}
 
       <div className="flex flex-col gap-1">
-        <Label className={LABEL} htmlFor="wb-schedule-prompt">{t("schedule.fields.prompt")}</Label>
+        <Label className={LABEL} htmlFor="wb-schedule-prompt">{requiredPrompt?.label ?? t("schedule.fields.prompt")}</Label>
         <Textarea
           id="wb-schedule-prompt"
           rows={2}
           value={draft.prompt}
+          required={Boolean(requiredPrompt)}
           placeholder={
-            fallbackPrompt
-              ? t("schedule.fields.promptPlaceholder", { fallback: fallbackPrompt })
-              : t("schedule.fields.promptPlaceholderEmpty")
+            requiredPrompt?.placeholder
+              ?? (fallbackPrompt
+                ? t("schedule.fields.promptPlaceholder", { fallback: fallbackPrompt })
+                : t("schedule.fields.promptPlaceholderEmpty"))
           }
           onChange={(event) => set({ prompt: event.target.value })}
         />
@@ -160,7 +167,7 @@ export function ScheduleEditor({ draft, onChange, fallbackPrompt, onValidity }: 
           {more ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5" aria-hidden="true" />}
           {t("schedule.fields.more")}
       </button>
-      {more && <ScheduleOptionsFields draft={draft} set={set} />}
+      {more && <ScheduleOptionsFields draft={draft} set={set} hideNewSession={hideNewSession} />}
 
       <div className="rounded-md bg-[var(--app-hover)] px-2 py-1.5 text-[length:var(--text-caption)]" data-testid="schedule-preview" aria-live="polite">
         <div className="font-semibold text-[var(--app-text-primary)]">{formatScheduleSummary(rule, options, t, i18n.language)}</div>
@@ -178,7 +185,9 @@ export function ScheduleEditor({ draft, onChange, fallbackPrompt, onValidity }: 
   );
 }
 
-function ScheduleOptionsFields({ draft, set }: { draft: ScheduleDraft; set: (patch: Partial<ScheduleDraft>) => void }) {
+function ScheduleOptionsFields({ draft, set, hideNewSession }: {
+  draft: ScheduleDraft; set: (patch: Partial<ScheduleDraft>) => void; hideNewSession: boolean;
+}) {
   const { t } = useTranslation("workbench");
   const once = draft.kind === "once";
   return (
@@ -236,7 +245,7 @@ function ScheduleOptionsFields({ draft, set }: { draft: ScheduleDraft; set: (pat
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {(["skip", "queue", "new_session"] as const).map((value) => (
+              {(hideNewSession ? (["skip", "queue"] as const) : (["skip", "queue", "new_session"] as const)).map((value) => (
                 <SelectItem key={value} value={value}>{t(`schedule.overlap.${value}`)}</SelectItem>
               ))}
             </SelectContent>

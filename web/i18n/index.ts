@@ -22,6 +22,7 @@ import zhSkillMarket from "./locales/zh-CN/skillMarket.json";
 import zhMobile from "./locales/zh-CN/mobile.json";
 import zhAgentRuntime from "./locales/zh-CN/agentRuntime.json";
 import zhWorkbench from "./locales/zh-CN/workbench.json";
+import zhTabSchedules from "./locales/zh-CN/tabSchedules.json";
 
 // en
 import enCommon from "./locales/en/common.json";
@@ -44,6 +45,7 @@ import enSkillMarket from "./locales/en/skillMarket.json";
 import enMobile from "./locales/en/mobile.json";
 import enAgentRuntime from "./locales/en/agentRuntime.json";
 import enWorkbench from "./locales/en/workbench.json";
+import enTabSchedules from "./locales/en/tabSchedules.json";
 
 export const defaultNS = "common";
 export const resources = {
@@ -68,6 +70,7 @@ export const resources = {
     mobile: zhMobile,
     agentRuntime: zhAgentRuntime,
     workbench: zhWorkbench,
+    tabSchedules: zhTabSchedules,
     // Entry-point labels stay eager; panel copy loads with the corresponding lazy chunk.
     review: { title: "审阅更改" },
     browserTools: { title: "Computer Use" },
@@ -93,6 +96,7 @@ export const resources = {
     mobile: enMobile,
     agentRuntime: enAgentRuntime,
     workbench: enWorkbench,
+    tabSchedules: enTabSchedules,
     review: { title: "Review changes" },
     browserTools: { title: "Computer Use" },
   },

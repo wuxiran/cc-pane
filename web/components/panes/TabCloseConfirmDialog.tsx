@@ -17,6 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import StoppedScheduleList from "@/components/tabSchedules/StoppedScheduleList";
 import type { CloseGuard } from "@/lib/tabLifecycle/registry";
 
 export interface TabCloseConfirmDialogProps {
@@ -31,21 +32,24 @@ export function TabCloseConfirmDialog({
   onCancel,
   onConfirm,
 }: TabCloseConfirmDialogProps) {
-  const { t } = useTranslation(["panes", "common"]);
+  const { t } = useTranslation(["panes", "common", "tabSchedules"]);
 
-  const { busyGuards, dirtyGuards } = useMemo(() => ({
+  const { busyGuards, dirtyGuards, schedules } = useMemo(() => ({
     busyGuards: guards.filter((g) => g.kind === "agent-busy"),
     dirtyGuards: guards.filter((g) => g.kind === "editor-dirty"),
+    schedules: guards.flatMap((g) => g.kind === "scheduled" ? [{ tabTitle: g.tabTitle, schedule: g.schedule }] : []),
   }), [guards]);
 
   const open = guards.length > 0;
+  // 只有定时时不说「将丢失」：定时停下但不删除，重开标签就恢复。
+  const onlySchedules = open && schedules.length === guards.length;
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onCancel()}>
       <DialogContent className="min-w-0 sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("closeTabConfirmTitle")}</DialogTitle>
-          <DialogDescription>{t("closeTabConfirmDescription")}</DialogDescription>
+          <DialogDescription>{onlySchedules ? t("tabSchedules:closeDescription") : t("closeTabConfirmDescription")}</DialogDescription>
         </DialogHeader>
 
         <div className="min-w-0 space-y-3 text-sm" style={{ color: "var(--app-text-secondary)" }}>
@@ -84,6 +88,8 @@ export function TabCloseConfirmDialog({
               </ul>
             </div>
           )}
+
+          <StoppedScheduleList entries={schedules} hint={t("tabSchedules:closeHint")} />
         </div>
 
         <DialogFooter>

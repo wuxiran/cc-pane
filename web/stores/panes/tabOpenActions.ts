@@ -1,11 +1,14 @@
 // 打开类 actions：项目/终端标签落位、关闭撤销、MCP/Skill/Memory/文件管理器标签。
 // 从 usePanesStore.ts 拆出（纯代码移动，逻辑不变）；在 usePanesStore 里 spread 挂载。
+import { useTabSchedulesStore } from "@/stores/useTabSchedulesStore";
+import { noteTabReopened } from "@/lib/tabLifecycle/tabScheduleLifecycle";
 import { collectPanels, findPane, notifyTerminalLayoutChanged } from "@/lib/paneTree";
 import { createTabOfType } from "@/lib/tabLifecycle/tabFactory";
 import {
   reopenNonTerminalSnapshot,
   restoreClosedTabIdentity,
   restoreClosedTabSplitTree,
+  restorePinnedLeafIds,
   trimClosedTabs,
 } from "../closedTabsUndo";
 import { activateFirstNormalLayout, activeLayout, firstNormalLayout, isNormalLayout, resolveLayoutWriteTarget } from "../paneLayoutHelpers";
@@ -130,6 +133,8 @@ export function createTabOpenActions({ set, get }: PanesStoreAccess): TabOpenAct
       };
       if (reopenNonTerminalSnapshot(reopenHost, reopened)) return;
 
+      const tabIds = () => get().allPanelsAcrossLayouts().flatMap((panel) => panel.tabs.map((tab) => tab.id));
+      const existingIds = new Set(tabIds());
       get().addTab(paneId, {
         projectId: reopened.projectId,
         projectPath: reopened.projectPath,
@@ -168,6 +173,17 @@ export function createTabOpenActions({ set, get }: PanesStoreAccess): TabOpenAct
         paneId,
         reopened,
       );
+      const newTabId = tabIds().find((id) => !existingIds.has(id));
+      // 旧标签还有副本开着（固定的副本没被关掉）时，定时仍归它，不改绑。
+      if (reopened.tabId && newTabId && !existingIds.has(reopened.tabId)) {
+        const pinned = new Set(useTabSchedulesStore.getState().schedules
+          .filter((schedule) => schedule.tabId === reopened.tabId).map((schedule) => schedule.paneId));
+        set((state) => {
+          const location = findTabAcrossLayouts(state, newTabId);
+          if (location) restorePinnedLeafIds(location.tab, reopened.terminalLeafIds, (id) => pinned.has(id));
+        });
+        noteTabReopened(reopened.tabId, newTabId);
+      }
       restoreClosedTabIdentity(get(), paneId, reopened);
     },
 
