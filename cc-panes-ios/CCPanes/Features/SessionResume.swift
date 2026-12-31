@@ -37,4 +37,25 @@ extension ConnectionHub {
         return WorkspaceHome.rows(computerId: link.id, index: model.index, history: model.history,
                                   cards: link.mirror?.liveCards ?? [])
     }
+
+    /// 首页与「全部历史」共用的原始数据。`cards` 由调用方给（可能是离线时记下的那份）。
+    func homeSource(_ link: ComputerLink, cards: [MirrorCard],
+                    orchestration: OrchestrationIndex = .empty) -> SessionHome.Source {
+        SessionHome.Source(computerId: link.id, online: link.status.isOnline, cards: cards,
+                           chats: link.chats?.chats ?? [], chatHistory: link.chats?.visibleHistory ?? [],
+                           rows: sessionRows(link), orchestration: orchestration)
+    }
+
+    /// 关掉一个终端会话；失败时返回给用户看的原因。
+    func kill(_ session: HomeSession) async -> String? {
+        guard let mirror = link(session.computerId)?.mirror else { return "这台电脑现在不在线。" }
+        do {
+            try await mirror.kill(session.sessionId)
+            return nil
+        } catch APIError.forbidden {
+            return "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"
+        } catch {
+            return error.localizedDescription
+        }
+    }
 }

@@ -107,10 +107,7 @@ struct SessionsTabView: View {
 
     private var home: SessionHome {
         let sources = hub.links.map { link in
-            SessionHome.Source(computerId: link.id, online: link.status.isOnline,
-                               cards: cards(link).flatMap(\.cards), chats: link.chats?.chats ?? [],
-                               chatHistory: link.chats?.visibleHistory ?? [], rows: hub.sessionRows(link),
-                               orchestration: index(link))
+            hub.homeSource(link, cards: cards(link).flatMap(\.cards), orchestration: index(link))
         }
         return SessionHome.build(sources, local: local.chats.listItems, book: marks.book,
                                  only: selectedLayout.map { Set($0.cards.map(\.sessionId)) })
@@ -314,14 +311,7 @@ struct SessionsTabView: View {
     }
 
     private func kill(_ session: HomeSession) async {
-        guard let mirror = hub.link(session.computerId)?.mirror else { return }
-        do {
-            try await mirror.kill(session.sessionId)
-        } catch APIError.forbidden {
-            problem = "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"
-        } catch {
-            problem = error.localizedDescription
-        }
+        problem = await hub.kill(session)
     }
 
     private func consumeRoute() {
@@ -355,9 +345,21 @@ struct SessionsTabView: View {
                 ProgressView()
             }
         case .history:
-            SessionHistoryView(rows: hub.links.flatMap(hub.sessionRows).sorted { $0.time > $1.time },
-                               favorites: [], workspaces: historyScopes, initialWorkspace: nil,
-                               resuming: resuming, onOpen: resume)
+            SessionHistoryView(hub: hub, items: historyItems, workspaces: historyScopes, initialWorkspace: nil,
+                               resuming: resuming, onOpen: openHistory)
+        }
+    }
+
+    private var historyItems: [SessionHistoryItem] {
+        SessionHome.history(hub.links.map { hub.homeSource($0, cards: cards($0).flatMap(\.cards)) },
+                            local: local.chats.listItems, book: marks.book)
+    }
+
+    private func openHistory(_ item: SessionHistoryItem) {
+        switch item {
+        case .session(let row): resume(row)
+        case .open(let session): open(session)
+        case .chat(let entry, let computerId): resumeChat(entry, computerId: computerId)
         }
     }
 
