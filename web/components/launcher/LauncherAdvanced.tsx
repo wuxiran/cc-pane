@@ -35,6 +35,8 @@ export function useAdvancedSummary(draft: LauncherDraft, environment: WorkspaceL
 }
 
 interface LauncherAdvancedProps {
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
   summary: string[];
   environment: ReactNode;
   scenario: ReactNode;
@@ -44,9 +46,10 @@ interface LauncherAdvancedProps {
   preview: ReactNode;
 }
 
-export default function LauncherAdvanced({ summary, environment, scenario, options, injection, layout, preview }: LauncherAdvancedProps) {
+export default function LauncherAdvanced({ summary, environment, scenario, options, injection, layout, preview, expanded: controlledExpanded, onExpandedChange }: LauncherAdvancedProps) {
   const { t } = useTranslation("launcher");
-  const [expanded, setExpanded] = useState(false);
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const expanded = controlledExpanded ?? localExpanded;
 
   return (
     <div className="rounded-2xl border border-[var(--app-border)]">
@@ -54,7 +57,7 @@ export default function LauncherAdvanced({ summary, environment, scenario, optio
         type="button"
         aria-expanded={expanded}
         className="flex w-full items-center gap-2 rounded-2xl px-4 py-2.5 text-left transition-colors duration-[var(--dur-fast)] hover:bg-[var(--app-hover)]"
-        onClick={() => setExpanded((value) => !value)}
+        onClick={() => { setLocalExpanded(!expanded); onExpandedChange?.(!expanded); }}
       >
         <ChevronRight className={cn("size-4 shrink-0 text-[var(--app-text-tertiary)] transition-transform duration-[var(--dur-fast)]", expanded && "rotate-90")} aria-hidden="true" />
         <span className="shrink-0 text-[length:var(--text-small)] font-medium text-[var(--app-text-primary)]">{t("advanced")}</span>

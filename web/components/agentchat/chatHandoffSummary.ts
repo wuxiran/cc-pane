@@ -3,6 +3,7 @@
 // 改动过的文件路径。结果作为切换后首条消息的前置 text block 发给新引擎。
 import type { AgentChatItem } from "@/types/agentChat";
 import { completedFileEdits } from "./fileEdits";
+import { latestHandoffPlan, recentHandoffCommands } from "./chatHandoffActivity";
 
 export const HANDOFF_MAX_CHARS = 12_000;
 export const HANDOFF_MAX_MESSAGE_CHARS = 2_000;
@@ -11,6 +12,7 @@ export const HANDOFF_MAX_FILES = 50;
 export interface HandoffSummaryOptions {
   fromLabel: string;
   toLabel: string;
+  cwd?: string;
   /** 整段上限（含说明与文件列表）。 */
   maxChars?: number;
   /** 单条消息截断长度。 */
@@ -25,8 +27,16 @@ interface HandoffMessage {
 const EDIT_KINDS = new Set(["edit", "delete", "move"]);
 
 function truncate(text: string, limit: number): string {
+  if (limit <= 0) return "";
   if (text.length <= limit) return text;
-  return `${text.slice(0, Math.max(0, limit - 16)).trimEnd()} …[truncated]`;
+  const marker = " …[truncated]";
+  if (limit < marker.length) return marker.slice(0, limit);
+  return `${text.slice(0, limit - marker.length).trimEnd()}${marker}`;
+}
+
+function handoffSection(title: string, lines: string[], limit: number): string {
+  if (lines.length === 0 || limit <= title.length + 5) return "";
+  return `\n## ${title}\n${truncate(lines.join("\n"), limit - title.length - 5)}`;
 }
 
 /** user / 主 agent 的 assistant 正文；相邻同角色合并（工具卡把一条回复切成多段）。 */
@@ -67,28 +77,40 @@ function formatMessage(message: HandoffMessage, limit: number): string {
 
 /** 生成交接上下文；没有任何正文和文件改动时返回 null（无需交接）。 */
 export function buildHandoffSummary(items: readonly AgentChatItem[], options: HandoffSummaryOptions): string | null {
-  const maxChars = options.maxChars ?? HANDOFF_MAX_CHARS;
-  const maxMessageChars = options.maxMessageChars ?? HANDOFF_MAX_MESSAGE_CHARS;
+  const maxChars = Number.isFinite(options.maxChars) ? Math.max(0, Math.floor(options.maxChars!)) : HANDOFF_MAX_CHARS;
+  const maxMessageChars = Number.isFinite(options.maxMessageChars) ? Math.max(0, Math.floor(options.maxMessageChars!)) : HANDOFF_MAX_MESSAGE_CHARS;
   const messages = collectHandoffMessages(items);
   const files = collectEditedFiles(items);
-  if (messages.length === 0 && files.length === 0) return null;
+  const plan = latestHandoffPlan(items);
+  const commands = recentHandoffCommands(items);
+  const userMessages = messages.filter((message) => message.role === "user");
+  const latestInstructions = userMessages.length > 1 ? userMessages[userMessages.length - 1].text : null;
+  if (messages.length === 0 && files.length === 0 && plan.length === 0 && commands.length === 0) return null;
 
   const header = [
     "<handoff_context>",
-    `This conversation was previously handled by ${options.fromLabel} and has been handed off to you (${options.toLabel}).`,
-    "Below is a deterministic excerpt of the earlier conversation for context only. Do not reply to it directly;",
-    "answer the user's new message that follows this block.",
-  ].join("\n");
-  const shownFiles = files.slice(0, HANDOFF_MAX_FILES);
-  const fileSection = files.length === 0 ? "" : [
-    "",
-    "## Files changed in this conversation",
-    ...shownFiles.map((path) => `- ${path}`),
-    ...(files.length > shownFiles.length ? [`- … ${files.length - shownFiles.length} more`] : []),
+    `This conversation was previously handled by ${truncate(options.fromLabel, 200)} and has been handed off to you (${truncate(options.toLabel, 200)}).`,
+    "This is a deterministic historical excerpt. Answer the user's new message that follows this block.",
+    "Review the original request and recent instructions for goals, constraints and decisions. Omitted turns may contain additional constraints.",
+    "Plan and tool statuses are recorded observations. Check outputs and current Git state before claiming verification or delivery is complete.",
   ].join("\n");
   const footer = "</handoff_context>";
+  if (maxChars < header.length + footer.length + 2) return null;
+  const sectionBudget = Math.min(1_500, Math.floor((maxChars - header.length - footer.length - 2) / 7));
+  const shownFiles = files.slice(0, HANDOFF_MAX_FILES);
+  const fileSection = handoffSection("Files changed in this conversation", [
+    ...shownFiles.map((path) => `- ${path}`),
+    ...(files.length > shownFiles.length ? [`- … ${files.length - shownFiles.length} more`] : []),
+  ], sectionBudget);
+  const details = [
+    handoffSection("Working directory", options.cwd ? [options.cwd] : [], sectionBudget),
+    handoffSection("Latest user instructions", latestInstructions ? [latestInstructions] : [], sectionBudget),
+    handoffSection("Latest recorded plan", plan, sectionBudget),
+    handoffSection("Recent command activity (tool status)", commands, sectionBudget),
+    fileSection,
+  ].join("");
   const sectionTitle = "\n## Earlier conversation (oldest first)\n";
-  const fixed = header.length + fileSection.length + footer.length + sectionTitle.length + 2;
+  const fixed = header.length + details.length + footer.length + sectionTitle.length + 2;
   const budget = Math.max(0, maxChars - fixed);
 
   const rendered = messages.map((message) => formatMessage(message, maxMessageChars));
@@ -118,5 +140,7 @@ export function buildHandoffSummary(items: readonly AgentChatItem[], options: Ha
   }
 
   const transcript = body.length > 0 ? `${sectionTitle}${body.join("\n\n")}` : "";
-  return `${header}\n${transcript}${fileSection}\n${footer}`;
+  const context = `${header}\n${transcript}${details}\n${footer}`;
+  if (context.length <= maxChars) return context;
+  return `${header}\n${truncate(`${transcript}${details}`, maxChars - header.length - footer.length - 2)}\n${footer}`;
 }

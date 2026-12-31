@@ -47,6 +47,27 @@ describe("useSettingsStore", () => {
   });
 
   describe("loadSettings", () => {
+    it("旧配置缺失的托盘设置与新用户默认值一致", async () => {
+      const settings = createTestSettings();
+      const general: Partial<AppSettings["general"]> = { ...settings.general };
+      delete general.trayShowSessionStatus;
+      delete general.trayMaxPendingEntries;
+      delete general.trayTooltipSummary;
+      delete general.trayConfirmQuit;
+      vi.mocked(settingsService.getSettings).mockResolvedValue({ ...settings, general } as AppSettings);
+
+      await useSettingsStore.getState().loadSettings();
+
+      const defaults = {
+        trayShowSessionStatus: true,
+        trayMaxPendingEntries: 5,
+        trayTooltipSummary: true,
+        trayConfirmQuit: true,
+      };
+      expect(useSettingsStore.getState().settings?.general).toMatchObject(defaults);
+      expect(useSettingsStore.getState().getDefaults().general).toMatchObject(defaults);
+    });
+
     it("应调用 getSettings 并设置 settings", async () => {
       const mockSettings = createTestSettings();
       vi.mocked(settingsService.getSettings).mockResolvedValue(mockSettings);
@@ -148,6 +169,25 @@ describe("useSettingsStore", () => {
   });
 
   describe("saveSettings", () => {
+    it.each([[0, 1], [3.6, 4], [11, 10], [NaN, 5]])(
+      "保存时保留显式关闭的托盘选项并将条数 %s 归一化为 %s",
+      async (input, expected) => {
+        const settings = createTestSettings();
+        const tray = {
+          trayShowSessionStatus: false,
+          trayTooltipSummary: false,
+          trayConfirmQuit: false,
+        };
+        await useSettingsStore.getState().saveSettings({
+          ...settings,
+          general: { ...settings.general, ...tray, trayMaxPendingEntries: input },
+        });
+
+        expect(vi.mocked(settingsService.updateSettings).mock.calls[0][0].general)
+          .toMatchObject({ ...tray, trayMaxPendingEntries: expected });
+      },
+    );
+
     it("应调用 updateSettings 并更新 settings", async () => {
       const newSettings = createTestSettings({
         theme: { mode: "light", shape: "soft" },

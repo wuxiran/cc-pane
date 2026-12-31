@@ -174,7 +174,17 @@ export const DEFAULT_WALLPAPER_SETTINGS: WallpaperSettings = {
   },
 };
 
-function withCCChanSettings(settings: AppSettings): AppSettingsWithCCChan {
+// 新配置和缺少托盘字段的旧配置共用默认值，与 Rust serde default 保持一致。
+function normalizeTraySettings(general?: AppSettings["general"]) {
+  return {
+    trayShowSessionStatus: general?.trayShowSessionStatus ?? true,
+    trayMaxPendingEntries: normalizeTrayMaxPendingEntries(general?.trayMaxPendingEntries),
+    trayTooltipSummary: general?.trayTooltipSummary ?? true,
+    trayConfirmQuit: general?.trayConfirmQuit ?? true,
+  };
+}
+
+function normalizeAppSettings(settings: AppSettings): AppSettingsWithCCChan {
   const maybeWithCCChan = settings as Partial<AppSettingsWithCCChan>;
   const maybeSettings = settings as Partial<AppSettings>;
   return {
@@ -192,14 +202,7 @@ function withCCChanSettings(settings: AppSettings): AppSettingsWithCCChan {
     },
     general: {
       ...settings.general,
-      // 托盘设置后于老配置引入：缺键时补默认（与 Rust serde default 同口径），
-      // 避免老用户升级后 UI 读到 undefined。
-      trayShowSessionStatus: maybeSettings.general?.trayShowSessionStatus ?? true,
-      trayMaxPendingEntries: normalizeTrayMaxPendingEntries(
-        maybeSettings.general?.trayMaxPendingEntries,
-      ),
-      trayTooltipSummary: maybeSettings.general?.trayTooltipSummary ?? true,
-      trayConfirmQuit: maybeSettings.general?.trayConfirmQuit ?? true,
+      ...normalizeTraySettings(maybeSettings.general),
     },
     cliLaunchers: {
       ...DEFAULT_CLI_LAUNCHER_SETTINGS,
@@ -281,7 +284,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ loading: true });
     try {
       const settings = await settingsService.getSettings();
-      set({ settings: withCCChanSettings(settings) });
+      set({ settings: normalizeAppSettings(settings) });
     } catch (e) {
       handleErrorSilent(e, "load settings");
     } finally {
@@ -291,7 +294,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   saveSettings: async (newSettings) => {
     try {
-      const normalized = withCCChanSettings(newSettings);
+      const normalized = normalizeAppSettings(newSettings);
       await settingsService.updateSettings(normalized);
       set({ settings: normalized });
       broadcastSettingsChanged();
@@ -318,12 +321,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const latest = get().settings;
       if (!latest) return;
       void settingsService
-        .updateSettings(withCCChanSettings(latest))
+        .updateSettings(normalizeAppSettings(latest))
         .catch((e) => handleErrorSilent(e, "persist terminal font size"));
     }, FONT_SIZE_PERSIST_DEBOUNCE_MS);
   },
 
-  getDefaults: () => withCCChanSettings({
+  getDefaults: () => normalizeAppSettings({
     settingsVersion: 1,
     proxy: {
       enabled: false,
@@ -382,10 +385,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       hideNonFavoriteLaunchActions: true,
       disableWslUsageScan: false,
       showSystemResources: true,
-      trayShowSessionStatus: true,
-      trayMaxPendingEntries: TRAY_MAX_PENDING_ENTRIES_DEFAULT,
-      trayTooltipSummary: true,
-      trayConfirmQuit: true,
+      ...normalizeTraySettings(),
     },
     localHistory: DEFAULT_LOCAL_HISTORY_SETTINGS,
     notification: {

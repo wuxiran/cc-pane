@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/context-menu";
 import { toastErr, toastOk } from "@/lib/feedback";
 import { canPopOutTerminalTab, popOutTerminalTab } from "@/components/panes/popOutTerminalTab";
+import CompletionMenuItem from "@/components/panes/CompletionMenuItem";
 import { focusTab } from "@/hooks/useFocusTab";
 import { lazyWithRetry } from "@/lib/lazyRetry";
 import { CLOSE_ACTIVE_TAB_EVENT } from "@/components/panes/useTabClosing";
@@ -101,6 +102,7 @@ export default function WorkspaceTerminalRowMenu({ tabId, children, onRename, le
             >
               {tab.pinned ? <PinOff /> : <Pin />} {tab.pinned ? t("terminalRowMenu.unpin") : t("terminalRowMenu.pin")}
             </ContextMenuItem>
+            <CompletionMenuItem tabId={tabId} />
             {forkSource && !forkSource.ssh && (
               <ContextMenuItem onSelect={() => { if (focusAndLocate(tabId)) setForkOpen(true); }}>
                 <GitFork /> {t("terminalRowMenu.fork")}

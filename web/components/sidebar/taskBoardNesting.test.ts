@@ -66,6 +66,14 @@ describe("parentHintOf", () => {
 });
 
 describe("nestTaskItems", () => {
+  it("恢复受阻的 worker 会让 master 进入等你处理", () => {
+    const worker = item("worker", "blocked", { parentTabId: "master" });
+    const board = nestTaskItems([item("master", "settled"), worker], []);
+
+    expect(keys(board.needsYou)).toEqual(["master[worker]"]);
+    expect(workerSummary([worker])).toEqual({ total: 1, needsYou: 1, working: 0 });
+  });
+
   it("workers sit under their master, never as top-level rows", () => {
     const board = nestTaskItems(
       [item("master", "settled"), item("w1", "settled"), item("w2", "settled"), item("plain", "settled")],

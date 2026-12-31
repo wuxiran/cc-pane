@@ -4,6 +4,17 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## Unreleased
+
+### Added
+
+- **Completion review** persists locally across app restarts until explicitly acknowledged, including turns completed in visible split panes. Mark a session as viewed from its task card, tab context menu or workspace context menu. Acknowledgement records that the output was read and leaves orchestration and verification results unchanged.
+- **Agent chat attention** marks completed turns for review and flags background failures, approval requests and questions. Startup, history replay, cancellation and engine handshakes do not create completion reminders.
+- **Blocked session recovery** appears in the task view even before a live terminal is attached. Selecting the card focuses the affected split pane and its existing recovery controls.
+- **Parallel AI session hint** shows existing local CLI sessions launched in the same directory across regular layouts, with a shortcut to the existing worktree launch settings. It leaves launch admission unchanged. Agent chats, SSH, WSL and later directory changes are outside this hint's scope.
+- **Task resource summary** brings terminal heavy-work queues, memory warnings and degraded or unsupported resource policies into the task view, with links to the existing resource manager. It uses current status events and keeps sampling and concurrency limits unchanged.
+- **Agent engine handoff context** includes the working directory, latest user instruction, latest plan and recent main-agent command titles and statuses, within the existing summary size limit. Raw tool inputs, outputs and subagent bodies are excluded.
+
 ## 0.13.7 - 2026-12-02
 
 Main threads: a big iPhone client upgrade — the terminal reflows to the phone's width, sessions open faster, dropped connections resume on their own, sessions can be read offline, and you can copy and upload images and files; a native Android client; a UI plugin system; MCP and skill injection for each CLI no longer writes files into arbitrary directories; fixes to the Starred view, the task orb and launch profiles.

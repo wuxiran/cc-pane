@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AcpChatSnapshot, AgentChatItem } from "@/types/agentChat";
 import { agentChatService } from "@/services/agentChatService";
 import { useAgentChatStore } from "@/stores/useAgentChatStore";
+import { useAgentChatRemoteStore } from "@/stores/useAgentChatRemoteStore";
 import { chatEngineTrail } from "@/stores/useAgentChatStoreHandoff";
 import { canSwitchEngine, handoffTargets, snapshotModelLabel, switchChatEngine } from "./chatEngineHandoff";
 import { submitReservedPrompt } from "./submitReservedPrompt";
@@ -32,6 +33,7 @@ function seed() {
 
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); useAgentChatStore.getState().dropChat(chatId);
+  useAgentChatRemoteStore.setState({ targets: {} });
   vi.mocked(agentChatService.start).mockResolvedValue(codex);
   vi.mocked(agentChatService.prompt).mockResolvedValue(undefined);
   vi.mocked(agentChatService.saveTranscript).mockResolvedValue(undefined);
@@ -52,6 +54,7 @@ describe("engine handoff flow", () => {
     expect(chatEngineTrail(chat)).toEqual(["claude", "codex"]);
     expect(chat.pendingHandoff?.text).toContain("Refactor the parser");
     expect(chat.pendingHandoff?.text).toContain("- src/parser.ts");
+    expect(chat.pendingHandoff?.text).toContain("## Working directory\n/repo");
     // 新会话转写：前缀（含分隔线）落盘为继承段，引擎序列写进 meta。
     expect(agentChatService.saveTranscript).toHaveBeenCalledWith("new-session", [], {
       inherited: expect.arrayContaining([expect.objectContaining({ id: "u1" }), expect.objectContaining({ id: divider.id })]),
@@ -59,6 +62,24 @@ describe("engine handoff flow", () => {
     });
     // 切换后没有用户消息时不主动发送。
     expect(agentChatService.prompt).not.toHaveBeenCalled();
+  });
+
+  it("keeps the remote working directory in the startup and handoff context", async () => {
+    seed();
+    useAgentChatRemoteStore.getState().setTarget(chatId, {
+      machineId: "host", machineName: "Host", host: "example", cwd: "/remote/repo", os: "linux",
+      probe: { status: "reachable", latencyMs: 1 }, probeSeq: 1,
+    });
+    const switched = await switchChatEngine({
+      chatId, target: { id: "codex", label: "Codex", available: true, requirement: "" }, cwd: "/local/repo",
+    });
+    expect(switched).toBe(true);
+    expect(agentChatService.start).toHaveBeenCalledWith(
+      chatId, "codex", "/remote/repo", undefined, [], { machineId: "host", os: "linux" },
+    );
+    const context = useAgentChatStore.getState().chats[chatId].pendingHandoff?.text;
+    expect(context).toContain("## Working directory\n/remote/repo");
+    expect(context).not.toContain("/local/repo");
   });
 
   it("prepends the handoff context to the first prompt only, without showing it in the bubble", async () => {
