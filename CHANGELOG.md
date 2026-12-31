@@ -7,7 +7,7 @@
 ## 0.14.2 - Unreleased
 
 ### Added
-- Phone: the filter at the top left of Sessions can narrow the list to one workspace. The choice is remembered until you pick "All workspaces" again, and the menu shows how many sessions in each workspace are waiting for you or running.
+- Phone: Sessions has a row of workspace chips at the top. Tap one to see only that workspace, and tap it again or tap "All" to go back. The choice is remembered, and a workspace with sessions waiting for you or running has a small dot. The filter menu at the top left offers the same choice and shows how many sessions in each workspace are waiting or running.
 - Phone: inside a workspace, the switch button at the top right takes you straight to another workspace without going back to the list.
 
 ### Changed

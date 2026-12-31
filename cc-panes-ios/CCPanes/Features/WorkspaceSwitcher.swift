@@ -28,6 +28,8 @@ struct WorkspaceChoice: Identifiable, Equatable {
     var computerId: String
     var workspace: Workspace
     var summary: String
+    /// 活会话里最要紧的相位（等你 > 在跑 > 空闲）；没有活会话为 nil。
+    var top: SessionPhase? = nil
 
     var scope: WorkspaceScope { WorkspaceScope(computerId: computerId, workspaceId: workspace.id) }
     var id: String { scope.raw }
@@ -53,7 +55,8 @@ extension WorkspaceHome {
         let alive = cards.filter { $0.phase != .exited }
         return ordered(visible, lastUsed: used, sort: .recent).map { workspace in
             let phases = alive.filter { belongs($0, to: workspace) }.map(\.phase)
-            return WorkspaceChoice(computerId: computerId, workspace: workspace, summary: liveSummary(phases))
+            return WorkspaceChoice(computerId: computerId, workspace: workspace, summary: liveSummary(phases),
+                                   top: phases.max())
         }
     }
 }
@@ -125,5 +128,57 @@ struct WorkspaceMenuItems: View {
                 if !choice.summary.isEmpty { Text(choice.summary) }
             }
         }
+    }
+}
+
+/// 首页顶上的一排工作空间标签：「全部」+ 各工作空间（置顶、最近用的在前），横向滑动，点一下就切过去，
+/// 再点一下当前的回到全部。有活会话的带一个相位颜色的小点。
+struct WorkspaceChipBar: View {
+    let groups: [WorkspaceChoiceGroup]
+    let selected: WorkspaceScope?
+    /// nil = 全部。
+    let pick: (WorkspaceScope?) -> Void
+
+    private static let allId = "all"
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    chip("全部", top: nil, on: selected == nil) { pick(nil) }
+                        .id(Self.allId)
+                    ForEach(groups.flatMap(\.choices)) { choice in
+                        let on = choice.scope == selected
+                        chip(choice.workspace.displayName, top: choice.top, on: on) { pick(on ? nil : choice.scope) }
+                            .id(choice.id)
+                            .accessibilityValue(choice.summary)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 2)
+            }
+            .onChange(of: selected, initial: true) { _, now in
+                withAnimation(.snappy) { proxy.scrollTo(now?.raw ?? Self.allId, anchor: .center) }
+            }
+        }
+        .accessibilityIdentifier("workspace-chips")
+    }
+
+    private func chip(_ title: String, top: SessionPhase?, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let top {
+                    Circle().fill(on ? Color.white : top.color).frame(width: 7, height: 7)
+                }
+                Text(title).font(.subheadline.weight(on ? .semibold : .regular)).lineLimit(1)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7)
+            .foregroundStyle(on ? Color.white : Color.primary)
+            .background(on ? Color.accentColor : DK.card, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
