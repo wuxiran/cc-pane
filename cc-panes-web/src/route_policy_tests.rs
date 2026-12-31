@@ -82,6 +82,10 @@ const ALL_ROUTE_MODULES: &[(&str, &str)] = &[
         include_str!("routes/static_files.rs"),
     ),
     ("routes/system.rs", include_str!("routes/system.rs")),
+    (
+        "routes/tab_schedules.rs",
+        include_str!("routes/tab_schedules.rs"),
+    ),
     ("routes/terminal.rs", include_str!("routes/terminal.rs")),
     ("routes/transfers.rs", include_str!("routes/transfers.rs")),
     (

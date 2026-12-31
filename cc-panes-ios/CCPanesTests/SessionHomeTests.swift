@@ -98,6 +98,29 @@ final class SessionHomeTests: XCTestCase {
         XCTAssertEqual(home.recent.map(\.id), ["c|r9"], "正在跑的对话不再出现在历史里")
     }
 
+    /// 「全部历史」：Agent 对话也列出来，同一个对话不因为也在会话索引里就再列一遍。
+    func testHistoryListsAgentChatsOnce() {
+        func row(_ id: String, at: Int64, live: MirrorCard? = nil) -> SessionRow {
+            SessionRow(computerId: "c", entry: SessionIndexEntry(
+                sessionId: id, cliTool: "claude", cwd: "/w/app", workspaceName: nil, firstPrompt: "", title: id,
+                lastSummary: "", mtimeMs: at), title: id, live: live)
+        }
+        let live = card("pty", at: 9)
+        var input = source([live])
+        input.chats = [AcpChatSummary(chatId: "chat", engineId: "codex", acpSessionId: "r-open", updatedAt: 50)]
+        input.chatHistory = [
+            AcpHistoryEntry(acpSessionId: "r-chat", engineId: "claude", cwd: "/w/app", title: "修登录", updatedAt: 40),
+            AcpHistoryEntry(acpSessionId: "r-live", engineId: "claude", cwd: "/w/app", title: "已转成终端", updatedAt: 5),
+        ]
+        input.rows = [row("r-open", at: 60), row("r-chat", at: 45), row("r-live", at: 30, live: live), row("r-old", at: 10)]
+        let items = SessionHome.history([input], book: .init())
+        XCTAssertEqual(items.map(\.id), ["c|chat", "c|r-chat", "c|r-live", "c|r-old"])
+
+        XCTAssertEqual(items.filter { $0.matches(kind: .chat) }.map(\.id), ["c|chat", "c|r-chat"])
+        XCTAssertEqual(items.filter { $0.matches(kind: .terminal) }.map(\.id), ["c|r-live", "c|r-old"])
+        XCTAssertEqual(items.filter { $0.matches("修登录") }.map(\.id), ["c|r-chat"])
+    }
+
     func testUnreadSnoozedAndLayoutFilter() {
         var book = SessionMarkBook()
         book.setUnread("c|done", true, now: now)
