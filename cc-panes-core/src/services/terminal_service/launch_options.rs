@@ -57,6 +57,7 @@ pub(super) fn create_session_outcome(
             .provider
             .as_ref()
             .map(|provider| provider.id.clone()),
+        issued_resume_id: None,
     }
 }
 

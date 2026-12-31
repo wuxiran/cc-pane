@@ -240,6 +240,19 @@ impl WsEmitter {
             .collect()
     }
 
+    /// 这个会话启动时发给 CLI 的对话 id（来源 `issued`）；没有发号则 None。
+    pub fn issued_resume_id(&self, session_id: &str) -> Option<String> {
+        let store = self.identity_events.read();
+        let payload = store.by_session.get(session_id)?;
+        if payload.get("source").and_then(Value::as_str) != Some("issued") {
+            return None;
+        }
+        payload
+            .get("resumeSessionId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
     /// 留存一条身份事件。
     ///
     /// **不能无条件 last-write**：绑定层按来源优先级取舍

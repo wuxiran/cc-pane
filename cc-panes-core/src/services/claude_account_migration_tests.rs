@@ -303,3 +303,29 @@ fn newest_transcript_prefers_the_latest_copy_and_rejects_bad_input() {
     assert_eq!(newest_transcript("../abc", None, &roots), None);
     assert_eq!(newest_transcript("nope", None, &roots), None);
 }
+
+/// 自定义启动程序自己换了配置目录：只有 hook 学到过它，续接时也要去那里找。
+#[test]
+fn lookup_roots_include_directories_learned_from_hooks() {
+    use crate::repository::{Database, SessionIndexRepository};
+    let home = tempfile::tempdir().unwrap();
+    let learned = home.path().join("accounts/a/config/projects");
+    fs::create_dir_all(learned.join("-repo")).unwrap();
+    let transcript = learned.join("-repo/learned-abc.jsonl");
+    fs::write(&transcript, "{}\n").unwrap();
+    let repo = std::sync::Arc::new(SessionIndexRepository::new(std::sync::Arc::new(
+        Database::new_in_memory().unwrap(),
+    )));
+    repo.learn_root("claude", learned.to_str().unwrap())
+        .unwrap();
+    repo.learn_root("codex", home.path().to_str().unwrap())
+        .unwrap();
+    crate::services::session_index_roots::register_learned_roots_source(&repo);
+
+    let roots = lookup_projects_roots();
+    assert!(!roots.contains(&home.path().to_path_buf()));
+    assert_eq!(
+        newest_transcript("learned-abc", None, &roots),
+        Some(transcript)
+    );
+}

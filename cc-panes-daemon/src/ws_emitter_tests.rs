@@ -386,6 +386,11 @@ fn identity_events_are_retained_even_without_subscribers() {
         .expect("resume emit");
 
     assert_eq!(emitter.identity_snapshot(), vec![payload]);
+    assert_eq!(
+        emitter.issued_resume_id("session-1").as_deref(),
+        Some("resume-1")
+    );
+    assert_eq!(emitter.issued_resume_id("session-2"), None);
 }
 
 #[test]
