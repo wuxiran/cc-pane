@@ -5,6 +5,30 @@ import { useChatQueueStore, type QueuedChatMessage } from "@/stores/useChatQueue
 import { handleErrorSilent } from "@/utils/errorHandler";
 import { parseGoalCommand } from "./chatGoal";
 import { submitReservedPrompt } from "./submitReservedPrompt";
+import type { SubmittedChatPrompt } from "@/stores/agentChatPromptSubmission";
+
+/** 用户已按停止、回合还没真正结束的会话。 */
+const stopping = new Set<string>();
+
+/** 用户喊停：已排队的消息留着，但不接着发。 */
+export async function stopTurn(chatId: string): Promise<void> {
+  useChatQueueStore.getState().pause(chatId);
+  if (useAgentChatStore.getState().chats[chatId]?.snapshot?.phase === "generating") stopping.add(chatId);
+  try {
+    await agentChatService.cancel(chatId);
+  } catch (error) {
+    stopping.delete(chatId);
+    throw error;
+  }
+}
+
+/** 停止之后才写的消息是「停下来改口」：回合一结束就发，不跟旧队列一起暂停。 */
+export function enqueuePrompt(chatId: string, prompt: SubmittedChatPrompt, excludedMentions?: Iterable<string>): string {
+  const store = useChatQueueStore.getState();
+  const id = store.enqueue(chatId, prompt, excludedMentions);
+  if (stopping.has(chatId)) store.promote(chatId, id, "next");
+  return id;
+}
 
 export const isIdle = (chat: AgentChatSessionState | undefined): boolean =>
   Boolean(chat && chat.snapshot?.phase === "ready" && !chat.pendingPrompt && !chat.setup && !chat.replay);
@@ -52,6 +76,9 @@ function drain(chatId: string): void {
 }
 
 useAgentChatStore.subscribe((state, previous) => {
+  for (const chatId of stopping) {
+    if (state.chats[chatId]?.snapshot?.phase !== "generating") stopping.delete(chatId);
+  }
   for (const chatId of Object.keys(useChatQueueStore.getState().queues)) {
     const chat = state.chats[chatId];
     if (chat === previous.chats[chatId]) continue;
@@ -80,8 +107,8 @@ export async function sendQueuedNow(chatId: string, id: string): Promise<void> {
     return;
   }
   // 前一条还在提交，没有可插的回合：排到最前面。
-  // `/goal` 也不能插话，那样会变成一句普通的话。
-  if (chat?.snapshot?.phase !== "generating" || parseGoalCommand(message.prompt.text)) {
+  // 正在停的回合收不了插话；`/goal` 也不能插话，那样会变成一句普通的话。
+  if (chat?.snapshot?.phase !== "generating" || stopping.has(chatId) || parseGoalCommand(message.prompt.text)) {
     queueStore.promote(chatId, id, "next");
     return;
   }

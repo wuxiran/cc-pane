@@ -8,6 +8,7 @@ import { isChatDraftCurrent, useAgentChatDraftStore } from "@/stores/useAgentCha
 import { useBotAskStore } from "@/stores/useBotAskStore";
 import { useChatDraftStashStore } from "@/stores/useChatDraftStashStore";
 import type { AgentChatAttachment } from "@/types/agentChat";
+import { isImeKeyEvent } from "@/utils/imeKey";
 import { isAppModKey } from "./chatShortcutKeys";
 
 const isDraftEmpty = (chatId: string) => {
@@ -60,6 +61,10 @@ export function useDraftStash({ chatId, draftToken, textareaRef, onReplace }: {
     if (!draft || !isChatDraftCurrent(chatId, draftToken)) return;
     const mentions = useBotAskStore.getState().mentions[chatId] ?? [];
     const durability = useChatDraftStashStore.getState().add({ text: draft.text, attachments: draft.attachments, mentions });
+    if (durability === "full") {
+      useAgentChatStore.getState().pushNotice(chatId, t("stashFull"));
+      return;
+    }
     useAgentChatDraftStore.getState().setText(chatId, draftToken, "");
     useAgentChatDraftStore.getState().clearAttachments(chatId, draftToken);
     useBotAskStore.getState().clearMentions(chatId);
@@ -71,7 +76,7 @@ export function useDraftStash({ chatId, draftToken, textareaRef, onReplace }: {
 
   /** ⌘S / Ctrl+S：有草稿就暂存，空输入框就恢复最新一份。挂在输入框上，不影响编辑器的保存键。 */
   const handleStashKey = useCallback((event: KeyboardEvent): boolean => {
-    if (event.key.toLowerCase() !== "s" || event.shiftKey || !isAppModKey(event) || event.nativeEvent.isComposing) return false;
+    if (event.key.toLowerCase() !== "s" || event.shiftKey || !isAppModKey(event) || isImeKeyEvent(event)) return false;
     event.preventDefault();
     // 按住不放会连发：不拦的话刚暂存又立刻恢复。
     if (event.repeat) return true;

@@ -14,6 +14,6 @@ export default function ChatPre({ node, children, ...props }: ComponentProps<"pr
   const { language, code } = readFence(node);
   const kind = fenceKind(language);
   if (!kind || !code.trim() || !isFenceClosed(node, source, streaming)) return plain;
-  if (kind === "mermaid") return <MermaidBlock code={code} />;
+  if (kind === "mermaid") return <div data-chat-find-skip className="contents"><MermaidBlock code={code} /></div>;
   return <ChatVisualBlock code={code} autoPreview={kind === "auto"}>{plain}</ChatVisualBlock>;
 }

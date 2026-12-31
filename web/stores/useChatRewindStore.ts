@@ -11,8 +11,8 @@ export interface ChatRewindEdit {
   ordinal: number;
   original: EditableMessage;
   text: string;
-  /** native：引擎真正删掉后面的回合；restart：重开会话并交接之前的对话。 */
-  plan: "checking" | "native" | "restart";
+  /** native：引擎真正删掉后面的回合；restart：重开会话并交接之前的对话；failed：没检查成，要重新检查。 */
+  plan: "checking" | "native" | "restart" | "failed";
   /** 引擎拒绝过一次，之后不再当成 native。 */
   nativeRefused: boolean;
   /** 能恢复文件时才有值。 */

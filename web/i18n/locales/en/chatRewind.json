@@ -8,6 +8,7 @@
   "restoreRestartSend": "Restore files, restart and send",
   "working": "Working…",
   "checking": "Checking…",
+  "recheck": "Check again",
   "nativeNote": "Everything after this message is removed from the conversation and from the model's memory.",
   "restartNote": "This conversation can't be rolled back directly. A new session starts here and gets a text transcript of the messages before this one. Long transcripts are shortened, and tool output and images are left out.",
   "restartFirstNote": "This conversation can't be rolled back directly. A brand-new session starts here.",

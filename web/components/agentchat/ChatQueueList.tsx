@@ -3,6 +3,7 @@ import { CornerDownRight, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { useChatQueueStore, type QueuedChatMessage } from "@/stores/useChatQueueStore";
+import { isImeKeyEvent } from "@/utils/imeKey";
 import { buildPromptBlocks } from "./chatPrompt";
 import { sendQueuedNow } from "./chatQueue";
 import { isSideCommand } from "./sideCommand";
@@ -34,7 +35,7 @@ function QueueEditor({ chatId, cwd, message, text }: { chatId: string; cwd: stri
         className="min-w-0 flex-1 resize-none bg-transparent leading-relaxed text-[var(--app-text-primary)] outline-none"
         onChange={(event) => store.setEditing(chatId, { id: message.id, text: event.target.value })}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (isImeKeyEvent(event)) return;
           if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
             save();

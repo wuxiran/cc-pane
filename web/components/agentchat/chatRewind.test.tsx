@@ -333,3 +333,26 @@ describe("message projection", () => {
     expect(buildRewindRequest({ items, transcriptStart: 2 }, "u2", true)).toMatchObject({ hasPrevious: false });
   });
 });
+
+describe("a check that does not complete", () => {
+  it("asks to check again instead of restarting the conversation", async () => {
+    service.rewind.mockRejectedValueOnce({ code: "ACP_TURN_IN_PROGRESS", message: "Wait" });
+    render(<View />);
+    await openSecond();
+    expect(edit()).toMatchObject({ plan: "failed", error: "会话正忙，请稍后再试。" });
+    expect(screen.queryByRole("button", { name: "重开会话并发送" })).toBeNull();
+    await click("重新检查");
+    expect(edit()).toMatchObject({ plan: "native", error: null, text: "second, edited" });
+    expect(service.start).not.toHaveBeenCalled();
+    expect(service.prompt).not.toHaveBeenCalled();
+  });
+
+  it("does not submit on an input method Enter", async () => {
+    render(<View />);
+    await openSecond();
+    const box = screen.getByRole("textbox", { name: "编辑消息" });
+    for (const key of ["Enter", "Escape"]) await act(async () => { fireEvent.keyDown(box, { key, keyCode: 229 }); });
+    expect(edit()).toMatchObject({ running: false });
+    expect(service.prompt).not.toHaveBeenCalled();
+  });
+});
