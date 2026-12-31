@@ -8,12 +8,12 @@ import { terminalService, ensureListeners } from "@/services/terminalService";
 import { waitForTerminalRestoreBarrierWithDeadline } from "@/services/terminalRestoreBarrier";
 import { projectPathsEquivalent } from "@/utils/projectIdentity";
 import type { PaneNode, Tab } from "@/types";
-import { activateFirstNormalLayout, eachLayoutTree } from "../paneLayoutHelpers";
+import { activateFirstNormalLayout, eachLayoutTree, isNormalLayout } from "../paneLayoutHelpers";
 import { useTerminalStatusStore } from "../useTerminalStatusStore";
-import type { PanesState } from "../panesStoreTypes";
+import type { PanesDraft, PanesState } from "../panesStoreTypes";
 import { createTab } from "./createTab";
 import { findTabAcrossLayouts } from "./crossLayoutSearch";
-import { eachLayout } from "./layoutTraversal";
+import { eachLayout, findLayout } from "./layoutTraversal";
 import { adoptLiveSavedSessions, claimSessionOwnership, reviveSessionReference } from "./sessionReferences";
 import type { PanesStoreAccess } from "./storeAccess";
 
@@ -33,6 +33,18 @@ export type SessionBindingActions = Pick<
   | "attachSessionToAnchor"
   | "adoptSession"
 >;
+
+/** 后台接管落在哪棵树：指定布局 → 当前布局 → 第一个普通布局；当前布局的树以工作副本为准。 */
+function backgroundAdoptTarget(
+  state: PanesDraft,
+  layoutId: string | undefined,
+): { rootPane: PanesDraft["rootPane"]; activePaneId: string } | null {
+  const layout = findLayout(state.layouts, (item) => item.id === layoutId && isNormalLayout(item))
+    ?? findLayout(state.layouts, (item) => item.id === state.currentLayoutId && isNormalLayout(item))
+    ?? findLayout(state.layouts, isNormalLayout);
+  if (!layout) return null;
+  return layout.id === state.currentLayoutId ? state : layout;
+}
 
 export function createSessionBindingActions({ set, get }: PanesStoreAccess): SessionBindingActions {
   return {
@@ -402,7 +414,7 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
       return attached;
     },
 
-    adoptSession: (sessionId, meta) => {
+    adoptSession: (sessionId, meta, placement) => {
       // 已被本实例某个 tab 引用（含未激活布局里待 reattach 的 savedSessionId）
       // → 不重复建，直接把既有 tab 交回给调用方聚焦。一个 PTY 只挂一个格子。
       // 归属规则：已有格子引用它 → 返回拥有者 tab；没有有效拥有者（引用全被阻断/待恢复）
@@ -415,9 +427,12 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
 
       let adoptedTabId: string | null = null;
       set((state) => {
-        if (!activateFirstNormalLayout(state)) return;
-        const found = findPane(state.rootPane, state.activePaneId);
-        const pane = found?.type === "panel" ? found : collectPanels(state.rootPane)[0];
+        const background = placement?.background === true;
+        if (!background && !activateFirstNormalLayout(state)) return;
+        const target = background ? backgroundAdoptTarget(state, placement?.layoutId) : state;
+        if (!target) return;
+        const found = findPane(target.rootPane, target.activePaneId);
+        const pane = found?.type === "panel" ? found : collectPanels(target.rootPane)[0];
         if (!pane) return;
 
         const tab = createTab({
@@ -449,8 +464,13 @@ export function createSessionBindingActions({ set, get }: PanesStoreAccess): Ses
         syncTabTerminalState(tab);
 
         pane.tabs.push(tab);
-        pane.activeTabId = tab.id;
-        state.activePaneId = pane.id;
+        if (!background) {
+          pane.activeTabId = tab.id;
+          state.activePaneId = pane.id;
+        } else if (!pane.tabs.some((item) => item.id === pane.activeTabId)) {
+          // 原来空着的面板没有可保留的选中
+          pane.activeTabId = tab.id;
+        }
         adoptedTabId = tab.id;
       });
 

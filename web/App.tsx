@@ -15,6 +15,7 @@ import { useOrchestratorListener } from "@/hooks/useOrchestratorListener";
 import { useGithubMergeConfirm } from "@/hooks/useGithubMergeConfirm";
 import { useAiPanelListener } from "@/hooks/useAiPanelListener";
 import { useOrphanSessionReconciler } from "@/hooks/useOrphanSessionReconciler";
+import { usePhoneSessionTabs } from "@/hooks/usePhoneSessionTabs";
 import { useHiddenSessionReporter } from "@/hooks/useHiddenSessionReporter";
 import { useTabAttentionWiring } from "@/hooks/useTabAttentionWiring";
 import { useTabResourceBadgeWiring } from "@/hooks/useTabResourceBadgeWiring";
@@ -127,6 +128,8 @@ function MainApp() {
 
   // 孤儿终端会话对账回收（仅桌面端；daemon TTL 兜底覆盖 app 关闭时段）
   useOrphanSessionReconciler();
+  // 手机上开 / 续接的会话自动落成桌面标签
+  usePhoneSessionTabs();
   useHiddenSessionReporter();
   useTabAttentionWiring();
   usePluginRuntime();
