@@ -164,8 +164,28 @@ mod local {
         assert_eq!(after_marker(&text(&output.stdout), "ccp-t-run"), None);
     }
 
+    /// 停止脚本在远端由对方的 `sh` 执行，各家对 `kill` 参数的理解不一样：本机有哪种就测哪种。
     #[test]
     fn stopping_a_command_ends_its_whole_process_group() {
+        let shells: [&[&str]; 4] = [&["sh"], &["dash"], &["bash"], &["busybox", "sh"]];
+        let mut tested = 0;
+        for shell in shells {
+            let found = Command::new(shell[0])
+                .args(&shell[1..])
+                .args(["-c", "exit 0"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if found {
+                stop_group_with(shell);
+                tested += 1;
+            }
+        }
+        assert!(tested > 0);
+    }
+
+    fn stop_group_with(shell: &[&str]) {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("child.pid");
         // 子进程不理会 TERM，要靠随后的 KILL
@@ -209,18 +229,23 @@ mod local {
         };
         assert!(alive(&grandchild));
 
-        let killed = Command::new("sh")
+        // sshd 会马上回收结束的命令；这里也得边停边回收，否则 Linux 上留下的僵尸进程
+        // 仍算在进程组里，停止脚本会一直等到超时
+        let reaper = std::thread::spawn(move || child.wait().unwrap());
+        let killed = Command::new(shell[0])
+            .args(&shell[1..])
             .args(["-c", &process.kill_script(false)])
             .status()
             .unwrap();
-        assert!(killed.success());
-        assert!(child.wait().unwrap().code().is_none());
-        assert!(!alive(&grandchild));
+        assert!(killed.success(), "{shell:?}");
+        assert!(reaper.join().unwrap().code().is_none());
+        assert!(!alive(&grandchild), "{shell:?}");
         // 已经不在了再停一次也算成功
-        let again = Command::new("sh")
+        let again = Command::new(shell[0])
+            .args(&shell[1..])
             .args(["-c", &process.kill_script(false)])
             .status()
             .unwrap();
-        assert!(again.success());
+        assert!(again.success(), "{shell:?}");
     }
 }
