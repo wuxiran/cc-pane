@@ -387,6 +387,7 @@ pub(super) async fn create_session(
                     resolved_model_id: None,
                     resolved_account_id: None,
                     resolved_provider_id: None,
+                    issued_resume_id: None,
                 }),
             ));
         }
@@ -438,6 +439,7 @@ pub(super) async fn create_session(
     let resolved_model_id = outcome.resolved_model_id;
     let resolved_account_id = outcome.resolved_account_id;
     let resolved_provider_id = outcome.resolved_provider_id;
+    let issued_resume_id = config.ws_emitter().issued_resume_id(&session_id);
     Ok((
         StatusCode::CREATED,
         Json(CreateSessionResponse {
@@ -446,6 +448,7 @@ pub(super) async fn create_session(
             resolved_model_id,
             resolved_account_id,
             resolved_provider_id,
+            issued_resume_id,
         }),
     ))
 }

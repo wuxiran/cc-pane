@@ -328,10 +328,12 @@ pub async fn create_session(
         None => None,
     };
 
+    // 手机续接时没带运行配置：沿用这个对话原来那份，否则会用默认启动程序去找别的账号里的对话。
+    let mut core_request = core_request;
+    inherit_resume_profile(&state, &mut core_request);
     let mut observation_request = core_request.clone();
     // 常驻 daemon 的运行配置可能过期（旧二进制不热重载）：YOLO 未显式指定时，用本进程最新的
     // 运行配置算出实际生效值再下发。只影响这次启动，落库的请求保持「跟随运行配置」。
-    let mut core_request = core_request;
     let workspace = core_request
         .workspace_name
         .as_deref()
@@ -378,6 +380,7 @@ pub async fn create_session(
     let session_id = outcome.session_id;
     let reused_existing = outcome.reused_existing;
     let resolved_model_id = outcome.resolved_model_id;
+    let issued_resume_id = outcome.issued_resume_id;
     // 落库（会话恢复 + 启动历史）一律记「实际用的账号」；后端没报（旧 daemon）才退回请求里点名的。
     let resolved_account_id = outcome
         .resolved_account_id
@@ -486,11 +489,13 @@ pub async fn create_session(
         }
     }
 
-    // 续接：resume id 是我们自己下发的，立刻记到这条启动记录上（来源 issued，CLI hook 之后
-    // 报上来的会按优先级覆盖）。否则在 hook 上报前的几秒里，同一对话的下一个续接请求查不到它。
+    // 新开和续接：对话 id 都是我们自己下发的，立刻记到这条启动记录上（来源 issued，CLI hook 之后
+    // 报上来的会按优先级覆盖）。否则在 hook 上报前的几秒里，同一对话的下一个续接请求查不到它；
+    // 桌面没开时 hook 没人接，会一直查不到。
     if let Some(resume_id) = resume_guard
         .as_ref()
         .and(observation_request.resume_id.as_deref())
+        .or(issued_resume_id.as_deref().filter(|_| !reused_existing))
         .map(str::trim)
     {
         if let Err(error) = state
@@ -511,6 +516,30 @@ pub async fn create_session(
             reused_existing: false,
         }),
     ))
+}
+
+/// 续接请求没点名运行配置和供应商时，补上这个对话上次用的那份（已删掉的配置不补）。
+fn inherit_resume_profile(state: &AppState, request: &mut CoreCreateSessionRequest) {
+    let Some(resume_id) = request.resume_id.as_deref().map(str::trim) else {
+        return;
+    };
+    if resume_id.is_empty() || request.launch_profile_id.is_some() || request.provider_id.is_some()
+    {
+        return;
+    }
+    let cli_tool = request.effective_cli_tool();
+    match state
+        .launch_history_service
+        .launch_profile_for_resume(cli_tool.as_id(), resume_id)
+    {
+        Ok(Some(profile)) if state.launch_profile_service.get_profile(&profile).is_some() => {
+            request.launch_profile_id = Some(profile);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(resume_id, %error, "failed to look up the profile of a resumed conversation");
+        }
+    }
 }
 
 /// 这个对话已有 PTY 在跑 → 返回它（不新建）。调用方先登记的、还没绑 PTY 的启动记录顺手删掉，

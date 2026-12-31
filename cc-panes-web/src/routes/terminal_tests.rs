@@ -30,6 +30,7 @@ struct MockTerminalBackend {
     kills: Mutex<Vec<String>>,
     kill_reasons: Mutex<Vec<KillReason>>,
     kill_error: Mutex<Option<AppError>>,
+    issued_resume_id: Mutex<Option<String>>,
     output_requests: Mutex<Vec<(String, usize)>>,
     snapshot_requests: Mutex<Vec<String>>,
     /// None = 走 trait 默认实现（不支持 checkpoint）；Some(v) = 返回 Ok(v)。
@@ -75,6 +76,7 @@ impl TerminalBackend for MockTerminalBackend {
                 .or(requested_model_id),
             resolved_account_id: self.resolved_account_id.lock().unwrap().clone(),
             resolved_provider_id: self.resolved_provider_id.lock().unwrap().clone(),
+            issued_resume_id: self.issued_resume_id.lock().unwrap().clone(),
         })
     }
 
@@ -1083,6 +1085,7 @@ fn late_cleanup_releases_reused_session_and_kills_fresh_session() {
             resolved_model_id: None,
             resolved_account_id: None,
             resolved_provider_id: None,
+            issued_resume_id: None,
         },
     )
     .expect("release reused session");
@@ -1101,6 +1104,7 @@ fn late_cleanup_releases_reused_session_and_kills_fresh_session() {
             resolved_model_id: None,
             resolved_account_id: None,
             resolved_provider_id: None,
+            issued_resume_id: None,
         },
     )
     .expect("kill fresh session");
@@ -1595,4 +1599,80 @@ async fn read_only_db_rejects_create_and_adopt_before_touching_the_backend() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(backend.adopted.lock().unwrap().as_slice(), ["session-1"]);
+}
+
+/// 桌面没开时没人听发号事件、也没人接 hook：手机新开的对话也要当场记下 id，
+/// 之后续接才认得出它还活着。
+#[tokio::test]
+async fn fresh_launch_records_the_issued_id_and_resume_finds_it_alive() {
+    let backend = Arc::new(MockTerminalBackend::default());
+    *backend.created_session_id.lock().unwrap() = Some("session-1".to_string());
+    *backend.issued_resume_id.lock().unwrap() = Some("conv-1".to_string());
+    let state = test_state(backend.clone());
+    seed_launch(&state, "ios-first");
+    let mut fresh = resume_request("ios-first", false);
+    fresh.core.resume_id = None;
+    create_session(State(state.clone()), Json(fresh))
+        .await
+        .expect("fresh launch");
+    let record = state
+        .launch_history_service
+        .find_by_pty_session_id("session-1")
+        .expect("query")
+        .expect("row");
+    assert_eq!(record.resume_session_id.as_deref(), Some("conv-1"));
+
+    let (_, Json(resumed)) = create_session(
+        State(state.clone()),
+        Json(resume_request("ios-second", false)),
+    )
+    .await
+    .expect("resume");
+    assert!(resumed.reused_existing);
+    assert_eq!(backend.created.lock().unwrap().len(), 1);
+}
+
+/// 续接没带运行配置：沿用最近一次带配置的那份，中间没续上的空记录不算；点名了就听点名的。
+#[tokio::test]
+async fn resume_inherits_the_last_profile_of_the_conversation() {
+    let backend = Arc::new(MockTerminalBackend::default());
+    let state = test_state(backend.clone());
+    let profile = state
+        .launch_profile_service
+        .create_profile(
+            serde_json::from_value(serde_json::json!({ "name": "other launcher" })).expect("draft"),
+        )
+        .expect("profile")
+        .id;
+    let seed = |launch: &str, pty: &str, profile: Option<&str>| {
+        let history = &state.launch_history_service;
+        history
+            .add(
+                launch, "Project", "/repo", "claude", "local", None, None, None, None, None, None,
+                None, None, profile, None,
+            )
+            .expect("seed");
+        history
+            .bind_pty_session(launch, pty, "claude", None, None, None)
+            .expect("bind");
+        history
+            .update_resume_session_with_source_by_pty(pty, "conv-1", "issued")
+            .expect("resume id");
+    };
+    seed("original", "gone-1", Some(&profile));
+    seed("failed-resume", "gone-2", None);
+
+    create_session(State(state.clone()), Json(resume_request("third", true)))
+        .await
+        .expect("resume");
+    let mut named = resume_request("fourth", true);
+    named.core.provider_id = Some("provider-a".to_string());
+    let _ = create_session(State(state.clone()), Json(named)).await;
+
+    let created = backend.created.lock().unwrap();
+    assert_eq!(
+        created[0].launch_profile_id.as_deref(),
+        Some(profile.as_str())
+    );
+    assert_eq!(created[1].launch_profile_id, None);
 }
