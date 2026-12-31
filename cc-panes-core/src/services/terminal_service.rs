@@ -108,6 +108,7 @@ pub use agent_chat_launch::{codex_config_overrides_to_json, AgentChatLaunchOverl
 mod csi_mode_detect;
 mod cursor_chat_capture;
 mod freehand_session_capture;
+mod history_link;
 mod hooks_sync;
 mod launch_threads;
 mod osc_resume_capture;

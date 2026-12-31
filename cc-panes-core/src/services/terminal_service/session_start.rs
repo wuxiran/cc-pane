@@ -577,6 +577,7 @@ impl TerminalService {
             })];
         if let Some((resume_id, cli_tool_id, command_line)) = resume_diag {
             exit_hooks.push(Box::new(exit_hook::ResumeForensicsHook {
+                app_paths: self.app_paths.clone(),
                 resume_id,
                 cli_tool_id,
                 command_line,

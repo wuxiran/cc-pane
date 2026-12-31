@@ -31,12 +31,50 @@ impl ExitHook for PiStateCleanupHook {
 pub(super) struct ResumeForensicsHook {
     /// (resume id, CLI id, 脱敏后的命令行)。
     pub(super) resume_id: String,
+    pub(super) app_paths: Arc<AppPaths>,
     pub(super) cli_tool_id: String,
     pub(super) command_line: String,
     pub(super) spawned_at: Instant,
     pub(super) output_buffer: Arc<Mutex<OutputBuffer>>,
     pub(super) cold_replay_suppressed: Arc<Mutex<HashMap<String, Instant>>>,
     pub(super) emitter: Arc<dyn EventEmitter>,
+}
+
+/// ConPTY 的进程状态可能不可靠，明确的恢复错误允许零退出码。
+/// 泛化词只采信 wait 拿到的非零码，不把 wait 失败时的合成 -1 当作证据。
+fn resume_failure_pattern(text: &str, waited_code: Option<i32>) -> Option<&'static str> {
+    [
+        "no conversation found",
+        "session not found",
+        "cannot resume",
+    ]
+    .into_iter()
+    .find(|pattern| text.contains(pattern))
+    .or_else(|| {
+        waited_code.filter(|code| *code != 0)?;
+        ["not found in", "error"]
+            .into_iter()
+            .find(|pattern| text.contains(pattern))
+    })
+}
+
+impl ResumeForensicsHook {
+    fn record_failure(&self, sid: &str, pattern: &str, code: i32) {
+        let Some(history) = history_link::history(&self.app_paths) else {
+            return;
+        };
+        let reason = format!(
+            "resumeLaunchFailed: resumeId={}, matchedPattern={pattern}, exitCode={code}",
+            self.resume_id
+        );
+        let session = sid.to_owned();
+        // 恢复用的是已有会话，不给它写发号失败的墓碑，也不保存输出原文。
+        history_link::after_history_insert(sid, move || {
+            history
+                .mark_launch_failed_by_pty(&session, &reason, None)
+                .map(|row| row.is_some())
+        });
+    }
 }
 
 impl ExitHook for ResumeForensicsHook {
@@ -51,7 +89,7 @@ impl ExitHook for ResumeForensicsHook {
         let sid = ctx.session_id;
         let process_exit_code = ctx.exit_code;
         let elapsed = self.spawned_at.elapsed();
-        if process_exit_code == 0 && elapsed >= std::time::Duration::from_secs(120) {
+        if elapsed >= std::time::Duration::from_secs(120) {
             return;
         }
         let tail = self
@@ -60,16 +98,7 @@ impl ExitHook for ResumeForensicsHook {
             .map(|buf| buf.get_recent(20))
             .unwrap_or_default();
         let joined = tail.join("\n").to_lowercase();
-        let matched_pattern = [
-            "no conversation found",
-            "session not found",
-            "cannot resume",
-            "not found in",
-            "error",
-        ]
-        .iter()
-        .find(|pattern| joined.contains(*pattern))
-        .copied();
+        let matched_pattern = resume_failure_pattern(&joined, ctx.waited_exit_code);
         let include_tail = matched_pattern.is_some() || process_exit_code != 0;
         warn!(
             session_id = %sid,
@@ -95,10 +124,8 @@ impl ExitHook for ResumeForensicsHook {
                 "resume failure output excluded from cold replay"
             );
         }
-        // resume 失败可见化（docs/86 A4）：此前只有上面这条后端 WARN，
-        // 前端零提示，表现为「标签一闪即空」。判据比 WARN 更窄——
-        // 必须命中错误特征，手动退出（exit 0 无错误输出）不误报。
-        if matched_pattern.is_some() {
+        if let Some(pattern) = matched_pattern {
+            self.record_failure(sid, pattern, process_exit_code);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _ = self.emitter.emit(
                     EV::TERMINAL_LAUNCH_WARNING,

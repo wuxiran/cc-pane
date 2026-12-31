@@ -148,7 +148,19 @@ fn resume_failure_is_suppressed_before_terminal_exit() {
         .unwrap()
         .push("No conversation found with session ID: abc\n");
     let mut waiter = waiter(emitter.clone(), &log);
+    let dir = tempfile::tempdir().unwrap();
+    let app_paths = Arc::new(AppPaths::with_config_dir(dir.path().to_path_buf(), None));
+    let db = crate::repository::Database::new(app_paths.database_path()).unwrap();
+    let history = crate::repository::HistoryRepository::new(Arc::new(db));
+    let id = history
+        .add_with_pty_session(
+            "launch", "p", "/p", "s1", "claude", "local", None, None, None, None, None, None, None,
+            None, None, None,
+        )
+        .unwrap();
+    history.update_session_id(id, "abc").unwrap();
     waiter.hooks.push(Box::new(ResumeForensicsHook {
+        app_paths,
         resume_id: "abc".into(),
         cli_tool_id: "claude".into(),
         command_line: "claude --resume abc".into(),
@@ -159,6 +171,13 @@ fn resume_failure_is_suppressed_before_terminal_exit() {
     }));
     waiter.spawn().unwrap().join().unwrap();
 
+    let row = history.find_by_pty_session_id("s1").unwrap().unwrap();
+    assert_eq!(row.launch_status.as_deref(), Some("failed"));
+    assert_eq!(row.resume_session_id.as_deref(), Some("abc"));
+    assert_eq!(
+        row.failure_reason.as_deref(),
+        Some("resumeLaunchFailed: resumeId=abc, matchedPattern=no conversation found, exitCode=0")
+    );
     let log = log.lock().unwrap().clone();
     assert!(
         log.contains(&format!("emit:{}", EV::TERMINAL_LAUNCH_WARNING)),
@@ -218,4 +237,19 @@ fn panicking_exit_hook_does_not_suppress_terminal_exit_or_other_hooks() {
         .map(String::from)
     );
     assert!(!paste_ready.load(Ordering::Acquire));
+}
+
+#[test]
+fn error_is_only_evidence_with_an_observed_nonzero_exit() {
+    let text = "task complete, 0 errors";
+    assert_eq!(resume_failure_pattern(text, Some(0)), None);
+    assert_eq!(resume_failure_pattern(text, None), None);
+    assert_eq!(
+        resume_failure_pattern("error: abort", Some(1)),
+        Some("error")
+    );
+    assert_eq!(
+        resume_failure_pattern("cannot resume: error", Some(0)),
+        Some("cannot resume")
+    );
 }
