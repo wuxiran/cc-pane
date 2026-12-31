@@ -1,6 +1,6 @@
 // Explorer「任务」模式：不按工作空间，只按「轮到谁动」排的跨工作空间任务面板（参考 T3 Code）。
 //   等你处理（出错 / 等输入 / 跑完未看）→ 进行中（可折叠）→ 已结束（默认折叠）
-// 「看过」的判据沿用注意标记：标签一可见即清，任务自动沉到已结束（useTabAttentionWiring）。
+// 完成项通过「已查看」显式确认，之后进入已结束；切换标签保留完成提醒。
 // 卡片复用工作空间树的 SessionCard；右上角时间在这里是「进入当前状态多久」（等了 / 跑了多久）。
 // 启动入口：顶部「新任务 ⌄」（主按钮 = 启动器，⌄ = 最近项目 × 打开方式），
 // 卡片右键 = 树里同款菜单 + 「在此项目新开 ▸」（打开方式与空态最近启动共用 launchMethods）。
@@ -48,6 +48,7 @@ import { collectLayoutAgentChatTabs, collectLayoutResumeIds, collectTerminalRows
 import { toTaskItem, type TaskItem, type TaskKind } from "./taskBoardGroups";
 import { nestTaskItems, workerSummary, type TaskEntry } from "./taskBoardNesting";
 import { useRecentTaskBindings } from "./useRecentTaskBindings";
+import TaskCompletionButton from "./TaskCompletionButton";
 
 const TICK_MS = 30_000;
 const HISTORY_FETCH = 60;
@@ -199,6 +200,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
       name !== item.title ? item.title : null,
       item.taskKind === "working" ? item.toolName : null,
     ].filter(Boolean).join("\n");
+    const completionAt = item.taskKind === "done" ? attention[item.tabId]?.at : undefined;
     const launchRecord = item.projectPath ? latestLaunchFor(records, item.projectPath) : null;
     const newHere = (
       <ContextMenuSub>
@@ -231,25 +233,30 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
         onRename={() => setEditing({ tabId: item.tabId, value: name })}
         leadingItems={newHere}
       >
-      <SessionCard
-        title={name}
-        projectName={item.projectName}
-        status={item.status}
-        statusLabel={statusLabel}
-        statusAppearance={NEEDS_YOU_APPEARANCE[item.taskKind]}
-        engines={item.engines}
-        lastActivityAt={time}
-        now={now}
-        active={item.tabId === activeTabId}
-        pinned={item.pinned}
-        sessionCount={item.sessionCount}
-        tooltip={tooltip}
-        aria-label={[name, item.projectName, statusLabel].filter(Boolean).join(" · ")}
-        data-kind={item.kind}
-        data-task-kind={item.taskKind}
-        className={item.taskKind === "settled" ? "opacity-70" : undefined}
-        onClick={() => focusTab(asTabId(item.tabId), { focusContent: true })}
-      />
+        <div className="flex min-w-0 items-center gap-1">
+          <SessionCard
+            title={name}
+            projectName={item.projectName}
+            status={item.status}
+            statusLabel={statusLabel}
+            statusAppearance={NEEDS_YOU_APPEARANCE[item.taskKind]}
+            engines={item.engines}
+            lastActivityAt={time}
+            now={now}
+            active={item.tabId === activeTabId}
+            pinned={item.pinned}
+            sessionCount={item.sessionCount}
+            tooltip={tooltip}
+            aria-label={[name, item.projectName, statusLabel].filter(Boolean).join(" · ")}
+            data-kind={item.kind}
+            data-task-kind={item.taskKind}
+            className={item.taskKind === "settled" ? "opacity-70" : undefined}
+            onClick={() => focusTab(asTabId(item.tabId), { focusContent: true })}
+          />
+          {completionAt !== undefined && (
+            <TaskCompletionButton tabId={item.tabId} title={name} completedAt={completionAt} />
+          )}
+        </div>
       </WorkspaceTerminalRowMenu>
     );
   };

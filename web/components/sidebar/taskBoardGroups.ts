@@ -5,7 +5,7 @@
 //   进行中：  忙碌态（thinking / toolRunning / compacting / legacy active）
 //   已结束：  其余（看过的 idle、exited、尚无状态）
 //
-// 实时状态优先于注意标记：标记只在标签可见时才清，若会话已重新忙起来（比如权限被别处批了），
+// 实时状态优先于注意标记：若会话已重新忙起来（比如权限被别处批了），
 // 它该回到「进行中」而不是卡在「等你处理」。
 import { isBusyStatus } from "@/types";
 import type { AttentionEntry } from "@/stores/useTabAttentionStore";

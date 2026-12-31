@@ -117,6 +117,46 @@ describe("TaskBoardView", () => {
     expect(screen.queryByText("sidebar:taskBoard.settled")).toBeNull();
   });
 
+  it("点击完成卡片只聚焦会话，显式确认后才移到已结束", () => {
+    rows.push(row("fin", "idle"));
+    useTabAttentionStore.setState({ entries: { fin: { reason: "completed", at: 100 } } });
+    render(<TaskBoardView active />);
+
+    fireEvent.click(screen.getByRole("button", { name: /title-fin/ }));
+    expect(focusTab).toHaveBeenCalledWith("fin");
+    expect(useTabAttentionStore.getState().hasAttention("fin")).toBe(true);
+
+    const acknowledge = screen.getByRole("button", { name: "taskBoard.markViewedFor" });
+    expect(acknowledge.closest("[data-session-card]")).toBeNull();
+    fireEvent.click(acknowledge);
+
+    expect(focusTab).toHaveBeenCalledTimes(1);
+    expect(useTabAttentionStore.getState().hasAttention("fin")).toBe(false);
+    expect(screen.queryByText("sidebar:taskBoard.kind.done")).toBeNull();
+    expect(screen.getByText("sidebar:taskBoard.settled")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /taskBoard\.settled/ }));
+    expect(screen.getByText("title-fin")).toBeInTheDocument();
+  });
+
+  it("确认一个完成项不会清除其他会话的待查看标记", () => {
+    rows.push(row("first", "idle"), row("second", "exited"));
+    useTabAttentionStore.setState({ entries: {
+      first: { reason: "completed", at: 100 },
+      second: { reason: "completed", at: 200 },
+    } });
+    render(<TaskBoardView active />);
+    fireEvent.click(screen.getAllByRole("button", { name: "taskBoard.markViewedFor" })[0]);
+    expect(useTabAttentionStore.getState().hasAttention("first")).toBe(false);
+    expect(useTabAttentionStore.getState().hasAttention("second")).toBe(true);
+  });
+
+  it("出错、等待输入和重新运行的会话没有完成确认按钮", () => {
+    rows.push(row("error", "error"), row("waiting", "waitingInput"), row("run", "thinking"));
+    useTabAttentionStore.setState({ entries: { run: { reason: "completed", at: 100 } } });
+    render(<TaskBoardView active />);
+    expect(screen.queryByRole("button", { name: "taskBoard.markViewedFor" })).toBeNull();
+  });
+
   it("worker 折叠在 master 下，等你处理的 worker 把 master 留在等你处理并展开", () => {
     rows.push(
       row("master", "idle", { firstPrompt: "主控" }),
