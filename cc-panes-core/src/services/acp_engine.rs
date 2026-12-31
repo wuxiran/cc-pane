@@ -241,16 +241,15 @@ pub fn engine_spec(app_paths: &AppPaths, engine_id: &str) -> AppResult<ResolvedE
         })
 }
 
-/// claude-agent-acp 认的「用哪个 Claude 程序」变量；不给就用它自带的原版。
-const CLAUDE_EXECUTABLE_ENV: &str = "CLAUDE_CODE_EXECUTABLE";
-
-/// 用户自定义的 Claude 启动命令 → 适配器的环境变量。解析不到、或 Windows 上不是能直接
-/// spawn 的 `.exe`（npm 的 `.cmd` shim）时返回 None，适配器照旧用自带的程序。
-pub(crate) fn claude_executable_env(command: &str) -> Option<(String, String)> {
+/// 用户自定义的启动命令 → ACP 桥接包认的环境变量（`AcpDescriptor::executable_env`）。桥接包没有
+/// 这个变量、命令解析不到、或 Windows 上不是能直接 spawn 的 `.exe`（npm 的 `.cmd` shim）时返回
+/// None，桥接包照旧用自带的程序。
+pub(crate) fn cli_executable_env(cli_id: &str, command: &str) -> Option<(String, String)> {
+    let key = executable_env_key(cli_id)?;
     let path = match resolve_executable(command) {
         Ok(path) => path,
         Err(error) => {
-            tracing::warn!(error = %error, "custom Claude command not found; Agent Chat uses the bundled one");
+            tracing::warn!(cli_id, error = %error, "custom CLI command not found; Agent Chat uses the bundled one");
             return None;
         }
     };
@@ -258,17 +257,16 @@ pub(crate) fn claude_executable_env(command: &str) -> Option<(String, String)> {
         || path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
-    spawnable.then(|| {
-        (
-            CLAUDE_EXECUTABLE_ENV.to_string(),
-            path.to_string_lossy().into_owned(),
-        )
-    })
+    spawnable.then(|| (key.to_string(), path.to_string_lossy().into_owned()))
 }
 
-/// 设置里的「CLI 启动命令 · Claude」（`[cliLaunchers.overrides.claude]`），与终端启动同一项。
+fn executable_env_key(cli_id: &str) -> Option<&'static str> {
+    descriptor::descriptor_for(cli_id)?.acp?.executable_env
+}
+
+/// 设置里的「CLI 启动命令」（`[cliLaunchers.overrides.<cli>]`），与终端启动同一项。
 /// 直接读设置文件：自动化 / Bot / daemon 的启动路径手里都没有 SettingsService。
-fn configured_claude_command() -> Option<String> {
+fn configured_cli_command(cli_id: &str) -> Option<String> {
     if cfg!(test) {
         return None; // 单测不读开发机上的真实设置
     }
@@ -276,7 +274,7 @@ fn configured_claude_command() -> Option<String> {
     let settings: crate::models::settings::AppSettings = toml::from_str(&raw).ok()?;
     settings
         .cli_launchers
-        .command_for("claude")
+        .command_for(cli_id)
         .map(str::to_string)
 }
 
@@ -297,8 +295,13 @@ pub fn resolve_engine_launch(engine: &ResolvedEngine, cwd: &str) -> AppResult<Ac
         }
     };
     let mut env = engine.env.clone();
-    if engine.id == "claude" && !env.iter().any(|(key, _)| key == CLAUDE_EXECUTABLE_ENV) {
-        env.extend(configured_claude_command().and_then(|command| claude_executable_env(&command)));
+    let unset = executable_env_key(&engine.id)
+        .is_some_and(|wanted| !env.iter().any(|(key, _)| key == wanted));
+    if unset {
+        env.extend(
+            configured_cli_command(&engine.id)
+                .and_then(|command| cli_executable_env(&engine.id, &command)),
+        );
     }
     let args = engine.args.clone();
     let (command, args) = rewrite_windows_npm_shim(executable.to_string_lossy().into_owned(), args);

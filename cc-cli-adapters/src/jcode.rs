@@ -99,6 +99,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "Jcode CLI (native ACP)",
         env: &[],
         registry_id: None,
+        executable_env: None,
     }),
 };
 

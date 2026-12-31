@@ -71,6 +71,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "Kimi CLI (native ACP)",
         env: &[],
         registry_id: Some("kimi"),
+        executable_env: None,
     }),
 };
 

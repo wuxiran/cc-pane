@@ -76,6 +76,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "OpenCode CLI (native ACP)",
         env: &[],
         registry_id: Some("opencode"),
+        executable_env: None,
     }),
 };
 

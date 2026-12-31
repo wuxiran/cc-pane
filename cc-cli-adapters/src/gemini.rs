@@ -85,6 +85,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "Google Gemini CLI (native ACP)",
         env: &[],
         registry_id: Some("gemini"),
+        executable_env: None,
     }),
 };
 

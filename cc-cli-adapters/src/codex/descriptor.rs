@@ -69,5 +69,6 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "npm (npx) + logged-in Codex CLI",
         env: &[],
         registry_id: Some("codex-acp"),
+        executable_env: None,
     }),
 };
