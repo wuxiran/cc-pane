@@ -150,6 +150,8 @@
 
   "SSH_IDENTITY_FILE_INVALID": "SSH identity file path is invalid",
   "SSH_PORT_INVALID": "SSH port must be greater than 0",
+  "REMOTE_WORKSPACE_PASSWORD_NOT_SAVED": "The SSH password of \"{{name}}\" is not saved. Edit that SSH host, select \"Remember password\", then open the project again.",
+  "REMOTE_WORKSPACE_LAUNCH_UNSUPPORTED": "This folder stands for a project on \"{{name}}\". Only Claude Code running directly on this computer (not in WSL) can open it; {{cli}} cannot be used here.",
   "QUEUE_FULL": "This task queue already contains 100 items",
   "QUEUE_ITEM_INVALID": "The queued task is empty or exceeds its limits",
   "QUEUE_ITEM_NOT_FOUND": "The queued task no longer exists",

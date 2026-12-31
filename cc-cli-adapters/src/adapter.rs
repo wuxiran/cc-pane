@@ -45,6 +45,12 @@ pub trait CliToolAdapter: Send + Sync {
     /// 能力声明（前端据此决定 UI 展示）
     fn capabilities(&self) -> &CliToolCapabilities;
 
+    /// 能否在远程工作空间的占位目录里启动（docs/126）：要能关掉全部本机文件 / 命令工具，
+    /// 换成 [`crate::remote_workspace`] 的远端工具。
+    fn supports_remote_workspace(&self) -> bool {
+        false
+    }
+
     /// Structured permission-decision transport supported by this CLI.
     ///
     /// `None` is intentionally fail-closed: callers must never infer support

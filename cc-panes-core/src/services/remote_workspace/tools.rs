@@ -4,12 +4,11 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cc_panes_paths::posix_quote;
 use serde_json::{json, Map, Value};
 
 use super::paths::RemoteRoot;
-use super::shell::{ExecResult, RemoteShell};
+use super::shell::{ps_text, Cancel, ExecResult, Outcome, RemoteShell, POSIX_LOGIN};
 
 const MAX_FILE: u64 = 5 * 1024 * 1024;
 const MAX_READ_OUTPUT: usize = 60 * 1024;
@@ -85,7 +84,7 @@ impl RemoteTools {
         &self.root
     }
 
-    pub fn call(&self, name: &str, arguments: &Value) -> Result<String> {
+    pub fn call(&self, name: &str, arguments: &Value, cancel: &Cancel) -> Result<String> {
         let empty = Map::new();
         let args = Args(arguments.as_object().unwrap_or(&empty));
         match name {
@@ -95,7 +94,7 @@ impl RemoteTools {
             "search" => self.search(args.text("pattern")?, args.optional("path").unwrap_or(".")),
             "write" => self.write(args.text("path")?, args.text("content")?),
             "edit" => self.edit(&args),
-            "run" => self.run(&args),
+            "run" => self.run(&args, cancel),
             "job" => self.job(args.text("id")?, false),
             "stop_job" => self.job(args.text("id")?, true),
             other => bail!("Unknown tool: {other}"),
@@ -109,12 +108,18 @@ impl RemoteTools {
             bail!("{path} is a binary file");
         }
         let text = String::from_utf8_lossy(&bytes);
-        Ok(numbered(
+        let mut output = numbered(
             &text,
             args.number("offset").unwrap_or(1).max(1) as usize,
             args.number("limit")
                 .map_or(DEFAULT_READ_LINES, |limit| limit as usize),
-        ))
+        );
+        if matches!(text, std::borrow::Cow::Owned(_)) {
+            output.push_str(
+                "\n[not UTF-8: some characters are shown as \u{fffd}. `write` and `edit` refuse this file; use `run`]",
+            );
+        }
+        Ok(output)
     }
 
     fn list(&self, args: &Args) -> Result<String> {
@@ -136,7 +141,14 @@ impl RemoteTools {
 
     fn write(&self, path: &str, content: &str) -> Result<String> {
         let path = self.root.resolve(path)?;
-        self.shell.write_bytes(&path, content.as_bytes())?;
+        // GBK / UTF-16 的文件读出来已经丢了字符，整份写回会毁掉原文
+        if let Some(head) = self.shell.read_head(&path, MAX_FILE)? {
+            if !is_utf8_text(&head) {
+                bail!("{path} exists and is not UTF-8 text, so it was left unchanged; use `run` to convert or replace it");
+            }
+        }
+        self.shell
+            .write_bytes(self.root.is_windows(), &path, content.as_bytes())?;
         Ok(format!("Wrote {} bytes to {path}", content.len()))
     }
 
@@ -151,7 +163,8 @@ impl RemoteTools {
             args.flag("replace_all"),
         )
         .with_context(|| format!("Cannot edit {path}"))?;
-        self.shell.write_bytes(&path, updated.as_bytes())?;
+        self.shell
+            .write_bytes(self.root.is_windows(), &path, updated.as_bytes())?;
         Ok(format!("Replaced {count} occurrence(s) in {path}"))
     }
 
@@ -232,9 +245,13 @@ else grep -rnIE -e {pattern} -- {path}; fi | head -n {}",
     }
 
     fn query(&self, script: &str, empty: &str) -> Result<String> {
-        let result = self.shell.run_script(script, QUERY_TIMEOUT)?;
-        if result.status.is_none() {
-            bail!("Timed out; narrow the path or pattern");
+        let result = self
+            .shell
+            .run_internal(self.root.is_windows(), script, QUERY_TIMEOUT)?;
+        match &result.outcome {
+            Outcome::Exited(_) => {}
+            Outcome::Signaled(signal) => bail!("The search was killed by signal {signal}"),
+            _ => bail!("Timed out; narrow the path or pattern"),
         }
         if result.stdout.trim().is_empty() {
             let stderr = result.stderr.trim();
@@ -262,7 +279,7 @@ else grep -rnIE -e {pattern} -- {path}; fi | head -n {}",
         Ok(text)
     }
 
-    fn run(&self, args: &Args) -> Result<String> {
+    fn run(&self, args: &Args, cancel: &Cancel) -> Result<String> {
         let command = args.text("command")?;
         let cwd = self.root.resolve(args.optional("cwd").unwrap_or("."))?;
         if args.flag("background") {
@@ -273,12 +290,15 @@ else grep -rnIE -e {pattern} -- {path}; fi | head -n {}",
             .unwrap_or(DEFAULT_TIMEOUT)
             .clamp(1, MAX_TIMEOUT);
         let script = format!("{}\n{command}", self.enter(&cwd));
-        Ok(report(
-            &self
-                .shell
-                .run_script(&script, Duration::from_secs(timeout))?,
+        report(
+            &self.shell.run_login(
+                self.root.is_windows(),
+                &script,
+                Duration::from_secs(timeout),
+                cancel,
+            )?,
             timeout,
-        ))
+        )
     }
 
     /// 切到目录；失败时整段脚本终止，不会在别的目录里执行后面的命令。
@@ -295,7 +315,8 @@ else grep -rnIE -e {pattern} -- {path}; fi | head -n {}",
 
     fn start_job(&self, command: &str, cwd: &str) -> Result<String> {
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-        let body = format!("{}\n{command}", self.enter(cwd));
+        let enter = self.enter(cwd);
+        let body = format!("{enter}\n{command}");
         let script = if self.root.is_windows() {
             let wrapped = format!(
                 "$u=New-Object Text.UTF8Encoding $false;[Console]::OutputEncoding=$u;$OutputEncoding=$u;$ProgressPreference='SilentlyContinue'\n\
@@ -313,18 +334,12 @@ if($r.ReturnValue -ne 0){{throw \"Cannot start the job (error $($r.ReturnValue))
                 ps_text(&wrapped),
             )
         } else {
-            let wrapped = format!("(\n{body}\n)\necho $? > \"$CCP_JOB.exit\"");
-            format!(
-                "{POSIX_JOBS}b=\"$d/{id}\"; export CCP_JOB=\"$b\"\n\
-if command -v setsid >/dev/null 2>&1; then set -- setsid; \
-elif command -v perl >/dev/null 2>&1; then set -- perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'; else set --; fi\n\
-(trap '' HUP; exec \"$@\" \"${{SHELL:-/bin/sh}}\" -lc {} >\"$b.log\" 2>&1 </dev/null) &\n\
-echo $! >\"$b.pid\"; echo \"$b.log\"",
-                posix_quote(&wrapped),
-            )
+            posix_job_script(&id, &enter, command)
         };
-        let result = self.shell.run_script(&script, QUERY_TIMEOUT)?;
-        if result.status != Some(0) {
+        let result = self
+            .shell
+            .run_internal(self.root.is_windows(), &script, QUERY_TIMEOUT)?;
+        if !result.succeeded() {
             bail!("Cannot start the background job: {}", result.stderr.trim());
         }
         Ok(format!("Started job {id}\nLog: {}", result.stdout.trim()))
@@ -363,8 +378,10 @@ if [ -f \"$b.exit\" ]; then echo \"state: exited with code $(cat \"$b.exit\")\";
 echo \"log: $b.log\"; echo; tail -c 16384 \"$b.log\" 2>/dev/null; exit 0"
             )
         };
-        let result = self.shell.run_script(&script, QUERY_TIMEOUT)?;
-        if result.status != Some(0) {
+        let result = self
+            .shell
+            .run_internal(self.root.is_windows(), &script, QUERY_TIMEOUT)?;
+        if !result.succeeded() {
             bail!("{}", result.stderr.trim());
         }
         Ok(result.stdout)
@@ -374,30 +391,67 @@ echo \"log: $b.log\"; echo; tail -c 16384 \"$b.log\" 2>/dev/null; exit 0"
 const WINDOWS_JOBS: &str =
     "$d=Join-Path $env:TEMP 'ccpanes-jobs';$null=New-Item -ItemType Directory -Force $d\n";
 const POSIX_JOBS: &str =
-    "umask 077; d=\"${TMPDIR:-/tmp}\"; d=\"${d%/}/ccpanes-jobs-$(id -u)\"; mkdir -p \"$d\"; \
+    "d=\"${TMPDIR:-/tmp}\"; d=\"${d%/}/ccpanes-jobs-$(id -u)\"; (umask 077; mkdir -p \"$d\"); \
 [ -O \"$d\" ] || { echo 'Job directory belongs to another user' >&2; exit 1; }\n";
 
-/// PowerShell 里的任意文本：不用引号转义（弯引号在 PowerShell 里也是引号）。
-fn ps_text(text: &str) -> String {
+/// 任务目录只有自己能进，但任务本身沿用用户的 umask。外层固定用 sh：记录退出码和「命令有没有
+/// 真的开始」都不依赖登录 shell 的语法，也不受 zsh 把后台任务降优先级的影响。
+fn posix_job_script(id: &str, enter: &str, command: &str) -> String {
+    let body = format!("touch \"$CCP_JOB.run\"\n{enter}\n{command}");
+    let wrapper = format!(
+        "s=$1; ({POSIX_LOGIN}); c=$?; if [ ! -f \"$CCP_JOB.run\" ]; then \
+echo \"The command did not run: check the login shell startup files\" >&2; c=127; fi; \
+echo $c > \"$CCP_JOB.exit\""
+    );
     format!(
-        "([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))",
-        STANDARD.encode(text)
+        "{POSIX_JOBS}b=\"$d/{id}\"; export CCP_JOB=\"$b\"\n\
+if command -v setsid >/dev/null 2>&1; then set -- setsid; \
+elif command -v perl >/dev/null 2>&1; then set -- perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'; else set --; fi\n\
+(trap '' HUP; exec \"$@\" sh -c {} CCP_JOB {} >\"$b.log\" 2>&1 </dev/null) &\n\
+echo $! >\"$b.pid\"; echo \"$b.log\"",
+        posix_quote(&wrapper),
+        posix_quote(&body),
     )
 }
 
-fn report(result: &ExecResult, timeout: u64) -> String {
-    let mut text = match result.status {
-        Some(code) => format!("exit code: {code}\n"),
-        None => format!(
-            "Timed out after {timeout}s. The command may still be running; use `background: true` for long commands.\n"
+/// 被信号终止必须当作失败：没有退出码，也没有「成功」可言。
+fn report(result: &ExecResult, timeout: u64) -> Result<String> {
+    let stopped = |stopped: &bool| {
+        if *stopped {
+            "It was stopped on the remote machine"
+        } else {
+            "It may still be running on the remote machine"
+        }
+    };
+    let mut text = match &result.outcome {
+        Outcome::Exited(code) => format!("exit code: {code}\n"),
+        Outcome::Signaled(signal) => {
+            format!("The command was killed by signal {signal} and did not finish.\n")
+        }
+        Outcome::TimedOut { stopped: done } => format!(
+            "Timed out after {timeout}s. {}; use `background: true` for long commands.\n",
+            stopped(done)
         ),
+        Outcome::Cancelled { stopped: done } => format!("Cancelled. {}.\n", stopped(done)),
     };
     text.push_str(result.stdout.trim_end());
     if !result.stderr.trim().is_empty() {
         text.push_str("\n[stderr]\n");
         text.push_str(result.stderr.trim_end());
     }
-    text
+    match result.outcome {
+        Outcome::Exited(_) => Ok(text),
+        _ => bail!("{text}"),
+    }
+}
+
+/// `bytes` 可能只是文件开头，末尾被切断的字符不算错。
+fn is_utf8_text(bytes: &[u8]) -> bool {
+    !bytes.iter().take(8192).any(|byte| *byte == 0)
+        && match std::str::from_utf8(bytes) {
+            Ok(_) => true,
+            Err(error) => error.error_len().is_none(),
+        }
 }
 
 fn numbered(text: &str, offset: usize, limit: usize) -> String {
@@ -421,29 +475,63 @@ fn numbered(text: &str, offset: usize, limit: usize) -> String {
     output
 }
 
-/// 文件用 CRLF 而模型给的是 LF 时按 CRLF 匹配并写回，不混用换行。
+/// 模型给的总是 LF：匹配时不分 CRLF / LF，写回时沿用被替换处原来的换行，混用换行的文件也不串。
 fn replace_text(text: &str, old: &str, new: &str, all: bool) -> Result<(String, usize)> {
     if old.is_empty() {
         bail!("`old_text` is empty; use `write` to create a file");
     }
+    let (plain, offsets) = without_cr(text);
+    let (old, _) = without_cr(old);
+    let (new, _) = without_cr(new);
     if old == new {
-        bail!("`old_text` and `new_text` are identical");
+        bail!("`old_text` and `new_text` are identical (line endings are kept as they are)");
     }
-    let crlf = |value: &str| value.replace("\r\n", "\n").replace('\n', "\r\n");
-    let (old, new) = if text.contains("\r\n") && !text.contains(old)
-        || text.contains("\r\n") && new.contains('\n')
-    {
-        (crlf(old), crlf(new))
-    } else {
-        (old.to_string(), new.to_string())
-    };
-    match text.matches(&old).count() {
+    let matches: Vec<usize> = plain.match_indices(&old).map(|(at, _)| at).collect();
+    match matches.len() {
         0 => bail!("`old_text` was not found; read the file again"),
         count if count > 1 && !all => {
             bail!("`old_text` occurs {count} times; include more context or set `replace_all`")
         }
-        count => Ok((text.replace(&old, &new), count)),
+        _ => {}
     }
+    let mut output = String::with_capacity(text.len());
+    let mut copied = 0;
+    for &at in &matches {
+        let (start, end) = (offsets[at], offsets[at + old.len()]);
+        output.push_str(&text[copied..start]);
+        if uses_crlf(text, start) {
+            output.push_str(&new.replace('\n', "\r\n"));
+        } else {
+            output.push_str(&new);
+        }
+        copied = end;
+    }
+    output.push_str(&text[copied..]);
+    Ok((output, matches.len()))
+}
+
+/// CRLF 换成 LF，并记下每个字节在原文里的位置（多一项指向末尾）。
+fn without_cr(text: &str) -> (String, Vec<usize>) {
+    let mut plain = String::with_capacity(text.len());
+    let mut offsets = Vec::with_capacity(text.len() + 1);
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, mut c)) = chars.next() {
+        if c == '\r' && chars.next_if(|(_, next)| *next == '\n').is_some() {
+            c = '\n';
+        }
+        plain.push(c);
+        offsets.extend(at..at + c.len_utf8());
+    }
+    offsets.push(text.len());
+    (plain, offsets)
+}
+
+/// `at` 所在行的换行；最后一行没有换行，看上一行的。
+fn uses_crlf(text: &str, at: usize) -> bool {
+    let newline = text[at..].find('\n').map(|offset| at + offset);
+    newline
+        .or_else(|| text[..at].rfind('\n'))
+        .is_some_and(|newline| text[..newline].ends_with('\r'))
 }
 
 struct Args<'a>(&'a Map<String, Value>);

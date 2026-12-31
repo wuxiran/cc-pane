@@ -150,6 +150,8 @@
 
   "SSH_IDENTITY_FILE_INVALID": "SSH 密钥文件路径无效",
   "SSH_PORT_INVALID": "SSH 端口号必须大于 0",
+  "REMOTE_WORKSPACE_PASSWORD_NOT_SAVED": "SSH 主机「{{name}}」的密码没有保存。请编辑这台主机，勾选「记住密码」，再重新打开项目。",
+  "REMOTE_WORKSPACE_LAUNCH_UNSUPPORTED": "这个目录对应「{{name}}」上的项目，只能用直接在本机运行的 Claude Code 打开（不能在 WSL 里），这次选的 {{cli}} 用不了。",
   "QUEUE_FULL": "此任务队列已达到 100 项上限",
   "QUEUE_ITEM_INVALID": "排队任务为空或超过限制",
   "QUEUE_ITEM_NOT_FOUND": "排队任务已不存在",
