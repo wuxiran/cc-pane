@@ -178,7 +178,7 @@ fn coalescer_caps_one_per_cooldown_and_summarises() {
     let mut coalescer = Coalescer::new();
     let t0 = Instant::now();
     coalescer.offer("phone", own("a", PushEventKind::TurnFinished));
-    let first = coalescer.drain(t0);
+    let first = coalescer.drain(t0, |_| true);
     assert_eq!(
         first,
         vec![(
@@ -190,8 +190,10 @@ fn coalescer_caps_one_per_cooldown_and_summarises() {
     coalescer.offer("phone", own("b", PushEventKind::TurnFinished));
     coalescer.offer("phone", own("c", PushEventKind::NeedsInput));
     coalescer.offer("phone", own("b", PushEventKind::TurnFinished));
-    assert!(coalescer.drain(t0 + Duration::from_secs(30)).is_empty());
-    let later = coalescer.drain(t0 + DEVICE_COOLDOWN);
+    assert!(coalescer
+        .drain(t0 + Duration::from_secs(30), |_| true)
+        .is_empty());
+    let later = coalescer.drain(t0 + DEVICE_COOLDOWN, |_| true);
     assert_eq!(
         later,
         vec![(
@@ -203,7 +205,9 @@ fn coalescer_caps_one_per_cooldown_and_summarises() {
         )]
     );
     // 发完清空
-    assert!(coalescer.drain(t0 + DEVICE_COOLDOWN * 3).is_empty());
+    assert!(coalescer
+        .drain(t0 + DEVICE_COOLDOWN * 3, |_| true)
+        .is_empty());
 }
 
 #[test]
@@ -218,7 +222,7 @@ fn coalescer_merges_worker_bubbles_per_master() {
         "phone",
         route(&event("w2", PushEventKind::Failed), &graph).unwrap(),
     );
-    let out = coalescer.drain(Instant::now());
+    let out = coalescer.drain(Instant::now(), |_| true);
     assert_eq!(
         out[0].1,
         Outgoing::Single(Candidate {
@@ -237,10 +241,10 @@ fn devices_are_limited_independently() {
     let mut coalescer = Coalescer::new();
     let t0 = Instant::now();
     coalescer.offer("a", own("s", PushEventKind::NeedsInput));
-    coalescer.drain(t0);
+    coalescer.drain(t0, |_| true);
     coalescer.offer("a", own("s", PushEventKind::NeedsInput));
     coalescer.offer("b", own("s", PushEventKind::NeedsInput));
-    let out = coalescer.drain(t0 + Duration::from_secs(1));
+    let out = coalescer.drain(t0 + Duration::from_secs(1), |_| true);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].0, "b");
 }
@@ -252,4 +256,69 @@ fn watch_deserializes_with_defaults() {
     assert_eq!(watch.session_ids, vec!["x".to_string()]);
     let all: PushWatch = serde_json::from_str(r#"{"scope":"all"}"#).unwrap();
     assert_eq!(all.scope, WatchScope::All);
+}
+
+#[test]
+fn blocked_chats_only_wait_for_the_short_cooldown() {
+    let mut coalescer = Coalescer::new();
+    let t0 = Instant::now();
+    let approval = |id: &str| chat(id, PushEventKind::NeedsApproval);
+    coalescer.offer("phone", own("a", PushEventKind::TurnFinished));
+    coalescer.drain(t0, |_| true);
+    coalescer.offer("phone", own("b", PushEventKind::TurnFinished));
+    coalescer.offer("phone", approval("c1"));
+    let soon = t0 + BLOCKED_CHAT_COOLDOWN - Duration::from_secs(1);
+    assert!(coalescer.drain(soon, |_| true).is_empty());
+    // 短冷却一过只放行对话，终端的继续攒
+    let t1 = t0 + BLOCKED_CHAT_COOLDOWN;
+    assert_eq!(
+        coalescer.drain(t1, |_| true),
+        vec![("phone".to_string(), Outgoing::Single(approval("c1")))]
+    );
+    // 两条对话提醒之间也隔着短冷却，期间来的合成一条
+    coalescer.offer("phone", approval("c2"));
+    coalescer.offer("phone", approval("c3"));
+    assert!(coalescer
+        .drain(t1 + Duration::from_secs(3), |_| true)
+        .is_empty());
+    assert_eq!(
+        coalescer.drain(t1 + BLOCKED_CHAT_COOLDOWN, |_| true),
+        vec![(
+            "phone".to_string(),
+            Outgoing::Summary {
+                lead: approval("c2"),
+                sessions: 2
+            }
+        )]
+    );
+    // 整体冷却从第一条算起，没被对话提醒推后
+    assert_eq!(
+        coalescer.drain(t0 + DEVICE_COOLDOWN, |_| true),
+        vec![(
+            "phone".to_string(),
+            Outgoing::Single(own("b", PushEventKind::TurnFinished))
+        )]
+    );
+}
+
+#[test]
+fn queued_waiting_alerts_are_dropped_once_handled() {
+    let mut coalescer = Coalescer::new();
+    let t0 = Instant::now();
+    coalescer.offer("phone", own("a", PushEventKind::TurnFinished));
+    coalescer.drain(t0, |_| true);
+    coalescer.offer("phone", chat("c", PushEventKind::NeedsApproval));
+    coalescer.offer("phone", own("t", PushEventKind::NeedsInput));
+    coalescer.offer("phone", own("b", PushEventKind::TurnFinished));
+    assert_eq!(
+        coalescer.drain(t0 + DEVICE_COOLDOWN, |_| false),
+        vec![(
+            "phone".to_string(),
+            Outgoing::Summary {
+                lead: own("t", PushEventKind::NeedsInput),
+                sessions: 2
+            }
+        )],
+        "only chats are re-checked; a terminal still waiting must not be lost"
+    );
 }

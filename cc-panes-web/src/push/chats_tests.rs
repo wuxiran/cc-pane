@@ -144,3 +144,19 @@ fn rows_from_older_desktops_parse_without_questions() {
     assert_eq!(rows[0].pending_permissions, 2);
     assert_eq!(rows[0].pending_questions, 0);
 }
+
+#[test]
+fn still_waiting_follows_the_latest_list() {
+    let base = Instant::now();
+    let mut tracker = ChatTracker::default();
+    assert!(!tracker.still_waiting("c"), "unknown chat");
+    for (secs, row, expected) in [
+        (0, row("generating", 1, 0), true),
+        (3, row("generating", 0, 1), true),
+        (6, row("generating", 0, 0), false),
+        (9, row("exited", 1, 0), false),
+    ] {
+        tracker.observe(base + Duration::from_secs(secs), &[row]);
+        assert_eq!(tracker.still_waiting("c"), expected, "at {secs}s");
+    }
+}

@@ -26,6 +26,9 @@ pub struct RegisterRequest {
     pub platform: String,
     pub environment: ApnsEnvironment,
     pub bundle_id: String,
+    /// App 能处理的推送种类（旧版 App 不带）。
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -99,6 +102,7 @@ pub async fn register(
         bundle_id: request.bundle_id,
         updated_at: chrono::Utc::now().to_rfc3339(),
         watch: None,
+        capabilities: clean_ids(request.capabilities),
     };
     let hint = store::token_hint(&registration.device_token);
     let hub = hub.clone();

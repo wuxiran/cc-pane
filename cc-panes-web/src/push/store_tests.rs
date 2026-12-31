@@ -9,7 +9,30 @@ fn registration(device_id: &str, token: &str) -> PushRegistration {
         bundle_id: "com.example.app".into(),
         updated_at: "2026-01-01T00:00:00Z".into(),
         watch: None,
+        capabilities: Vec::new(),
     }
+}
+
+#[test]
+fn chat_capability_defaults_to_old_app_and_follows_reregistration() {
+    let dir = std::env::temp_dir().join(format!("ccp-push-caps-{}", rand::random::<u64>()));
+    let store = PushStore::in_dir(&dir);
+    let token = "d".repeat(64);
+    // 旧版 App：没声明
+    store.upsert(registration("dev1", &token)).unwrap();
+    assert!(!PushStore::in_dir(&dir).list()[0].supports_chat());
+    // 升级后重新登记
+    store
+        .upsert(PushRegistration {
+            capabilities: vec![CAPABILITY_CHAT.into()],
+            ..registration("dev1", &token)
+        })
+        .unwrap();
+    assert!(PushStore::in_dir(&dir).list()[0].supports_chat());
+    // 降级回旧版：不沿用
+    store.upsert(registration("dev1", &token)).unwrap();
+    assert!(!store.list()[0].supports_chat());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -38,6 +61,7 @@ fn watch_is_saved_and_survives_reregistration() {
     }))
     .unwrap();
     assert!(legacy.watch.is_none());
+    assert!(!legacy.supports_chat());
     let _ = std::fs::remove_dir_all(dir);
 }
 
