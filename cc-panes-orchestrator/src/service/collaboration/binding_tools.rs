@@ -64,7 +64,12 @@ impl McpToolHandler {
         };
         info!(id = %params.id, "mcp::update_task_binding");
         let task_id = params.id.clone();
-        let metadata = match workflow_tools::merge_validated_result(
+        let explicit_review = params
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("codeReview"))
+            .is_some();
+        let mut metadata = match workflow_tools::merge_validated_result(
             &self.state.task_binding_service,
             &task_id,
             params.metadata,
@@ -74,6 +79,13 @@ impl McpToolHandler {
             Err(error) => return format!("错误: {error}"),
         };
 
+        // A workflow result can inherit existing metadata. It must never
+        // reissue an old approval for a new report revision.
+        if !explicit_review {
+            if let Some(fields) = metadata.as_mut().and_then(|m| m.as_object_mut()) {
+                fields.remove("codeReview");
+            }
+        }
         let req = UpdateTaskBindingRequest {
             title: params.title,
             role: params.role.and_then(|s| s.parse::<TaskBindingRole>().ok()),

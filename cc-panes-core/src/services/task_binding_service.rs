@@ -261,6 +261,9 @@ impl TaskBindingService {
         self.write_and_publish(|tx, publications| {
             let previous = tx.get(id)?.map(|binding| binding.report_revision);
             let binding = write_update(tx, id, &req, false)?;
+            if let Some(review) = req.metadata.as_ref().and_then(|m| m.get("codeReview")) {
+                tx.bind_review(&binding, review)?;
+            }
             publications.updated(&binding, true);
             Ok((previous, binding))
         })
