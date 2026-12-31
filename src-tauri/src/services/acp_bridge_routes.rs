@@ -101,7 +101,9 @@ async fn switch_profile(
         state
             .app
             .try_state::<Arc<super::orchestrator_service::OrchestratorService>>(),
-        state.app.try_state::<Arc<super::CCChanService>>(),
+        state
+            .app
+            .try_state::<Arc<crate::ccchan_service::CCChanService>>(),
     ) else {
         return no_window();
     };
