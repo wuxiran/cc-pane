@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalRowWithWorkspace } from "./workspaceTerminals";
 import type { TaskBinding } from "@/types";
 
@@ -39,7 +39,7 @@ vi.mock("@/hooks/useFocusTab", () => ({
 import TaskBoardView from "./TaskBoardView";
 import { useTabAttentionStore } from "@/stores/useTabAttentionStore";
 import { useStatusSinceStore } from "@/stores/useStatusSinceStore";
-import { useDialogStore, useWorkspacesStore } from "@/stores";
+import { useDialogStore, usePanesStore, useWorkspacesStore } from "@/stores";
 
 function row(
   tabId: string,
@@ -70,6 +70,8 @@ function row(
 }
 
 describe("TaskBoardView", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   beforeEach(() => {
     rows.length = 0;
     bindings.length = 0;
@@ -82,6 +84,38 @@ describe("TaskBoardView", () => {
   it("无任务时显示空态", () => {
     render(<TaskBoardView active />);
     expect(screen.getByText("sidebar:taskBoard.empty")).toBeInTheDocument();
+  });
+
+  it("显示恢复受阻原因，点击后选中受阻分屏", () => {
+    rows.push(row("blocked", null, { restoreIssue: {
+      terminalPaneId: "blocked-leaf", reason: "claim-conflict",
+    } }));
+    focusTab.mockReturnValue(true);
+    const activate = vi.spyOn(usePanesStore.getState(), "setActiveTerminalPane").mockImplementation(() => {});
+    render(<TaskBoardView active />);
+
+    expect(screen.getByText("sidebar:taskBoard.kind.blocked")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /title-blocked/ })).toHaveAttribute(
+      "title", expect.stringContaining("panes:restoreBlocked.claim-conflict"),
+    );
+    expect(screen.queryByRole("button", { name: "taskBoard.markViewedFor" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /title-blocked/ }));
+
+    expect(focusTab).toHaveBeenCalledWith("blocked");
+    expect(activate).toHaveBeenCalledWith("blocked", "blocked-leaf");
+  });
+
+  it("标签已消失时不会错误选中分屏", () => {
+    rows.push(row("blocked", null, { restoreIssue: {
+      terminalPaneId: "blocked-leaf", reason: "claim-conflict",
+    } }));
+    focusTab.mockReturnValue(false);
+    const activate = vi.spyOn(usePanesStore.getState(), "setActiveTerminalPane").mockImplementation(() => {});
+    render(<TaskBoardView active />);
+
+    fireEvent.click(screen.getByRole("button", { name: /title-blocked/ }));
+
+    expect(activate).not.toHaveBeenCalled();
   });
 
   it("按三段分组，已结束默认折叠，点击卡片聚焦标签", () => {

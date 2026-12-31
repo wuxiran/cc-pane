@@ -56,6 +56,7 @@ const NO_CHAT_TABS: { id: string; agentEngineId?: string }[] = [];
 
 /** 「等你处理」三种的图标外观；其余按实时状态画（与工作空间树一致）。 */
 const NEEDS_YOU_APPEARANCE: Partial<Record<TaskKind, StatusGlyphAppearance>> = {
+  blocked: { colorToken: "var(--app-status-warning)", shape: "triangle", filled: true },
   error: { colorToken: "var(--app-status-danger)", shape: "triangle", filled: true },
   waiting: { colorToken: "var(--app-status-warning)", shape: "diamond", filled: true },
   done: { colorToken: "var(--app-status-success)", shape: "circle", filled: true },
@@ -109,7 +110,7 @@ interface TaskBoardViewProps {
 }
 
 export default function TaskBoardView({ active }: TaskBoardViewProps) {
-  const { t } = useTranslation(["sidebar", "dialogs"]);
+  const { t } = useTranslation(["sidebar", "dialogs", "panes"]);
   const layouts = usePanesStore((s) => (active ? s.layouts : null));
   const rootPane = usePanesStore((s) => (active ? s.rootPane : null));
   const currentLayoutId = usePanesStore((s) => s.currentLayoutId);
@@ -186,7 +187,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
       );
     }
     let statusLabel: string;
-    if (item.taskKind === "error" || item.taskKind === "waiting" || item.taskKind === "done") {
+    if (item.taskKind in NEEDS_YOU_APPEARANCE) {
       statusLabel = t(`sidebar:taskBoard.kind.${item.taskKind}` as never);
     } else {
       const key = statusLabelKey(item.status);
@@ -199,6 +200,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
       item.sessionTitle && !item.titleRenamed && item.firstPrompt !== name ? item.firstPrompt : null,
       name !== item.title ? item.title : null,
       item.taskKind === "working" ? item.toolName : null,
+      item.restoreIssue ? t(`panes:restoreBlocked.${item.restoreIssue.reason}`) : null,
     ].filter(Boolean).join("\n");
     const completionAt = item.taskKind === "done" ? attention[item.tabId]?.at : undefined;
     const launchRecord = item.projectPath ? latestLaunchFor(records, item.projectPath) : null;
@@ -251,7 +253,11 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
             data-kind={item.kind}
             data-task-kind={item.taskKind}
             className={item.taskKind === "settled" ? "opacity-70" : undefined}
-            onClick={() => focusTab(asTabId(item.tabId), { focusContent: true })}
+            onClick={() => {
+              if (focusTab(asTabId(item.tabId), { focusContent: true }) && item.restoreIssue) {
+                usePanesStore.getState().setActiveTerminalPane(item.tabId, item.restoreIssue.terminalPaneId);
+              }
+            }}
           />
           {completionAt !== undefined && (
             <TaskCompletionButton tabId={item.tabId} title={name} completedAt={completionAt} />

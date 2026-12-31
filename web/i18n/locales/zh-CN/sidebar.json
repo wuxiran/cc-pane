@@ -536,6 +536,7 @@
   "taskBoard.allClear": "没有待处理的任务",
   "taskBoard.empty": "暂无运行中的任务",
   "taskBoard.kind.error": "出错",
+  "taskBoard.kind.blocked": "恢复受阻",
   "taskBoard.kind.waiting": "等待输入",
   "taskBoard.kind.done": "完成待查看",
   "taskBoard.markViewed": "已查看",

@@ -11,7 +11,7 @@ import { isBusyStatus } from "@/types";
 import type { AttentionEntry } from "@/stores/useTabAttentionStore";
 import type { TerminalRowWithWorkspace } from "./workspaceTerminals";
 
-export type TaskKind = "error" | "waiting" | "done" | "working" | "settled";
+export type TaskKind = "blocked" | "error" | "waiting" | "done" | "working" | "settled";
 
 export interface TaskItem extends TerminalRowWithWorkspace {
   /** 任务分类（不与行自身的 kind = terminal/agent-chat 混淆） */
@@ -30,6 +30,7 @@ export function classifyTask(
   row: TerminalRowWithWorkspace,
   attention: AttentionEntry | undefined,
 ): TaskKind {
+  if (row.restoreIssue) return "blocked";
   if (row.status === "error") return "error";
   if (row.status === "waitingInput") return "waiting";
   if (isBusyStatus(row.status)) return "working";
@@ -45,6 +46,7 @@ function sinceOf(
   attention: AttentionEntry | undefined,
   since: Readonly<Record<string, number>>,
 ): number | null {
+  if (kind === "blocked") return null;
   // 「完成」的时刻就是打标时刻；之后 idle 的起点与之相同或更早，取标记更准
   if (kind === "done") return attention?.at ?? null;
   const statusSince = row.primarySessionId ? since[row.primarySessionId] : undefined;

@@ -536,6 +536,7 @@
   "taskBoard.allClear": "Nothing waiting on you",
   "taskBoard.empty": "No running tasks",
   "taskBoard.kind.error": "Error",
+  "taskBoard.kind.blocked": "Restore blocked",
   "taskBoard.kind.waiting": "Input",
   "taskBoard.kind.done": "Done · unread",
   "taskBoard.markViewed": "Mark viewed",
