@@ -63,6 +63,7 @@ pub mod launch_runtime;
 pub mod launch_service;
 #[path = "service/session/launch_spec.rs"]
 pub mod launch_spec;
+mod leader_guard;
 #[path = "service/admin/mcp_config_tools.rs"]
 pub mod mcp_config_tools;
 #[path = "service/mcp/handler.rs"]

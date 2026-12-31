@@ -53,6 +53,10 @@ pub struct TaskBindingService {
 pub type TerminalObserver = Arc<dyn Fn(&TaskBinding) + Send + Sync>;
 
 impl TaskBindingService {
+    pub fn read_only_leader(&self, session: &str) -> Result<Option<String>, String> {
+        self.repo.read_only_leader(session)
+    }
+
     pub fn deliveries(&self) -> crate::repository::DeliveryStore<'_> {
         self.repo.deliveries()
     }

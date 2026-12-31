@@ -97,6 +97,10 @@ fn unattended_permission_request_hook_is_registered_synchronously() {
         &fs::read_to_string(project_path.join(".claude/settings.local.json")).unwrap(),
     )
     .unwrap();
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][0]["hooks"][0]["async"],
+        false
+    );
     let hook = &settings["hooks"]["PermissionRequest"][0]["hooks"][0];
     assert_eq!(hook["async"], false);
     // 临时目录带 `~` 等字符时（Windows CI 的 `RUNNER~1`）子命令在 `args` 里

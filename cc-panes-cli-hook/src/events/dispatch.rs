@@ -69,7 +69,7 @@ pub fn emit_terminal_sequence(event_name: &str) {
 }
 
 /// 在已读到 stdin 原文的情况下上报。失败不抛错，只打日志。
-pub fn report_with_payload(event_name: &str, raw_stdin: &str) {
+pub fn report_with_payload(event_name: &str, raw_stdin: &str) -> bool {
     let payload: serde_json::Value =
         serde_json::from_str(raw_stdin).unwrap_or(serde_json::Value::Null);
 
@@ -80,7 +80,7 @@ pub fn report_with_payload(event_name: &str, raw_stdin: &str) {
                 "[cc-panes-cli-hook] {}: CC_PANES_PTY_SESSION_ID missing, skip state machine report",
                 event_name
             );
-            return;
+            return false;
         }
     };
 
@@ -91,7 +91,7 @@ pub fn report_with_payload(event_name: &str, raw_stdin: &str) {
                 "[cc-panes-cli-hook] {}: api endpoint unavailable: {}",
                 event_name, err
             );
-            return;
+            return false;
         }
     };
 
@@ -103,7 +103,13 @@ pub fn report_with_payload(event_name: &str, raw_stdin: &str) {
     });
 
     match post_json(&endpoint, "/api/hook-event", &body) {
-        Ok(_) => {
+        Ok(response) => {
+            if event_name == "tool-before"
+                && serde_json::from_str::<serde_json::Value>(&response)
+                    .is_ok_and(|v| v["denyReadOnlyLeader"] == true)
+            {
+                return true;
+            }
             eprintln!(
                 "[cc-panes-cli-hook] {}: reported to state machine (session={})",
                 event_name, pty_session_id
@@ -116,4 +122,5 @@ pub fn report_with_payload(event_name: &str, raw_stdin: &str) {
             );
         }
     }
+    false
 }
