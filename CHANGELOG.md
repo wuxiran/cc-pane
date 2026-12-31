@@ -41,7 +41,7 @@
 - Phone: session lists show the last message you sent to each session under its title, and search finds it. Titles stay as they are. Works for Claude, Codex and Grok terminals and for Agent Chats; other sessions keep their previous subtitle. Requires this version on the computer.
 - Phone: "All history" now lists Agent Chats along with terminal sessions, and its filter can show only one or the other. Open sessions have the same swipe and long-press actions as the Sessions page, plus Favorite; swipe left on an ended session to resume it.
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
-- Team work: directives, worker reports and tab messages waiting for a busy session are saved and survive a restart. If the receiving session has ended they are paused, not dropped or sent to a replacement session; you decide to retry or discard them with `delivery_queue`.
+- Team work: directives, worker reports and tab messages waiting for a busy session are saved and survive a restart. If the receiving session has ended they are paused instead of dropped, and you decide to retry or discard them with `delivery_queue`. A tab message still goes to the tab's new session when the tab already has one.
 - Claude's PreToolUse hook now waits for CC-Panes to answer (up to 0.75 s) so a read-only leader can be refused before the tool runs.
 
 ### Fixed

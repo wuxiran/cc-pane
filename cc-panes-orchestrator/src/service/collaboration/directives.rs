@@ -483,7 +483,8 @@ async fn flush_pending_directives_locked(runtime: CollabCtx, target_session_id: 
         take_pending_directives(&mut map, &target_session_id, std::time::Instant::now())
     };
     record_discarded_directives(&runtime, batch.discarded);
-    for directive in batch.directives {
+    let mut directives = batch.directives.into_iter();
+    while let Some(directive) = directives.next() {
         let id = directive.id.clone();
         let is_tab_message = directive.kind == DirectiveKind::TabMessage;
         let retained = is_tab_message.then(|| directive.clone());
@@ -502,6 +503,12 @@ async fn flush_pending_directives_locked(runtime: CollabCtx, target_session_id: 
                 if live && is_tab_message {
                     delivery::finish(&runtime, &id);
                 } else if delivery::pause(&runtime, &target_session_id, "directive") {
+                    // 本条和余下批次里的 tab 消息：tab 有新会话就转投，否则留在暂停项里
+                    for item in retained.into_iter().chain(directives.by_ref()) {
+                        if item.tab_route.is_some() {
+                            tab_message_recovery::spawn_paused_tab_message_recovery(&runtime, item);
+                        }
+                    }
                     break;
                 }
             }
@@ -531,12 +538,7 @@ pub fn discard_target_directives(
             let paused = map.remove(target_session_id).unwrap_or_default();
             drop(map);
             for item in paused.into_iter().filter(|item| item.tab_route.is_some()) {
-                tab_message_recovery::spawn_tab_message_recovery(
-                    runtime,
-                    item,
-                    "目标不可用，投递已暂停，等待用户决定".to_owned(),
-                    false,
-                );
+                tab_message_recovery::spawn_paused_tab_message_recovery(runtime, item);
             }
             return;
         }

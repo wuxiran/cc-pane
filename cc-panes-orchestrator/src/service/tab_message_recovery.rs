@@ -1,6 +1,7 @@
 //! message_tab 未送达补救：排队的 tab 消息不能静默丢失。
 //!
-//! 持久队列的目标终止时，暂停并通知发送方。只有用户重试才按 tab_id 重新寻址。
+//! 持久队列的目标终止时投递先暂停。该 tab 已经有新会话（恢复后的会话带同一个
+//! originTabId）就结掉暂停项、转投过去；没有新会话才保持暂停并通知发送方，等用户重试。
 //! 活目标的 PTY 写入失败时仍可转投，TTL 过期和溢出只给回执。
 //! 回执本身失败不再回执，避免来回弹。
 use super::*;
@@ -38,6 +39,38 @@ pub fn spawn_tab_message_recovery(
             "tab message undeliverable and no async runtime to recover it; dropped"
         ),
     }
+}
+
+/// 目标终止、投递已暂停的 tab 消息：tab 有新会话就转投，否则保持暂停并通知发送方。
+pub fn spawn_paused_tab_message_recovery(runtime: &CollabCtx, directive: PendingDirective) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        warn!(directive_id = %directive.id, "paused tab message kept; no async runtime to reroute it");
+        return;
+    };
+    let runtime = runtime.clone();
+    handle.spawn(async move {
+        let reroutable = match &directive.tab_route {
+            Some(route) => {
+                reroute_session(&runtime, &route.tab_id, &directive.worker_session_id)
+                    .await
+                    .is_ok()
+                    && matches!(
+                        runtime
+                            .task_binding_service
+                            .deliveries()
+                            .finish(&directive.id, "paused"),
+                        Ok(true)
+                    )
+            }
+            None => false,
+        };
+        let reason = if reroutable {
+            "目标会话已终止"
+        } else {
+            "目标不可用，投递已暂停，等待用户决定"
+        };
+        recover_undelivered_tab_message(runtime, directive, reason.to_owned(), reroutable).await;
+    });
 }
 
 async fn adoption_snapshot(runtime: &CollabCtx) -> Option<TerminalAdoptionSnapshot> {

@@ -466,6 +466,34 @@ fn tab_messages_cannot_evict_leader_directives_on_overflow() {
 }
 
 #[tokio::test]
+async fn queued_tab_message_reroutes_to_the_tabs_new_session_when_target_terminates() {
+    let backend = Arc::new(DirectiveTestBackend::default());
+    backend.set_status("pty-old", SessionStatus::Thinking);
+    let runtime = directive_test_runtime(backend.clone(), directive_test_service());
+    let directive = queued_tab_message("pty-old", "tab-target", "继续");
+    assert!(matches!(
+        dispatch_directive(runtime.clone(), directive, DirectiveDeliverySource::Initial).await,
+        DirectiveAttempt::Queued
+    ));
+
+    // 旧会话终止，同一 tab 已经恢复出新会话：不用人管，直接转投
+    backend.set_status("pty-old", SessionStatus::Exited);
+    backend.set_status("pty-new", SessionStatus::Idle);
+    backend.set_provenance(tab_provenance_with("pty-new", "tab-target", "leaf-1", "claude", 5));
+    discard_target_directives(&runtime, "pty-old", "worker session terminated");
+
+    let submits = wait_for_submits(&backend, 1).await;
+    assert_eq!(
+        submits,
+        [("pty-new".to_string(), "[来自 sender · tabId=tab-sender] 继续".to_string())]
+    );
+    let deliveries = runtime.task_binding_service.deliveries();
+    assert!(deliveries.list("paused").unwrap().is_empty());
+    assert!(deliveries.list("queued").unwrap().is_empty());
+    assert!(runtime.pending_directives.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn queued_tab_message_reroutes_to_the_tabs_new_session_on_explicit_retry() {
     let backend = Arc::new(DirectiveTestBackend::default());
     backend.set_status("pty-old", SessionStatus::Thinking);
@@ -477,15 +505,17 @@ async fn queued_tab_message_reroutes_to_the_tabs_new_session_on_explicit_retry()
         DirectiveAttempt::Queued
     ));
 
-    // 旧会话终止，同一 tab 恢复出新会话
+    // 旧会话终止时 tab 还没有新会话：留在暂停项里
     backend.set_status("pty-old", SessionStatus::Exited);
-    backend.set_status("pty-new", SessionStatus::Idle);
-    backend.set_provenance(tab_provenance_with("pty-new", "tab-target", "leaf-1", "claude", 5));
     discard_target_directives(&runtime, "pty-old", "worker session terminated");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let mut rows = runtime.task_binding_service.deliveries().list("paused").unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, directive_id);
     assert!(backend.submits().is_empty());
+    // 之后同一 tab 恢复出新会话，用户重试
+    backend.set_status("pty-new", SessionStatus::Idle);
+    backend.set_provenance(tab_provenance_with("pty-new", "tab-target", "leaf-1", "claude", 5));
     cc_panes_orchestrator::service::delivery::retry(runtime.clone(), rows.remove(0)).await.unwrap();
     assert!(runtime.task_binding_service.deliveries().list("paused").unwrap().is_empty());
 
