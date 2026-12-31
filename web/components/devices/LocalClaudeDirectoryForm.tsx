@@ -9,12 +9,12 @@ import { LocalClaudeMenuItems } from "./LocalClaudeMenu";
 import type { useDeviceSessionActions } from "./RemoteWorkspaceRows";
 
 /** 对方的 CC-Panes 没开时看不到工作空间列表，但 SSH 通就能直接填目录打开。 */
-export function LocalClaudeDirectoryForm({ machine, actions }: {
-  machine: SshMachine;
+export function LocalClaudeDirectoryForm({ machines, actions }: {
+  machines: SshMachine[];
   actions: ReturnType<typeof useDeviceSessionActions>;
 }) {
   const { t } = useTranslation("sidebar");
-  const [path, setPath] = useState(machine.defaultPath ?? "");
+  const [path, setPath] = useState((machines.length === 1 && machines[0].defaultPath) || "");
   const busy = actions.busy !== null;
   return (
     <div className="flex flex-col gap-1.5 px-2 pt-1 pb-2">
@@ -30,7 +30,8 @@ export function LocalClaudeDirectoryForm({ machine, actions }: {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="max-w-72">
-            <LocalClaudeMenuItems kind="dropdown" onLaunch={(launch) => void actions.launchLocalClaude(path.trim(), launch)} />
+            <LocalClaudeMenuItems kind="dropdown" machines={machines}
+              onLaunch={(machineId, launch) => void actions.launchLocalClaude(machineId, path.trim(), launch)} />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
