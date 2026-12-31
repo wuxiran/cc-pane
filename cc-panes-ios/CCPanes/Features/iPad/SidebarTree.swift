@@ -19,6 +19,8 @@ struct SidebarRow: Identifiable, Equatable {
     var items: [DeckItem]
     var primary: DeckItem
     var title: String
+    /// 你最后说的话（「你：…」，取点按会打开的那个会话）。
+    var lastPrompt: String?
     var projectName: String
     var projectPath: String?
     var status: DesktopStatus?
@@ -178,6 +180,7 @@ extension SidebarTree {
                                  projectName: chat.cwd.map(pathBasename) ?? "", projectPath: chat.cwd,
                                  status: chatStatus(mirror), engines: SidebarText.engineSequence([chat.engineId]),
                                  lastActivity: dateFromMillis(chat.updatedAt))
+            row.lastPrompt = LastPrompt.line(chat.lastPrompt, title: row.title)
             row.workspaceId = resolveWorkspace(name: nil, path: chat.cwd, in: workspaces)
             rows.append(row)
         }
@@ -210,6 +213,7 @@ extension SidebarTree {
         let activity = dateFromMillis(card.info.lastOutputAt) ?? label.flatMap { dateFromMillis($0.mtimeMs) }
         return SidebarRow(id: card.tab?.tabId ?? card.sessionId, kind: card.isAgentChat ? .agentChat : .terminal,
                           items: [item], primary: item, title: title,
+                          lastPrompt: LastPrompt.line(card.info.lastPrompt, title: title),
                           projectName: card.projectPath.map(pathBasename) ?? card.projectName ?? "",
                           projectPath: card.projectPath, status: status, toolName: card.info.currentToolName,
                           engines: SidebarText.engineSequence([card.cliTool ?? label?.cliTool]),
@@ -222,7 +226,10 @@ extension SidebarTree {
         var row = row
         let item = card.deckItem(computerId: computerId)
         row.items.append(item)
-        if card.isActiveLeaf { row.primary = item }
+        if card.isActiveLeaf {
+            row.primary = item
+            row.lastPrompt = LastPrompt.line(card.info.lastPrompt, title: row.title)
+        }
         let status = DesktopStatus(raw: card.info.status, exited: card.info.exited)
         if let status, row.status.map({ status.severity < $0.severity }) ?? true {
             row.status = status

@@ -28,6 +28,7 @@
 - On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
 - The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
 - Phone: the home screen is now one Sessions list with terminals, Agent Chats and history, grouped into needs you, teams, finished, active and recent. A session that dispatches work (the leader) has a crown and a fixed place under Teams with its workers folded beneath it, and the crown button in a worker's terminal takes you back to the leader. Contacts and settings moved to Me, and desktop layouts became a filter.
+- Phone: session lists show the last message you sent to each session under its title, and search finds it. Titles stay as they are. Works for Claude, Codex and Grok terminals and for Agent Chats; other sessions keep their previous subtitle. Requires this version on the computer.
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed

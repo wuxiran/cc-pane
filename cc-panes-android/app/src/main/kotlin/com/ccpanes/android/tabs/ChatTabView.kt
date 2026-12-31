@@ -354,7 +354,7 @@ fun EngineIcon(engineId: String, modifier: Modifier = Modifier, size: Dp = 40.dp
     CLIGlyph(engineId, modifier, size = size)
 }
 
-/** 活对话行：引擎图标（带相位点）+ 标题 / 时间 + 来源 · 引擎 · 目录 + 待审批 / 生成中。 */
+/** 活对话行：引擎图标（带相位点）+ 标题 / 时间 + 你最后说的话 + 来源 · 引擎 · 目录 + 待审批 / 生成中。 */
 @Composable
 fun ChatSummaryRow(
     chat: AcpChatSummary,
@@ -398,6 +398,9 @@ fun ChatSummaryRow(
                 shortRelative(dateFromMillis(chat.updatedAt))?.let {
                     Text(it, color = DK.colors.secondary, style = IosText.caption, maxLines = 1, softWrap = false)
                 }
+            }
+            chat.lastPromptLine?.let {
+                Text(it, color = DK.colors.secondary, style = IosText.footnote, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (computer != null) ComputerChip(computer)

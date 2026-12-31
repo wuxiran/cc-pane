@@ -148,6 +148,12 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
 PgUp / PgDn、⌥← ⌥→ 跳词、⌃← ⌃→、⌦、⌥⌫）、F1–F12、符号。长按（或「编辑」）把键固定到主按键栏（UserDefaults，最多 12 个）。
 UI 测试：`CCPanesUITests/MoreKeysUITests`（演示模式）。
 
+## 会话列表的副标题
+
+标题下面一行显示你最后发给这个会话的话（「你：…」，`LastPrompt`；首页、布局 / 对话 / 工作区列表、iPad 侧栏共用），搜索也查它。
+数据是 `/api/sessions` 与 `/api/acp/chats` 的 `lastPrompt`；旧版电脑端没有、CLI 不支持、或和标题相同时，照旧显示原来的副标题。
+已知是 worker 的会话不显示：它收到的话是 leader 派的。
+
 ## 标签定时任务（docs/127）
 
 给某个终端标签 / Agent 对话挂定时：到点把一句话发进去，普通 shell 里就是执行这条命令。

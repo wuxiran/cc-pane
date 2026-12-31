@@ -32,11 +32,16 @@ data class AcpChatSummary(
     val pendingPermissions: Int? = null,
     /** Bot 对话（`chatId = bot-{id}`）对应的 Bot id。 */
     val botId: String? = null,
+    /** 用户最后发的一句话（旧版电脑端没有）。 */
+    val lastPrompt: String? = null,
 ) {
     val id: String get() = chatId
     val isMobile: Boolean get() = origin == "mobile"
     val isBot: Boolean get() = origin == "bot" || botId != null || chatId.startsWith("bot-")
     val displayTitle: String get() = nonEmpty(title) ?: cwd?.let(::pathBasename) ?: chatId
+
+    /** 副标题「你：…」。 */
+    val lastPromptLine: String? get() = LastPrompt.line(lastPrompt, displayTitle)
 }
 
 /** 会话进程相位（Rust AcpChatPhase）。未知值保留原文。 */

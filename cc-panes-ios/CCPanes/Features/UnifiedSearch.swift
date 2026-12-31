@@ -113,7 +113,7 @@ enum UnifiedSearch {
         for computer in corpus.computers {
             let tag = computer.tag
             chatHits += computer.chats.compactMap { chat in
-                score(tokens, primary: chat.displayTitle, secondary: [chat.cwd, chat.engineId, tag.name])
+                score(tokens, primary: chat.displayTitle, secondary: [chat.cwd, chat.engineId, chat.lastPrompt, tag.name])
                     .map { ($0, .chat(chat, tag)) }
             }
             let live = Set(computer.chats.compactMap(\.acpSessionId))
@@ -133,7 +133,8 @@ enum UnifiedSearch {
             terminalHits += computer.mirror.flatMap { group in
                 group.cards.filter { !($0.isAgentChat && liveChatIds.contains($0.sessionId)) }.compactMap { card -> (Int, Hit)? in
                     score(tokens, primary: card.displayTitle,
-                          secondary: [card.projectName, card.cliTool, card.projectPath, group.title, tag.name])
+                          secondary: [card.projectName, card.cliTool, card.projectPath, card.info.lastPrompt,
+                                      group.title, tag.name])
                         .map { ($0, .terminal(card, group: group.title, tag)) }
                 }
             }

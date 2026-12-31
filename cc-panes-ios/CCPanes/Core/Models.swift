@@ -23,6 +23,8 @@ struct SessionInfo: Decodable, Identifiable, Sendable, Hashable {
     var currentToolName: String?
     var currentToolSummary: String?
     var runtimeKind: String?
+    /// 用户最后发给它的一句话（旧版电脑端没有）。
+    var lastPrompt: String?
 
     var id: String { sessionId }
     var exited: Bool { exitCode != nil || status == "exited" }

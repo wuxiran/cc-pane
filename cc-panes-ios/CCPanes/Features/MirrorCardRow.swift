@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 会话卡：CLI 徽标 + 标题 + 相位胶囊；元信息「窗格 N · 项目 · 工具 · 时间」；降噪后的最近输出。
+/// 会话卡：CLI 徽标 + 标题 + 相位胶囊；你最后说的话；元信息「窗格 N · 项目 · 工具 · 时间」；降噪后的最近输出。
 /// 等待输入的卡加橙色描边，已退出的卡降低不透明度；做完未读在标题前加蓝点，置顶标图钉。
 struct MirrorCardRow: View {
     let card: MirrorCard
@@ -40,6 +40,10 @@ struct MirrorCardRow: View {
                                 .accessibilityLabel("已置顶")
                         }
                         TabScheduleMark(count: schedules)
+                    }
+                    // worker 收到的话是 master 派的，不当成你说的
+                    if masterTitle == nil, let prompt = card.lastPromptLine {
+                        Text(prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                     }
                     HStack(spacing: 4) {
                         if syncedAt != nil, !offline {

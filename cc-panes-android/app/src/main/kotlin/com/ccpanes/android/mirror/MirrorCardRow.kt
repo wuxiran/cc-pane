@@ -42,7 +42,7 @@ import com.ccpanes.core.nonEmpty
 import com.ccpanes.core.shortRelative
 
 /**
- * 会话卡：CLI 徽标 + 标题 + 相位胶囊；元信息「项目 · 工具 · 时间」；降噪后的最近输出。
+ * 会话卡：CLI 徽标 + 标题 + 相位胶囊；你最后说的话；元信息「项目 · 工具 · 时间」；降噪后的最近输出。
  * 等待输入的卡加橙色描边，已退出的卡降低不透明度。`scheduled` = 有还会触发的定时，标一个小时钟。
  */
 @Composable
@@ -63,6 +63,9 @@ fun MirrorCardRow(card: MirrorCard, preview: String?, modifier: Modifier = Modif
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(card.displayTitle, style = IosText.headline, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                card.lastPromptLine?.let {
+                    Text(it, color = DK.colors.secondary, style = IosText.footnote, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Text(
                     mirrorCardMeta(card), color = DK.colors.secondary, style = IosText.caption,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,

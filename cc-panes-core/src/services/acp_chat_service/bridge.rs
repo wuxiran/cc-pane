@@ -74,6 +74,9 @@ pub struct AcpLiveChat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
     pub updated_at: i64,
+    /// 用户最后说的一句话（截断；不知道就省略）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<String>,
 }
 
 struct LiveRow {
@@ -141,7 +144,9 @@ impl AcpChatService {
             .strip_prefix(BOT_CHAT_PREFIX)
             .map(str::to_string);
         let status = goal::shown_phase(&snapshot);
+        let last_prompt = self.event_tap.hub().last_prompt(&snapshot.chat_id);
         AcpLiveChat {
+            last_prompt,
             origin,
             bot_id,
             last_seq: info.map_or(0, |info| info.last_seq),

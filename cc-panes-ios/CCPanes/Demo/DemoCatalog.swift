@@ -29,23 +29,24 @@ enum DemoCatalog {
         var recording: String
         /// CLI 对话 id（「继续」列表 / 收藏用同一个）。
         var resumeId: String?
+        var lastPrompt: String? = nil
     }
 
     static let sessions: [Session] = [
         Session(id: "d-api", tabId: "t-api", title: "api-server (Claude)", project: "api-server", workspace: "产品主线",
                 cliTool: "claude", status: "idle", agoSeconds: 95, recording: "claude-api",
-                resumeId: "3f9c1e2a-5b7d-4c8e-9a01-2d3e4f5a6b7c"),
+                resumeId: "3f9c1e2a-5b7d-4c8e-9a01-2d3e4f5a6b7c", lastPrompt: "超限返回 429，\n顺便补上测试"),
         Session(id: "d-web", tabId: "t-web", title: "web-dashboard (Codex)", project: "web-dashboard", workspace: "产品主线",
                 cliTool: "codex", status: "toolRunning", agoSeconds: 2, toolName: "Bash", recording: "codex-web",
-                resumeId: "0c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5"),
+                resumeId: "0c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5", lastPrompt: "图表改成按周汇总"),
         Session(id: "d-ios", tabId: "t-ios", title: "ios-app (Claude)", project: "ios-app", workspace: "产品主线",
                 cliTool: "claude", status: "waitingInput", agoSeconds: 40, recording: "claude-permission",
-                resumeId: "8a7b6c5d-4e3f-4a1b-9c8d-7e6f5a4b3c2d"),
+                resumeId: "8a7b6c5d-4e3f-4a1b-9c8d-7e6f5a4b3c2d", lastPrompt: "倒计时结束后自动重试"),
         Session(id: "d-shell", tabId: "t-shell", title: "Terminal", project: "api-server", workspace: "基础设施",
                 cliTool: nil, status: "idle", agoSeconds: 600, recording: "shell"),
         Session(id: "d-docs", tabId: "t-docs", title: "docs-site (Claude)", project: "docs-site", workspace: "基础设施",
                 cliTool: "claude", status: "thinking", agoSeconds: 4, recording: "claude-docs",
-                resumeId: "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9"),
+                resumeId: "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9", lastPrompt: "迁移表格按端点分组"),
     ]
 
     static func session(_ id: String) -> Session? { sessions.first { $0.id == id } }

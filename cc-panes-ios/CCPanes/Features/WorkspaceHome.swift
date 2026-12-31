@@ -20,6 +20,9 @@ struct SessionRow: Identifiable, Equatable {
         return first == title ? "" : first
     }
 
+    /// 副标题：还在跑的会话优先显示你最后说的话。
+    var subtitle: String { LastPrompt.line(live?.info.lastPrompt, title: title) ?? summary }
+
     /// 能直接续接的 CLI（启动接口只认 claude / codex）。
     var resumableTool: CliTool? {
         CliTool(rawValue: entry.cliTool).flatMap { $0 == .none ? nil : $0 }
@@ -144,7 +147,7 @@ enum WorkspaceHome {
     /// query 已经过 `normalizedQuery`；空串匹配一切。
     static func matches(_ row: SessionRow, _ query: String) -> Bool {
         query.isEmpty || contains(row.title, query) || contains(row.entry.lastSummary, query)
-            || contains(row.entry.firstPrompt, query) || contains(row.place, query)
+            || contains(row.entry.firstPrompt, query) || contains(row.live?.info.lastPrompt, query) || contains(row.place, query)
     }
 
     static func matches(_ project: WorkspaceProject, _ query: String) -> Bool {

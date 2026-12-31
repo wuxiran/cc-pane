@@ -375,6 +375,64 @@ fn update_last_prompt_by_pty_session_id_matches_and_misses() {
 }
 
 #[test]
+fn last_prompts_are_read_for_many_sessions_and_only_hold_user_words() {
+    let svc = service();
+    for (launch, pty) in [("l1", "pty-1"), ("l2", "pty-2"), ("l3", "pty-3")] {
+        svc.add_with_pty_session(
+            launch,
+            "proj",
+            "/tmp/proj",
+            pty,
+            "claude",
+            "local",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("add ok");
+    }
+    let set = |pty: &str, text: &str| svc.update_last_prompt_by_pty_session_id(pty, text);
+    assert!(set("pty-1", "修登录").expect("ok").is_some());
+    // worker 上报不覆盖用户的话
+    assert!(set("pty-1", "[worker-report] id=1 status=completed")
+        .expect("ok")
+        .is_none());
+    set("pty-2", &"长".repeat(300)).expect("ok");
+
+    let ids = ["pty-1", "pty-2", "pty-3", "ghost"].map(str::to_string);
+    let prompts = svc.last_prompts_by_pty_session_ids(&ids).expect("read ok");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts["pty-1"], "修登录");
+    assert_eq!(prompts["pty-2"].chars().count(), 200);
+    assert!(svc
+        .last_prompts_by_pty_session_ids(&[])
+        .expect("read ok")
+        .is_empty());
+}
+
+/// 旧版本已经存进去的代发消息，读的时候也不给。
+#[test]
+fn stored_app_messages_are_not_reported_as_the_last_prompt() {
+    let svc = service();
+    let id = add_record(&svc, "p1", "/tmp/proj");
+    svc.bind_pty_session("p1", "pty-1", "claude", None, None, None)
+        .expect("bind ok");
+    svc.update_last_prompt(id, "[worker-report] id=1")
+        .expect("update ok");
+    let prompts = svc
+        .last_prompts_by_pty_session_ids(&["pty-1".to_string()])
+        .expect("read ok");
+    assert!(prompts.is_empty());
+}
+
+#[test]
 fn update_last_prompt_by_id() {
     let svc = service();
     let id = add_record(&svc, "p1", "/tmp/proj");

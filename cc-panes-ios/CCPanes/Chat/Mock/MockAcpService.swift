@@ -54,11 +54,12 @@ actor MockAcpService: AcpService {
         chats[DemoCatalog.liveChatId] = Chat(summary: AcpChatSummary(
             chatId: DemoCatalog.liveChatId, engineId: "claude", cwd: DemoCatalog.path("ios-app"),
             title: "给 OutputSequencer 补 reset 测试", acpSessionId: "acp-demo-live", status: "generating", lastSeq: 0,
-            origin: "desktop", updatedAt: now - 20_000, pendingPermissions: 1))
+            origin: "desktop", updatedAt: now - 20_000, pendingPermissions: 1,
+            lastPrompt: "reset 之后序号要从头开始，也测一下"))
         chats[DemoCatalog.doneChatId] = Chat(summary: AcpChatSummary(
             chatId: DemoCatalog.doneChatId, engineId: "codex", cwd: DemoCatalog.path("ios-app"),
             title: "复查 OutputSequencer 的测试", acpSessionId: "acp-demo-review", status: "ready", lastSeq: 0,
-            origin: "desktop", updatedAt: now - 900_000), instant: true)
+            origin: "desktop", updatedAt: now - 900_000, lastPrompt: "有没有漏掉的边界情况？"), instant: true)
         return chats
     }
 

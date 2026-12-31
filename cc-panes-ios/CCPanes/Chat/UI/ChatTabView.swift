@@ -332,6 +332,9 @@ struct ChatSummaryRow: View {
                         Text(ago).font(.caption).foregroundStyle(.secondary).fixedSize()
                     }
                 }
+                if let prompt = chat.lastPromptLine {
+                    Text(prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
                 HStack(spacing: 5) {
                     if let computer { ComputerChip(name: computer) }
                     Image(systemName: originSymbol).imageScale(.small)

@@ -536,8 +536,8 @@ struct SessionRowView: View {
                         .foregroundStyle(phase.map(\.color) ?? Color.secondary)
                 }
             }
-            if !row.summary.isEmpty {
-                Text(row.summary).font(.footnote).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 16)
+            if !row.subtitle.isEmpty {
+                Text(row.subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 16)
             }
             Text(([computer ?? ""] + [WorkspaceHome.meta(row, showPlace: showPlace)]).filter { !$0.isEmpty }
                 .joined(separator: " · "))

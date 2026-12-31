@@ -12,6 +12,24 @@ pub fn should_skip_prompt(text: &str) -> bool {
         || is_injected_prompt(text)
 }
 
+/// CC-Panes 自己写进终端 / 对话的消息的固定开头：worker 上报与提醒、leader 指令、别的标签发来的消息。
+/// CLI 把它们当用户输入收下，但不是用户说的。
+const APP_MESSAGE_PREFIXES: &[&str] = &[
+    "[worker-report]",
+    "[worker-alert]",
+    "[leader-directive]",
+    "[来自 ",
+    "[CC-Panes 通知]",
+];
+
+/// CC-Panes 代发的消息，不能当成「用户最后说的话」。
+pub fn is_app_message(text: &str) -> bool {
+    let text = text.trim_start();
+    APP_MESSAGE_PREFIXES
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
 pub fn truncate_prompt(text: &str) -> String {
     text.chars().take(200).collect()
 }

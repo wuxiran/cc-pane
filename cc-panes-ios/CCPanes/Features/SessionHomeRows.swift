@@ -32,7 +32,7 @@ private struct StateWord: View {
     }
 }
 
-/// 首页一行：图标 + 标题 + 状态词；第二行最近进展；第三行类型 · 项目 · 时间。
+/// 首页一行：图标 + 标题 + 状态词；第二行你最后说的话（没有就是最近进展）；第三行类型 · 项目 · 时间。
 struct HomeSessionRow: View {
     let session: HomeSession
     var computer: String?
@@ -59,8 +59,9 @@ struct HomeSessionRow: View {
                     }
                         .font(.caption.weight(.medium)).foregroundStyle(.purple).lineLimit(1)
                 }
-                if !session.detail.isEmpty {
-                    Text(session.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                if !session.subtitle.isEmpty {
+                    Text(session.subtitle).font(.footnote).foregroundStyle(.secondary)
+                        .lineLimit(session.subtitle == session.detail ? 2 : 1)
                 }
                 Text(homeMeta(session, computer: computer)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -145,6 +146,9 @@ struct HomeLeaderRow: View {
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(team.group.counts.waiting > 0 ? Color.orange : Color.secondary)
                         .lineLimit(1)
+                }
+                if let prompt = team.leader?.lastPrompt {
+                    Text(prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if let leader = team.leader {
                     Text(homeMeta(leader, computer: computer)).font(.caption).foregroundStyle(.secondary).lineLimit(1)

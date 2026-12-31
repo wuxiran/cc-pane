@@ -41,6 +41,8 @@ struct HomeSession: Identifiable, Equatable, Sendable {
     var title: String
     /// 最近进展（没有就空）。
     var detail = ""
+    /// 用户最后发的一句话（「你：…」）；没有时为 nil。
+    var lastPrompt: String?
     var project: String?
     var tool: String?
     var state: HomeSessionState
@@ -48,6 +50,8 @@ struct HomeSession: Identifiable, Equatable, Sendable {
     var pinned = false
     /// 这个会话是 worker 时，派活给它的会话（master 已结束时只有名字）。
     var leaderTitle: String?
+    /// 副标题：你最后说的话优先，其次最近进展。worker 收到的话是 leader 派的，不当成你说的。
+    var subtitle: String { leaderTitle == nil ? lastPrompt ?? detail : detail }
 
     /// 终端 = PTY 会话 id；对话 = chatId。
     var sessionId: String {
@@ -256,9 +260,10 @@ struct SessionHome: Equatable {
                 case .idle, .exited: .idle
                 }
             }()
+            let title = title(card, row: row)
             out.append(HomeSession(
-                computerId: source.computerId, kind: .card(card), title: title(card, row: row),
-                detail: row?.summary ?? "", project: card.projectName, tool: card.cliTool,
+                computerId: source.computerId, kind: .card(card), title: title, detail: row?.summary ?? "",
+                lastPrompt: LastPrompt.line(card.info.lastPrompt ?? chat?.lastPrompt, title: title), project: card.projectName, tool: card.cliTool,
                 state: state(base, card.sessionId),
                 updatedAt: dateFromMillis(card.info.lastOutputAt ?? chat?.updatedAt ?? card.info.updatedAt),
                 pinned: book.isPinned(SessionMarkBook.key(computerId: source.computerId, sessionId: card.sessionId))))
@@ -269,7 +274,7 @@ struct SessionHome: Equatable {
             if AcpChatPhase(chat.status) == .exited { continue }
             out.append(HomeSession(
                 computerId: source.computerId, kind: .chat(chat), title: chat.displayTitle,
-                project: chat.cwd.map(pathBasename), tool: chat.engineId, state: state(chatState(chat), chat.chatId),
+                lastPrompt: chat.lastPromptLine, project: chat.cwd.map(pathBasename), tool: chat.engineId, state: state(chatState(chat), chat.chatId),
                 updatedAt: dateFromMillis(chat.updatedAt),
                 pinned: book.isPinned(SessionMarkBook.key(computerId: source.computerId, sessionId: chat.chatId))))
         }

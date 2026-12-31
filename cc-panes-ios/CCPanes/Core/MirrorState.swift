@@ -61,6 +61,8 @@ struct MirrorCard: Identifiable, Equatable, Sendable {
     var phase: SessionPhase { SessionPhase(info) }
     /// 去掉 CLI 后缀的标题。
     var displayTitle: String { cleanSessionTitle(title) }
+    /// 副标题「你：…」（终端和 Agent 对话都放在 `info.lastPrompt`）。
+    var lastPromptLine: String? { LastPrompt.line(info.lastPrompt, title: displayTitle) }
 }
 
 struct MirrorGroup: Identifiable, Equatable, Sendable {
@@ -228,8 +230,9 @@ private func agentChatCard(_ card: SessionCard, summary: AcpChatSummary?, listed
     // 桌面标签标题是用户可见名；仍是默认「Agent Chat」时用服务端的会话标题
     let title = card.title == "Agent Chat" ? (nonEmpty(summary?.title) ?? card.title) : card.title
     let cwd = nonEmpty(card.projectPath) ?? summary?.cwd
-    return MirrorCard(sessionId: card.sessionId, title: title,
-                      info: chatSessionInfo(chat, updatedAt: summary?.updatedAt),
+    var info = chatSessionInfo(chat, updatedAt: summary?.updatedAt)
+    info.lastPrompt = summary?.lastPrompt
+    return MirrorCard(sessionId: card.sessionId, title: title, info: info,
                       projectName: cwd.map(pathBasename), cliTool: chat.engineId,
                       paneOrdinal: card.paneOrdinal, isActiveLeaf: card.isActiveLeaf,
                       projectPath: cwd, chat: chat, tab: card.tab)

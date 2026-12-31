@@ -25,6 +25,7 @@ mod handoff;
 mod handshake;
 mod history_meta;
 pub mod journal;
+mod last_prompt;
 mod launch_meta;
 mod message_router;
 mod native;
