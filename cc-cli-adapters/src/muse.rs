@@ -64,6 +64,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "Meta Muse Code CLI (muse login)",
         env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
         registry_id: Some("muse-code"),
+        executable_env: None,
     }),
 };
 

@@ -172,6 +172,8 @@ pub struct AcpDescriptor {
     pub env: &'static [EnvPair],
     /// ACP 官方注册表里的 id；`None` = 注册表没有它。
     pub registry_id: Option<&'static str>,
+    /// 桥接包用哪个变量接收「改用这个 CLI 程序」；`None` = 没有或没核实过。
+    pub executable_env: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

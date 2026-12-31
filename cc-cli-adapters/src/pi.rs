@@ -173,6 +173,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "npm (npx) + configured Pi",
         env: &[],
         registry_id: Some("pi-acp"),
+        executable_env: None,
     }),
 };
 

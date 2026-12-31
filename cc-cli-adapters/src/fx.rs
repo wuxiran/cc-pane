@@ -62,6 +62,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "fx >= 0.0.13 (curl -fsSL https://fx.sh/setup.sh | bash; fx login)",
         env: &[],
         registry_id: None,
+        executable_env: None,
     }),
 };
 

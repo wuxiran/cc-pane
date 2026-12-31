@@ -179,7 +179,7 @@ impl TerminalService {
                         None,
                     )
                     .and_then(|command| {
-                        crate::services::acp_engine::claude_executable_env(&command)
+                        crate::services::acp_engine::cli_executable_env(cli_tool.as_id(), &command)
                     }),
                 );
             }

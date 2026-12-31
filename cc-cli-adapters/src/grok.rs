@@ -258,6 +258,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "xAI Grok CLI (native ACP)",
         env: &[],
         registry_id: Some("grok-build"),
+        executable_env: None,
     }),
 };
 

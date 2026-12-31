@@ -50,9 +50,13 @@ fn custom_claude_command_becomes_the_adapter_executable() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let (key, value) = claude_executable_env(program.to_str().unwrap()).unwrap();
+    let (key, value) = cli_executable_env("claude", program.to_str().unwrap()).unwrap();
     assert_eq!(key, "CLAUDE_CODE_EXECUTABLE");
     assert!(value.ends_with("my-claude.exe"));
     let missing = dir.path().join("missing");
-    assert!(claude_executable_env(missing.to_str().unwrap()).is_none());
+    assert!(cli_executable_env("claude", missing.to_str().unwrap()).is_none());
+    // 没声明变量的 CLI、没有适配器的引擎都不注入。
+    for other in ["codex", "dsh"] {
+        assert!(cli_executable_env(other, program.to_str().unwrap()).is_none());
+    }
 }

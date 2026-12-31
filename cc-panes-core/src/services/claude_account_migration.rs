@@ -356,21 +356,20 @@ pub fn newest_transcript(
 /// 本机查找用的 `projects/` 根：进程环境、`~/.claude`、额外账号目录、登录账号，以及 hook 学到的
 /// 目录——自定义启动程序在内部换掉配置目录时，只有后者知道记录在哪。
 pub fn lookup_projects_roots() -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = store("claude")
-        .map(|store| {
-            session_roots(
-                store,
-                &RootContext::from_process_with_accounts(),
-                RootPurpose::Lookup,
-            )
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .map(|root| root.dir)
-        .collect();
+    let Some(store) = store("claude") else {
+        return Vec::new();
+    };
+    let mut roots: Vec<PathBuf> = session_roots(
+        store,
+        &RootContext::from_process_with_accounts(),
+        RootPurpose::Lookup,
+    )
+    .into_iter()
+    .map(|root| root.dir)
+    .collect();
     for (cli_tool, dir) in super::session_index_roots::learned_roots() {
         let dir = PathBuf::from(dir);
-        if cli_tool == "claude" && !roots.contains(&dir) {
+        if cli_tool == store.id() && !roots.contains(&dir) {
             roots.push(dir);
         }
     }

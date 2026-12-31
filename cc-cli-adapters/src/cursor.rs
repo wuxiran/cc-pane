@@ -82,6 +82,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "Cursor CLI (native ACP)",
         env: &[],
         registry_id: Some("cursor"),
+        executable_env: None,
     }),
 };
 
