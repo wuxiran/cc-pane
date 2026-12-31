@@ -132,6 +132,9 @@ pub struct CreateSessionResponse {
     /// 实际用的供应商，和 `resolved_account_id` 成对。
     #[serde(default)]
     pub resolved_provider_id: Option<String>,
+    /// 启动时发给 CLI 的对话 id。桌面没开时没人听 control 事件，调用方靠它落库。
+    #[serde(default)]
+    pub issued_resume_id: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -114,6 +114,7 @@ fn create_session_response_serializes_an_explicit_null_resolved_model() {
         resolved_model_id: None,
         resolved_account_id: None,
         resolved_provider_id: None,
+        issued_resume_id: None,
     })
     .expect("serialize create response");
 
@@ -157,6 +158,7 @@ impl TerminalBackend for MockTerminalBackend {
             resolved_model_id: self.resolved_model_id.lock().unwrap().clone(),
             resolved_account_id: self.resolved_account_id.lock().unwrap().clone(),
             resolved_provider_id: self.resolved_provider_id.lock().unwrap().clone(),
+            issued_resume_id: None,
         })
     }
 

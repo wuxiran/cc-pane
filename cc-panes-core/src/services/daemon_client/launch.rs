@@ -35,6 +35,9 @@ struct CreateSessionResponse {
     /// 同上：旧 daemon 不回 → None（落库时退回请求里的供应商）。
     #[serde(default)]
     resolved_provider_id: Option<String>,
+    /// 旧 daemon 不回 → None（对话 id 只能等 CLI hook 报上来）。
+    #[serde(default)]
+    issued_resume_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +80,7 @@ impl TerminalDaemonClient {
             },
             resolved_account_id: parsed.resolved_account_id,
             resolved_provider_id: parsed.resolved_provider_id,
+            issued_resume_id: parsed.issued_resume_id,
         })
     }
 
