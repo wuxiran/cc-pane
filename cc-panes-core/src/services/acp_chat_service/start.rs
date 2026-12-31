@@ -168,6 +168,7 @@ impl AcpChatService {
             stdin: Mutex::new(stdin),
             process: AcpProcess::new(child, guard),
             turn_control: Mutex::new(()),
+            turn_cancelled: std::sync::atomic::AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
             next_request_id: AtomicU64::new(1),
             steering: std::sync::atomic::AtomicBool::new(false),

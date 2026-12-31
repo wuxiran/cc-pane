@@ -7,6 +7,7 @@ use super::*;
 use crate::services::acp_chat_service::rewind::{RewindOutcome, RewindRequest};
 
 const IMAGE: &str = "\u{0}image";
+const MAX_PAGES: usize = 1_000;
 
 struct NativeMessage {
     turn: String,
@@ -93,10 +94,11 @@ impl Session {
         thread: &str,
         wanted: usize,
     ) -> AppResult<Vec<NativeMessage>> {
+        // 只比对最近几条：按条数取小页，图片换成引用，免得把整段历史拉回来。
+        let mut params = json!({"threadId":thread,"sortDirection":"desc","itemsView":"full","limit":wanted.clamp(2, 20),"deferImages":true,"cursor":null});
         let mut newest_first = Vec::new();
-        let mut cursor = Value::Null;
-        for _ in 0..400 {
-            let page = self.turns_page(thread, &cursor).await?;
+        for _ in 0..MAX_PAGES {
+            let page = self.turns_page(&mut params).await?;
             for turn in page["data"].as_array().into_iter().flatten() {
                 newest_first.extend(user_messages(turn).into_iter().rev());
             }
@@ -105,18 +107,19 @@ impl Session {
                 newest_first.reverse();
                 return Ok(newest_first);
             }
-            if next == cursor {
+            if next == params["cursor"] {
                 return Err(AppError::from("Codex returned a repeated history cursor"));
             }
-            cursor = next;
+            params["cursor"] = next;
         }
         Err(AppError::from("Thread history exceeds pagination limit"))
     }
 
     async fn has_turn(&self, thread: &str, turn: &str) -> AppResult<bool> {
-        let mut cursor = Value::Null;
-        for _ in 0..400 {
-            let page = self.turns_page(thread, &cursor).await?;
+        // 只看回合 id，不要条目。
+        let mut params = json!({"threadId":thread,"sortDirection":"desc","itemsView":"notLoaded","limit":50,"cursor":null});
+        for _ in 0..MAX_PAGES {
+            let page = self.turns_page(&mut params).await?;
             let mut turns = page["data"].as_array().into_iter().flatten();
             if turns.any(|entry| entry["id"] == turn) {
                 return Ok(true);
@@ -125,23 +128,9 @@ impl Session {
             if next.is_null() {
                 return Ok(false);
             }
-            cursor = next;
+            params["cursor"] = next;
         }
         Err(AppError::from("Thread history exceeds pagination limit"))
-    }
-
-    async fn turns_page(&self, thread: &str, cursor: &Value) -> AppResult<Value> {
-        let page = self
-            .client
-            .request(
-                "thread/turns/list",
-                json!({"threadId":thread,"sortDirection":"desc","itemsView":"full","limit":50,"cursor":cursor}),
-            )
-            .await?;
-        if !page["data"].is_array() {
-            return Err(AppError::from("Codex returned an invalid turn list"));
-        }
-        Ok(page)
     }
 }
 

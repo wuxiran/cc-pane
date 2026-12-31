@@ -24,6 +24,9 @@ def goal_turn():
   global waiting
   waiting='goal-approval'
   send({'id':waiting,'method':'item/commandExecution/requestApproval','params':{'threadId':thread,'turnId':active,'itemId':'cmd','command':'echo','availableDecisions':['accept','decline']}})
+ if goal['objective']=='flood':
+  event('item/started',{'threadId':thread,'turnId':active,'item':{'type':'commandExecution','id':'cmd','command':'touch x','cwd':os.getcwd(),'status':'inProgress'}})
+  for n in range(1000):event('item/agentMessage/delta',{'threadId':thread,'turnId':active,'itemId':active,'delta':'%d,'%n})
  if goal['objective']=='finish':
   if goal_turns==2:goal['status']='complete';goal_updated()
   complete()
@@ -49,6 +52,7 @@ for line in sys.stdin:
   result(i,{'thread':{'id':thread,'status':{'type':'idle'},'historyMode':'legacy','turns':turns},'cwd':os.getcwd(),'model':'fixture-model','reasoningEffort':'high'})
  elif m=='model/list':result(i,{'data':[{'id':'fixture-model','model':'fixture-model','displayName':'Fixture','hidden':False,'defaultReasoningEffort':'high','supportedReasoningEfforts':[{'reasoningEffort':'high','description':'High'}]}],'nextCursor':None})
  elif m=='thread/settings/update':result(i,{})
+ elif m=='skills/list':result(i,{'data':[{'cwd':p['cwds'][0],'errors':[],'skills':[{'name':'review','enabled':True},{'name':'off','enabled':False}]}]})
  elif m=='thread/goal/get':
   if goal is None and p['threadId']=='with-goal':goal={'objective':'hold','status':'active','tokensUsed':7,'timeUsedSeconds':3,'tokenBudget':None}
   result(i,{'goal':goal})
@@ -752,6 +756,8 @@ async fn steering_reaches_the_running_turn_and_never_loses_a_declined_message() 
         .prompt("chat", vec![json!({"type":"text","text":"wait"})])
         .await
         .unwrap();
+    // `$emit` 不是技能，照常插话。
+    assert_eq!(steer("rename $emit").await.unwrap(), SteerOutcome::Accepted);
     assert_eq!(steer("also this").await.unwrap(), SteerOutcome::Accepted);
     assert_eq!(steer("refuse").await.unwrap(), SteerOutcome::Deferred);
     assert_eq!(
@@ -781,7 +787,7 @@ async fn steering_reaches_the_running_turn_and_never_loses_a_declined_message() 
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|call| call["method"] == "turn/steer")
         .collect();
-    assert_eq!(steers.len(), 2);
+    assert_eq!(steers.len(), 3);
     assert_eq!(steers[0]["params"]["expectedTurnId"], "turn-1");
     f.service.cancel("chat").await.unwrap();
     assert_eq!(f.event("turn_ended").await["stopReason"], "cancelled");

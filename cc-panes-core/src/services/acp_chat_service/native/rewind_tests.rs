@@ -24,8 +24,11 @@ for line in sys.stdin:
   send({'method':'turn/completed','params':{'threadId':'t','turn':{'id':turns[-1]['id'],'status':'completed'}}})
  elif m=='thread/read':result({'thread':{'id':'t','historyMode':'legacy' if mode=='legacy' else 'paginated'}})
  elif m=='thread/turns/list':
-  at=int(p.get('cursor') or 0);page=turns[::-1][at:at+2]
-  result({'data':page,'nextCursor':str(at+2) if at+2<len(turns) else None})
+  assert p.get('deferImages') or p['itemsView']=='notLoaded'
+  size=min(p['limit'],2) if mode!='huge' else p['limit']
+  at=int(p.get('cursor') or 0);page=turns[::-1][at:at+size]
+  if mode=='huge' and size>1:page=page+[{'id':'pad','items':[],'pad':'x'*(17*1024*1024)}]
+  result({'data':page,'nextCursor':str(at+size) if at+size<len(turns) else None})
  elif m=='thread/revert' and mode!='refuse':
   turns=turns[:[t['id'] for t in turns].index(p['beforeTurnId'])];result({'thread':{'id':'t','turns':[]}})
  elif m=='thread/backgroundTerminals/list':result({'data':[],'nextCursor':None})
@@ -185,4 +188,19 @@ async fn an_active_goal_counts_as_busy_even_between_its_turns() {
         .rewind("chat", request(&["one", "two"], true, true))
         .await;
     assert_eq!(done.unwrap(), RewindOutcome::Rewound);
+}
+
+#[tokio::test]
+async fn an_oversized_history_page_is_retried_smaller_and_keeps_the_session() {
+    let f = chat("huge", &["one", "two", "three"]).await;
+    let check = f
+        .service
+        .rewind("chat", request(&["one", "two", "three"], true, false))
+        .await;
+    assert_eq!(check.unwrap(), RewindOutcome::Ready);
+    f.service
+        .prompt_and_wait("chat", text("still here"))
+        .await
+        .unwrap();
+    f.service.cleanup_all().await;
 }

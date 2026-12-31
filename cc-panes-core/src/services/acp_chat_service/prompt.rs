@@ -161,6 +161,7 @@ impl AcpChatService {
                     "ACP session has not finished starting",
                 )
             })?;
+        session.turn_cancelled.store(true, Ordering::Release);
         session.cancel_pending_permissions().await;
         session.mark_run_cancel_requested();
         elicitation::cancel_all(&session).await;

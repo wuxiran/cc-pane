@@ -7,6 +7,8 @@ use tokio::time::Instant;
 
 // Accommodate the existing 10 MiB attachment limit after base64 expansion.
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// 超长回复边读边丢，丢到这个量还没有换行就当协议错误。
+const MAX_DISCARDED_BYTES: usize = 512 * 1024 * 1024;
 const MAX_PENDING: usize = 256;
 const EVENT_CAPACITY: usize = 258;
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
@@ -146,7 +148,12 @@ impl Actor {
                     None => break None,
                 },
                 frame = stdout.next() => match frame {
-                    Ok(Some(frame)) => if let Err(error) = self.frame(&frame) { break Some(error); },
+                    Ok(Some(Frame::Json(frame))) => {
+                        if let Err(error) = self.frame(&frame) { break Some(error); }
+                        // 一口气读到一大批事件时让收事件的一侧先跑，别把还来得及收的也算成「太慢」。
+                        if self.events.capacity() < EVENT_CAPACITY / 2 { tokio::task::yield_now().await; }
+                    },
+                    Ok(Some(Frame::OversizedReply(id))) => self.oversized_reply(id),
                     Ok(None) => break None,
                     Err(error) => break Some(error),
                 },
@@ -313,6 +320,16 @@ impl Actor {
         }
     }
 
+    /// 回复没有内容可交，但连接是好的：只让这一次请求失败。
+    fn oversized_reply(&mut self, id: u64) {
+        if let Some(pending) = self.pending.remove(&id) {
+            let _ = pending.reply.send(Err(AppError::coded(
+                "CODEX_APP_SERVER_FRAME_TOO_LARGE",
+                "Codex reply exceeded the 16 MiB frame limit",
+            )));
+        }
+    }
+
     fn response_frame(&mut self, frame: &Value) -> AppResult<()> {
         let id = frame
             .get("id")
@@ -378,6 +395,27 @@ fn protocol(message: impl Into<String>) -> AppError {
 struct FrameReader<R> {
     reader: BufReader<R>,
     bytes: Vec<u8>,
+    /// 正在丢弃的超长回复：(请求 id, 已丢字节)。
+    discarding: Option<(u64, usize)>,
+}
+
+enum Frame {
+    Json(Vec<u8>),
+    OversizedReply(u64),
+}
+
+/// `{"id":7,"result":…` 开头的才是回复（server request 带 method），认不准就不猜。
+fn reply_id(prefix: &[u8]) -> Option<u64> {
+    let prefix = &prefix[..prefix.len().min(256)];
+    let text = std::str::from_utf8(prefix)
+        .or_else(|error| std::str::from_utf8(&prefix[..error.valid_up_to()]))
+        .ok()?;
+    let rest = text.trim_start().strip_prefix('{')?.trim_start();
+    let rest = rest.strip_prefix("\"id\"")?.trim_start();
+    let (id, rest) = rest.strip_prefix(':')?.split_once(',')?;
+    let rest = rest.trim_start().strip_prefix("\"result\"")?;
+    rest.trim_start().strip_prefix(':')?;
+    id.trim().parse().ok()
 }
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
@@ -385,14 +423,15 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         Self {
             reader: BufReader::new(reader),
             bytes: Vec::new(),
+            discarding: None,
         }
     }
 
-    async fn next(&mut self) -> AppResult<Option<Vec<u8>>> {
+    async fn next(&mut self) -> AppResult<Option<Frame>> {
         loop {
             let available = self.reader.fill_buf().await.map_err(AppError::from)?;
             if available.is_empty() {
-                return if self.bytes.is_empty() {
+                return if self.bytes.is_empty() && self.discarding.is_none() {
                     Ok(None)
                 } else {
                     Err(protocol("Codex stdout ended in a partial JSON frame"))
@@ -400,13 +439,30 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
             }
             let newline = available.iter().position(|&byte| byte == b'\n');
             let count = newline.map_or(available.len(), |index| index + 1);
+            if let Some((id, dropped)) = self.discarding {
+                self.reader.consume(count);
+                if newline.is_some() {
+                    self.discarding = None;
+                    return Ok(Some(Frame::OversizedReply(id)));
+                }
+                if dropped + count > MAX_DISCARDED_BYTES {
+                    return Err(protocol("Codex stdout exceeded the discard limit"));
+                }
+                self.discarding = Some((id, dropped + count));
+                continue;
+            }
             if self.bytes.len() + count > MAX_FRAME_BYTES {
-                return Err(protocol("Codex stdout exceeded the 16 MiB frame limit"));
+                // 事件和审批请求丢不得，只有回复可以单独作废。
+                let id = reply_id(&self.bytes)
+                    .ok_or_else(|| protocol("Codex stdout exceeded the 16 MiB frame limit"))?;
+                self.discarding = Some((id, self.bytes.len()));
+                self.bytes = Vec::new();
+                continue;
             }
             self.bytes.extend_from_slice(&available[..count]);
             self.reader.consume(count);
             if newline.is_some() {
-                return Ok(Some(std::mem::take(&mut self.bytes)));
+                return Ok(Some(Frame::Json(std::mem::take(&mut self.bytes))));
             }
         }
     }

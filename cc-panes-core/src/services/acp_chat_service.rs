@@ -261,6 +261,8 @@ struct AcpChatSession {
     process: AcpProcess,
     /// Serialize prompt admission/sending, cancellation and turn completion.
     turn_control: Mutex<()>,
+    /// 本回合已请求停止、还没真正结束。远端会话没有 `active_run`，所以单独记。
+    turn_cancelled: std::sync::atomic::AtomicBool,
     /// Our outgoing JSON-RPC requests awaiting a response, keyed by id.
     pending: Mutex<HashMap<u64, oneshot::Sender<PendingResult>>>,
     next_request_id: AtomicU64,
