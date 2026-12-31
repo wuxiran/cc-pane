@@ -191,6 +191,7 @@ pub(crate) fn setup_app(
     }
 
     restore_main_window_geometry(app.handle());
+    crate::login_launch::finish(app);
 
     info!("[boot] +{}ms: === setup complete ===", boot.elapsed_ms());
     Ok(())
