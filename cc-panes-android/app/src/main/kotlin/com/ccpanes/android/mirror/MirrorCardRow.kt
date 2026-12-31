@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ccpanes.android.tabschedules.TabScheduleMark
 import com.ccpanes.core.AcpEngineStyle
 import com.ccpanes.core.MirrorCard
 import com.ccpanes.core.SessionPhase
@@ -42,10 +43,10 @@ import com.ccpanes.core.shortRelative
 
 /**
  * 会话卡：CLI 徽标 + 标题 + 相位胶囊；元信息「项目 · 工具 · 时间」；降噪后的最近输出。
- * 等待输入的卡加橙色描边，已退出的卡降低不透明度。
+ * 等待输入的卡加橙色描边，已退出的卡降低不透明度。`scheduled` = 有还会触发的定时，标一个小时钟。
  */
 @Composable
-fun MirrorCardRow(card: MirrorCard, preview: String?, modifier: Modifier = Modifier) {
+fun MirrorCardRow(card: MirrorCard, preview: String?, modifier: Modifier = Modifier, scheduled: Boolean = false) {
     val waiting = card.phase == SessionPhase.Waiting
     Column(
         modifier
@@ -67,6 +68,7 @@ fun MirrorCardRow(card: MirrorCard, preview: String?, modifier: Modifier = Modif
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (scheduled) TabScheduleMark()
             PhaseCapsule(card.phase, text = mirrorCardCapsuleText(card))
         }
         if (preview != null) {
