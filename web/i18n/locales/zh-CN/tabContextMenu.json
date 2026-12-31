@@ -27,5 +27,7 @@
   "switchLaunchProfileConfirmBody": "将关闭当前会话，用「{{name}}」原位重开并续接同一段对话。正在输出的内容会被中断。继续？",
   "switchLaunchProfileDone": "已切换到「{{name}}」，正在续接原对话",
   "switchLaunchProfileFailed": "切换失败，原会话保持不变",
+  "switchLaunchProfileUnavailable": "这份运行配置不存在，或不能用于 Claude",
+  "switchLaunchProfileNoTab": "电脑上没有打开这个会话的标签，或它不是本机的 Claude 会话",
   "switchLaunchProfileNoSession": "这个会话还没有可续接的对话，先发一条消息再切换"
 }

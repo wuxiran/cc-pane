@@ -188,6 +188,23 @@ fn origin_header_value(origin: &str) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static("mobile"))
 }
 
+/// `POST /api/sessions/{id}/switch-profile`：给在跑的终端会话换运行配置（账号 / 供应商）。
+/// 标签在桌面窗口里，由窗口原位重开并续接；窗口没开 → 503，换不了 → 409，旧会话都还在。
+pub async fn switch_session_profile(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    device: Option<Extension<DeviceTokenAuth>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_safe_segment(&id) {
+        return error(StatusCode::NOT_FOUND, "NOT_FOUND", "Unknown session");
+    }
+    let origin = request_origin(&state, device.as_ref().map(|Extension(auth)| auth));
+    let path = format!("/acp/sessions/{id}/switch-profile");
+    forward(&state, Method::POST, &path, None, &origin, &headers, body).await
+}
+
 /// `ANY /api/acp/{*rest}` → orchestrator `/acp/{rest}`。
 pub async fn proxy_rest(
     State(state): State<AppState>,

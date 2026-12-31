@@ -31,6 +31,9 @@ final class DemoServer: @unchecked Sendable {
     private var created: [Created] = []
     private var killed = Set<String>()
     private var counter = 0
+    private var switched: [String: String] = [:]
+    /// 演示里切换过的配置：会话 id → 配置 id。
+    private var profiles: [String: String] = [:]
     private let terminals: DemoTerminalStore
 
     init(terminals: DemoTerminalStore = .shared) {
@@ -41,6 +44,8 @@ final class DemoServer: @unchecked Sendable {
         lock.lock()
         created.removeAll()
         killed.removeAll()
+        profiles.removeAll()
+        switched.removeAll()
         counter = 0
         lock.unlock()
     }
@@ -74,6 +79,10 @@ final class DemoServer: @unchecked Sendable {
             killed.insert(segments[1])
             lock.unlock()
             return .json([String: Any]())
+        case ("GET", 2, "session-cost"):
+            return .json(["rateLimits": DemoCatalog.quota(segments[1], now: now).map { $0 as Any } ?? NSNull()])
+        case ("POST", 3, "sessions") where segments[2] == "switch-profile":
+            return switchProfile(segments[1], to: json["launchProfileId"] as? String)
         case ("GET", 3, "sessions"):
             let id = segments[1]
             guard isKnown(id) else { return .notFound("会话不存在") }
@@ -170,11 +179,30 @@ final class DemoServer: @unchecked Sendable {
         return list
     }
 
+    /// 真电脑会换一个新会话 id；演示的录屏按 id 取，这里新建一条顶上。
+    private func switchProfile(_ id: String, to profile: String?) -> Response {
+        guard let profile, let session = DemoCatalog.session(id), let resume = session.resumeId else {
+            return .json(["code": "NO_CONVERSATION", "message": "这个会话还没有可续接的对话"], status: 409)
+        }
+        lock.lock()
+        counter += 1
+        let next = "d-new-\(counter)"
+        created.append(Created(id: next, tool: session.cliTool ?? "none", projectPath: DemoCatalog.path(session.project),
+                               workspaceName: session.workspace, createdAt: .now))
+        killed.insert(id)
+        profiles[next] = profile
+        switched[resume] = next
+        lock.unlock()
+        return .json(["ok": true, "tabId": session.tabId, "resumeId": resume])
+    }
+
     private func liveSession(resume: String?) -> String? {
         guard let resume, !resume.isEmpty else { return nil }
         lock.lock()
         let killed = self.killed
+        let next = switched[resume]
         lock.unlock()
+        if let next { return next }
         return DemoCatalog.sessions.first { $0.resumeId == resume && !killed.contains($0.id) }?.id
     }
 
@@ -195,9 +223,11 @@ final class DemoServer: @unchecked Sendable {
     private func launchHistory(now: Date) -> [[String: Any]] {
         lock.lock()
         let created = self.created
+        let profiles = self.profiles
         lock.unlock()
         let made: [[String: Any]] = created.reversed().map { c in
-            ["id": 100 + (Int(c.id.split(separator: "-").last ?? "") ?? 0), "projectName": pathBasename(c.projectPath),
+            ["launchProfileId": profiles[c.id].map { $0 as Any } ?? NSNull(),
+             "id": 100 + (Int(c.id.split(separator: "-").last ?? "") ?? 0), "projectName": pathBasename(c.projectPath),
              "projectPath": c.projectPath, "ptySessionId": c.id, "cliTool": c.tool,
              "workspaceName": c.workspaceName.map { $0 as Any } ?? NSNull(), "launchedAt": DemoCatalog.iso(c.createdAt)]
         }

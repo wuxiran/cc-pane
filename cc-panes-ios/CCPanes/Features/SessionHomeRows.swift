@@ -212,6 +212,7 @@ struct HomeSessionActions: ViewModifier {
     let session: HomeSession
     let marks: SessionMarks
     var onKill: (() -> Void)?
+    var onSwitch: (() -> Void)?
     var onDelete: (() -> Void)?
 
     private var computerId: String { session.computerId }
@@ -248,6 +249,9 @@ struct HomeSessionActions: ViewModifier {
             ForEach(SnoozeOption.allCases) { option in Button(option.label) { snooze(option) } }
         }
         Button("归档", systemImage: "archivebox", action: archive)
+        if let onSwitch {
+            Button("切换配置（账号 / 供应商）", systemImage: "arrow.left.arrow.right", action: onSwitch)
+        }
         if let card = session.card, session.isTerminal {
             Section {
                 if let tab = card.shareMeta.tabId {

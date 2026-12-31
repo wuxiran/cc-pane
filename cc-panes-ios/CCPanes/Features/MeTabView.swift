@@ -13,6 +13,9 @@ struct MeTabView: View {
                     row("通讯录", "person.2", badge: hub.contacts.remotePending) { router.page = .contacts }
                 }
                 Section {
+                    NavigationLink { QuotaView(hub: hub) } label: {
+                        Label("额度", systemImage: "gauge.with.dots.needle.50percent")
+                    }
                     row("电脑", "desktopcomputer") { router.sheet = .computers }
                     row("传输文件", "arrow.up.arrow.down.circle", badge: TransferCenter.shared.unseenCount) { router.sheet = .transfers }
                     row("定时任务", "calendar.badge.clock") { router.sheet = .automations }

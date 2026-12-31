@@ -31,6 +31,8 @@ struct SessionsTabView: View {
     @State private var resuming: String?
     @State private var problem: String?
     @State private var pendingKill: HomeSession?
+    @State private var switching: HomeSession?
+    @State private var showQuota = false
 
     init(hub: ConnectionHub) {
         self.hub = hub
@@ -55,6 +57,21 @@ struct SessionsTabView: View {
                     NewChatSheet(hub: hub) { route in
                         showNew = false
                         path.append(.chat(route))
+                    }
+                }
+                .task { await QuotaStore.shared.poll { hub.links } }
+                .sheet(isPresented: $showQuota) {
+                    NavigationStack {
+                        QuotaView(hub: hub).toolbar {
+                            ToolbarItem(placement: .confirmationAction) { Button("完成") { showQuota = false } }
+                        }
+                    }
+                }
+                .sheet(item: $switching) { session in
+                    if let link = hub.link(session.computerId), let api = link.api {
+                        SwitchProfileSheet(api: api, computerId: link.id, sessionId: session.sessionId) { _, _ in
+                            Task { await link.mirror?.refresh() }
+                        }
                     }
                 }
                 .sheet(isPresented: $showHidden) {
@@ -129,6 +146,14 @@ struct SessionsTabView: View {
                     MacPrivacyHintRow(computerId: link.id, name: hub.name(link.id), info: link.info)
                 }
             }
+            let quotas = QuotaStore.shared.all(hub.links.map(\.id))
+            if !quotas.isEmpty {
+                Section {
+                    Button { showQuota = true } label: { HomeQuotaRow(items: quotas) }
+                        .tint(.primary)
+                        .accessibilityIdentifier("home-quota")
+                }
+            }
             section("需要你", "hand.raised.fill", home.needsYou, tint: .orange)
             if !home.teams.isEmpty {
                 Section {
@@ -184,6 +209,8 @@ struct SessionsTabView: View {
         let writable = hub.link(session.computerId)?.canWrite == true
         return HomeSessionActions(session: session, marks: marks,
                                   onKill: writable && session.isTerminal ? { pendingKill = session } : nil,
+                                  onSwitch: writable && session.isTerminal && session.tool == "claude"
+                                      ? { switching = session } : nil,
                                   onDelete: deletion(session))
     }
 
@@ -343,7 +370,8 @@ struct SessionsTabView: View {
         switch route {
         case .terminal(let route):
             let link = link(forTerminal: route)
-            TerminalDestination(link: link, sessionId: route.sessionId, title: route.title, meta: route.meta)
+            TerminalDestination(link: link, sessionId: route.sessionId, title: route.title, meta: route.meta,
+                                onReplaced: { next in replace(route, with: next, link: link) })
                 .toolbar { leaderButton(of: route.sessionId, link: link) }
         case .chat(let route):
             if LocalEnvironment.isLocal(route) {
@@ -359,6 +387,13 @@ struct SessionsTabView: View {
                                favorites: [], workspaces: historyScopes, initialWorkspace: nil,
                                resuming: resuming, onOpen: resume)
         }
+    }
+
+    /// 切换配置后会话 id 变了：原地换成新会话，返回时还是回到原来那一层。
+    private func replace(_ route: TerminalRoute, with sessionId: String, link: ComputerLink?) {
+        let next = TerminalRoute(sessionId: sessionId, title: route.title, computerId: route.computerId, meta: route.meta)
+        if let at = path.lastIndex(of: .terminal(route)) { path[at] = .terminal(next) }
+        Task { await link?.mirror?.refresh() }
     }
 
     private var historyScopes: [SessionHistoryView.Scope] {

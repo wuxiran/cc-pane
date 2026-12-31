@@ -334,6 +334,16 @@ async fn select_route(
     if !host.authorize(&mut request) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    // Terminal tabs belong to the desktop window; only it can reopen one in place.
+    if request.uri().path().starts_with("/sessions/") {
+        return if available {
+            desktop.oneshot(request).await.unwrap()
+        } else {
+            let body = json!({"code": "WINDOW_UNAVAILABLE",
+                "message": "The CC-Panes window is not open"});
+            (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+        };
+    }
     // Service-owned sessions have their own admission and approval paths.
     // A raw chat request cannot act as a bot or an automation.
     if request.method() != Method::GET && request.method() != Method::HEAD {

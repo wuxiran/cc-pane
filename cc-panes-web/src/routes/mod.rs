@@ -115,6 +115,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sessions/{id}/write", post(terminal::write_session))
         .route("/api/sessions/{id}/submit", post(terminal::submit_session))
         .route("/api/sessions/{id}/resize", post(terminal::resize_session))
+        .route(
+            "/api/sessions/{id}/switch-profile",
+            post(acp::switch_session_profile),
+        )
         .route("/api/sessions/{id}/adopt", post(terminal::adopt_session))
         .route(
             "/api/sessions/{id}/release",

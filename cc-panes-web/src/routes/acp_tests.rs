@@ -70,6 +70,17 @@ async fn spawn_upstream() -> (String, Seen) {
             }),
         )
         .route(
+            "/acp/sessions/{id}/switch-profile",
+            post(
+                |headers: HeaderMap, UrlPath(id): UrlPath<String>, body: String| async move {
+                    if !authorized(&headers) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    Json(serde_json::json!({"ok": true, "id": id, "body": body})).into_response()
+                },
+            ),
+        )
+        .route(
             "/acp/chats/{id}/prompt",
             post(
                 move |headers: HeaderMap, UrlPath(id): UrlPath<String>, body: String| {
@@ -296,6 +307,7 @@ async fn cookie_session_requires_login_and_respects_remote_read_only() {
         ("POST", "/api/acp/chats/mobile-1/permission"),
         ("POST", "/api/acp/chats/mobile-1/config"),
         ("DELETE", "/api/acp/chats/mobile-1"),
+        ("POST", "/api/sessions/s-1/switch-profile"),
     ] {
         let response = app
             .clone()
@@ -311,6 +323,29 @@ async fn cookie_session_requires_login_and_respects_remote_read_only() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(seen.all(), ["GET /acp/chats"]);
+}
+
+#[tokio::test]
+async fn switch_profile_reaches_the_desktop_with_the_session_id() {
+    let (base, _) = spawn_upstream().await;
+    let app =
+        super::super::build_router(state_with_host("acp-switch", AcpHost::fixed(base, TOKEN)));
+    let request = |id: &str| {
+        let body = Body::from(r#"{"launchProfileId":"p-1"}"#);
+        local(
+            Request::post(format!("/api/sessions/{id}/switch-profile"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body)
+                .unwrap(),
+        )
+    };
+    let response = app.clone().oneshot(request("s-1")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let reply = body_json(response).await;
+    assert_eq!(reply["id"], "s-1");
+    assert_eq!(reply["body"], r#"{"launchProfileId":"p-1"}"#);
+    let response = app.oneshot(request("..%2Fx")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

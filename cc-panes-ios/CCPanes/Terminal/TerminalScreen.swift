@@ -19,6 +19,9 @@ struct TerminalScreen: View {
     /// 先从离线副本建画面、再连电脑（离开页面时取消，免得离开后才连上）。
     @State private var attachTask: Task<Void, Never>?
     private let api: APIClient
+    private let canWrite: Bool
+    private let onReplaced: ((String) -> Void)?
+    @State private var switchingProfile = false
     /// 会话所在电脑（收藏用：收藏记住在哪台电脑上续接）。
     private let computerId: String
     @AppStorage(TerminalDisplayMode.key) private var modeRaw = TerminalDisplayMode.current.rawValue
@@ -29,7 +32,10 @@ struct TerminalScreen: View {
 
     init(sessionId: String, title: String, api: APIClient, canWrite: Bool, meta: SessionShareMeta? = nil,
          computerId: String = "",
-         focusRequest: Int = 0, onFocusConsumed: ((Int) -> Void)? = nil, onTouch: (() -> Void)? = nil) {
+         focusRequest: Int = 0, onFocusConsumed: ((Int) -> Void)? = nil, onTouch: (() -> Void)? = nil,
+         onReplaced: ((String) -> Void)? = nil) {
+        self.canWrite = canWrite
+        self.onReplaced = onReplaced
         self.title = title
         self.api = api
         self.computerId = computerId
@@ -84,6 +90,9 @@ struct TerminalScreen: View {
                             selecting = max(0, reflow.lines.count - 40)
                         }
                     }
+                    if canWrite, onReplaced != nil, share.cliTool == "claude" {
+                        Button("切换配置（账号 / 供应商）", systemImage: "arrow.left.arrow.right") { switchingProfile = true }
+                    }
                     favoriteButton
                     reminderToggle
                     copyMenu
@@ -107,6 +116,11 @@ struct TerminalScreen: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+            }
+        }
+        .sheet(isPresented: $switchingProfile) {
+            SwitchProfileSheet(api: api, computerId: computerId, sessionId: session.sessionId) { next, _ in
+                onReplaced?(next)
             }
         }
         // 换显示方式 = 换输出接收端：新接收端已在创建时接上，重连一次让它从快照重建

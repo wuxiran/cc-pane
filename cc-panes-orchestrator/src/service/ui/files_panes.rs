@@ -256,6 +256,32 @@ pub async fn close_tab_in_frontend(ui: &dyn ports::OrchestratorUi, tab_id: Strin
     }
 }
 
+/// 换运行配置要先结束旧进程，比普通查询慢；须短于手机端单次请求的 15 秒。
+const SWITCH_PROFILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// 手机「切换运行配置」的前端往返：主窗口结束旧会话、在原标签里用新配置续接，回 JSON 文本。
+/// 只发主窗口：结束会话不能被多个窗口各做一遍。
+pub async fn switch_launch_profile_in_frontend(
+    ui: &dyn ports::OrchestratorUi,
+    session_id: &str,
+    launch_profile_id: &str,
+) -> std::result::Result<String, ports::FrontendQueryError> {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let event = serde_json::json!({
+        "requestId": request_id,
+        "sessionId": session_id,
+        "launchProfileId": launch_profile_id,
+    });
+    let query = ports::FrontendQuery {
+        event: events::SWITCH_LAUNCH_PROFILE,
+        target: Some(events::MAIN_WINDOW),
+        request_id,
+        timeout: SWITCH_PROFILE_TIMEOUT,
+        on_emit_error: ports::OnEmitError::Abort,
+    };
+    ui.query_frontend(query, &event).await
+}
+
 /// `list_open_files` 的前端往返：发送失败照样等满 5 秒（旧行为）。
 pub async fn query_open_files(ui: &dyn ports::OrchestratorUi) -> String {
     let request_id = uuid::Uuid::new_v4().to_string();

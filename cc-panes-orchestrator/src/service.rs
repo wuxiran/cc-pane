@@ -134,6 +134,7 @@ use context::*;
 use directives::*;
 pub use directives::{PendingDirective, PendingDirectiveMap};
 use dispatch::*;
+pub use files_panes::switch_launch_profile_in_frontend;
 use files_panes::*;
 use host_surface::CallerLaunchId;
 use io_tools::*;

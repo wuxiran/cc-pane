@@ -56,6 +56,11 @@ async function relaunchOne(target: TerminalRelaunchTarget, launchProfileId?: str
   return true;
 }
 
+/** 用另一份运行配置原位重开一个会话；false = 没关掉旧会话，保持原样。 */
+export function relaunchWithProfile(target: TerminalRelaunchTarget, launchProfileId: string): Promise<boolean> {
+  return relaunchOne(target, launchProfileId);
+}
+
 /** 重启给定的 Claude 会话（先迁移 transcript，再逐个原地重开）。 */
 export async function relaunchClaudeTerminals(
   targets: TerminalRelaunchTarget[],
@@ -151,7 +156,7 @@ export async function switchClaudeLaunchProfile(
     { title: i18n.t("switchLaunchProfile", { ns: "panes" }), kind: "warning" },
   );
   if (!confirmed) return;
-  if (await relaunchOne(target, profile.id)) {
+  if (await relaunchWithProfile(target, profile.id)) {
     toastOk(i18n.t("switchLaunchProfileDone", { ns: "panes", name: profile.name }));
   } else {
     toastWarn(i18n.t("switchLaunchProfileFailed", { ns: "panes" }));
