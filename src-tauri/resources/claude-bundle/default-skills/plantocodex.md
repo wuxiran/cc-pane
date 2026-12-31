@@ -167,7 +167,7 @@ mcp__ccpanes__submit_to_session(
 
 worker 更新终态后，引擎会自动把 `[worker-report] id=... status=completed summary=...` 推到 leader 对话里。**不用主动 poll。**
 
-**但**：如果 leader 此刻正在 thinking（执行其他工具调用），PTY 反馈返回 `{sent: false, queued: true, skipReason: "leader busy"}`——引擎会排队，leader 回到空闲时自动补投，不会丢。补投队列仅在 leader 崩溃/exited 时被清空，所以 prompt 仍必须要求 Codex 调 `update_task_binding` 持久化状态（reconcile 的唯一依据）。
+**但**：如果 leader 此刻正在 thinking（执行其他工具调用），PTY 反馈返回 `{sent: false, queued: true, skipReason: "leader busy"}`——引擎会排队，leader 回到空闲时自动补投，不会丢。补投队列持久化，leader 退出后暂停等待用户处置，所以 prompt 仍必须要求 Codex 调 `update_task_binding` 持久化状态（reconcile 的唯一依据）。
 
 **卡住 / 没交差：系统会叫醒你，不用自己计时**（worker 须挂在你的 leader 绑定下：`dispatch_task(parentBindingId)` 或 `register_plan_worker`）：
 

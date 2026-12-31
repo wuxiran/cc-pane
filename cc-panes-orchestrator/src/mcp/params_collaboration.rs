@@ -116,9 +116,18 @@ pub struct McpFindTaskBindingBySessionParams {
     pub session_id: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, schemars::JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveryIntent {
+    Question,
+    Inform,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpReportToLeaderParams {
+    /// question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。
+    pub intent: Option<DeliveryIntent>,
     /// worker TaskBinding ID
     pub worker_id: String,
     /// 可覆盖上报状态；默认使用 worker 当前状态
@@ -133,6 +142,8 @@ pub struct McpReportToLeaderParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpAskLeaderParams {
+    /// question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。
+    pub intent: Option<DeliveryIntent>,
     /// 要 leader 拍板的问题，写清背景
     pub question: String,
     /// 可选项
@@ -165,6 +176,8 @@ pub struct McpRetryTaskParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpSendToWorkerParams {
+    /// question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。
+    pub intent: Option<DeliveryIntent>,
     /// 目标 worker 的 PTY session ID；与 planId 二选一
     pub worker_session_id: Option<String>,
     /// leader TaskBinding ID；向其全部已注册 worker 广播，与 workerSessionId 二选一

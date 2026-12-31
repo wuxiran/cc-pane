@@ -25,6 +25,10 @@
 - See visuals right in Agent Chat replies. `html-preview` (HTML/SVG) and Mermaid blocks render inline once complete. HTML/SVG previews have a code toggle, copy and expand, and ordinary HTML/SVG code gets a Preview button. Previews are isolated: their scripts don't run and nothing loads from the web.
 - When an Agent Chat turn stops at a usage limit, a banner shows when it resets (if known). "Resume at reset" continues automatically at that time; the app must stay open. Works with Claude and Codex.
 - Agent Chat adds find in conversation (⌘F / Ctrl+F), reading replies aloud with offline system voices, and a draft stash (⌘S / Ctrl+S). Pasted text of 32 KiB or more becomes a file attachment; ⌘⇧V / Ctrl+Shift+V pastes it inline.
+- Team work: a plan leader registered with `metadata: {"readOnly": true}` can only inspect and coordinate while its task is open. CC-Panes tools that write, and in Claude also Edit, Write, Bash and unrecognised tools, are refused with a message to dispatch a worker. Leaders are not read-only unless registered this way.
+- Team work: `report_to_leader`, `ask_leader` and `send_to_worker` accept `intent: "inform"` to leave a note in the receiver's inbox without typing into its terminal. `delivery_queue` lists the inbox and paused deliveries; retry and discard are done by you with `cc-panes-ctl call delivery_queue`.
+- Code review you can act on: a reviewer worker records approve or reject against an exact commit and tree (`cc-panes-ctl review-tree <worktree>` prints them). `cc-panes-ctl merge-reviewed` merges an approved worktree only if nothing changed since the review, and `cc-panes-ctl undo-reviewed` reverts that merge with a new commit. See docs/120.
+- `list_launch_history` returns a `snapshot` for new launches: the profile, provider, account and model IDs plus hashes of the profile, account settings, launch command and MCP setup. No keys, secret values or paths are stored.
 
 ### Changed
 - Sessions you start or resume on the phone now open as tabs on the computer, in the layout of their workspace. Your current view stays put; a notice lets you jump to the new tab. Sessions started while the window was closed are added when you next open it.
@@ -37,6 +41,8 @@
 - Phone: session lists show the last message you sent to each session under its title, and search finds it. Titles stay as they are. Works for Claude, Codex and Grok terminals and for Agent Chats; other sessions keep their previous subtitle. Requires this version on the computer.
 - Phone: "All history" now lists Agent Chats along with terminal sessions, and its filter can show only one or the other. Open sessions have the same swipe and long-press actions as the Sessions page, plus Favorite; swipe left on an ended session to resume it.
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
+- Team work: directives, worker reports and tab messages waiting for a busy session are saved and survive a restart. If the receiving session has ended they are paused instead of dropped, and you decide to retry or discard them with `delivery_queue`. A tab message still goes to the tab's new session when the tab already has one.
+- Claude's PreToolUse hook now waits for CC-Panes to answer (up to 0.75 s) so a read-only leader can be refused before the tool runs.
 
 ### Fixed
 - macOS: the main window no longer crashes when a page in a browser tab never loads (for example, the address cannot be reached).
@@ -65,6 +71,8 @@
 - Remote projects opened with the Claude on this computer: Esc, a timeout or closing the tab now stops the remote command, and a command killed by a signal is reported as failed. Overwriting a file can no longer truncate it if the connection drops. An unsaved SSH password, WSL or another CLI gets a clear message, and you choose the SSH host when several match. On BusyBox hosts (Alpine, routers) a command that ignores the terminate signal is now really stopped instead of being reported as stopped while it keeps running.
 - Phone: sessions that are running no longer disappear from the home list. Agent Chats show "done, unseen". Approval alerts for a waiting chat arrive within seconds, and stale ones are dropped. Reopening a terminal never presses Return for you, and a deleted launch profile is forgotten.
 - The Sessions view lists live sessions from every layout, not only the current one, and a click jumps to the layout that holds the tab. Sessions without a desktop tab, including ones only held by a task, now appear at the top of the default Explorer sidebar, where one click opens them as a tab.
+- A resumed session that quits within two minutes is no longer reported as a failed resume just because its output contains the word "error"; that now also needs a non-zero exit code. A failed resume is recorded in launch history, and a worker that dies this way tells its leader why.
+- Phone: terminal input and resize commands carry a request ID, and the computer ignores one it has already received. Requires this version on the computer and the phone.
 
 ## 0.14.0 - 2026-12-30
 

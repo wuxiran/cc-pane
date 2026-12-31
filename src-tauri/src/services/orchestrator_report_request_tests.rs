@@ -72,6 +72,7 @@ fn complete_request_worker(fixture: &ReportRequestFixture) -> TaskBinding {
 
 fn explicit_completion_request(fixture: &ReportRequestFixture) -> McpReportToLeaderParams {
     McpReportToLeaderParams {
+        intent: None,
         worker_id: fixture.worker_id.clone(),
         status: Some("completed".into()),
         summary: Some("Codex 执行完成,改动 3 文件,详见 PTY".into()),
@@ -291,6 +292,7 @@ async fn r10_failed_delivery_retries_and_later_result_versions_have_distinct_lif
     let retry = worker_report_requests::report(
         fixture.runtime.clone(),
         McpReportToLeaderParams {
+            intent: None,
             worker_id: fixture.worker_id.clone(),
             status: None,
             summary: Some("retry failed outcome report".into()),
@@ -507,6 +509,7 @@ async fn structured_result_is_validated_stored_and_reported() {
     let rejected = worker_report_requests::report(
         fixture.runtime.clone(),
         McpReportToLeaderParams {
+            intent: None,
             worker_id: fixture.worker_id.clone(),
             status: Some("completed".into()),
             summary: Some("done".into()),
@@ -520,6 +523,7 @@ async fn structured_result_is_validated_stored_and_reported() {
     let accepted = worker_report_requests::report(
         fixture.runtime.clone(),
         McpReportToLeaderParams {
+            intent: None,
             worker_id: fixture.worker_id.clone(),
             status: Some("completed".into()),
             summary: Some("done".into()),
@@ -567,4 +571,44 @@ async fn unreported_worker_exit_wakes_the_leader_with_next_steps() {
     assert!(delivered.contains("没有上报结果") && delivered.contains("exit=3"), "{delivered}");
     // A worker registered by hand (not dispatch_task) cannot be replayed verbatim.
     assert!(delivered.contains("无法原样重派"), "{delivered}");
+}
+
+#[tokio::test]
+async fn durable_reports_survive_reinstallation_and_inform_does_not_touch_pty() {
+    let fixture = report_request_fixture();
+    let mut notice = explicit_completion_request(&fixture);
+    notice.intent = Some(cc_panes_orchestrator::mcp::params_collaboration::DeliveryIntent::Inform);
+    let sent = worker_report_requests::report(fixture.runtime.clone(), notice).await;
+    assert!(sent.sent);
+    assert!(fixture.backend.submits().is_empty());
+    let store = fixture.runtime.task_binding_service.deliveries();
+    assert_eq!(store.list("inbox").unwrap().len(), 1);
+    assert!(store.list("queued").unwrap().is_empty());
+
+    set_report_leader_status(&fixture, SessionStatus::Thinking);
+    let queued = worker_report_requests::report(
+        fixture.runtime.clone(),
+        explicit_completion_request(&fixture),
+    ).await;
+    assert!(queued.queued);
+    assert_eq!(store.list("queued").unwrap().len(), 1);
+    let fresh = directive_test_runtime(
+        fixture.backend.clone(),
+        fixture.runtime.task_binding_service.clone(),
+    );
+    let history = Arc::new(cc_panes_core::services::LaunchHistoryService::new(Arc::new(
+        cc_panes_core::repository::HistoryRepository::new(Arc::new(
+            cc_panes_core::repository::Database::new_fallback().unwrap(),
+        )),
+    )));
+    let tasks = cc_panes_orchestrator::service::worker_supervision::install(fresh.clone(), history);
+    assert_eq!(fresh.pending_worker_reports.lock().unwrap()["leader-session"].len(), 1);
+    fixture.backend.set_status("leader-session", SessionStatus::Idle);
+    fresh.session_state_machine.on_event(
+        "leader-session", &cc_cli_adapters::CcPaneEvent::TurnEnd, None, &serde_json::json!({}),
+    );
+    flush_pending_reports(fresh.clone(), "leader-session".into()).await;
+    assert_eq!(fixture.backend.submits().len(), 1);
+    assert!(store.list("queued").unwrap().is_empty());
+    for task in tasks { task.abort(); }
 }

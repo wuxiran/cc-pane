@@ -47,6 +47,11 @@ impl LaunchHistoryService {
         Self { repo }
     }
 
+    /// 启动时冻结的配置指纹；旧记录或旧库没有时为 `None`。
+    pub fn launch_snapshot(&self, launch: &str) -> Result<Option<serde_json::Value>, String> {
+        self.repo.launch_snapshot(launch)
+    }
+
     /// 添加启动记录，返回记录 ID
     #[allow(clippy::too_many_arguments)]
     pub fn add(

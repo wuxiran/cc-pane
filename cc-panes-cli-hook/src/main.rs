@@ -165,7 +165,16 @@ fn dispatch_with_business_raw(event_name: &str, kind: DispatchKind, raw: &str) {
         return;
     }
 
-    events::dispatch::report_with_payload(event_name, raw);
+    if events::dispatch::report_with_payload(event_name, raw) {
+        println!(
+            "{}",
+            serde_json::json!({"hookSpecificOutput":{
+                "hookEventName":"PreToolUse", "permissionDecision":"deny",
+                "permissionDecisionReason":"当前 leader 为只读模式，请派发 worker 执行写操作。"
+            }})
+        );
+        return;
+    }
 
     // OSC in-band 通道：仅纯状态子命令与 stdout 无输出的业务子命令可发
     // （terminalSequence JSON 必须独占 stdout；session-init/resume 的

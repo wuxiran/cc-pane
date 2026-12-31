@@ -51,25 +51,33 @@ pub fn resolve_caller_session_id_for_launch_id(
     let launch_id = launch_id
         .map(str::to_string)
         .ok_or_else(|| format!("拒绝 {}：调用方缺少 launchId 身份上下文", operation))?;
+    lookup_caller_session(state, &launch_id)?.ok_or_else(|| {
+        format!(
+            "拒绝 {}：launchId '{}' 未关联活动会话",
+            operation, launch_id
+        )
+    })
+}
+
+/// Full-surface calls may originate outside a PTY (for example, a bot).
+/// Distinguish missing identity from a failed backend lookup.
+pub(super) fn lookup_caller_session(
+    state: &AppState,
+    launch_id: &str,
+) -> Result<Option<String>, String> {
     if let Some(session_id) = state
         .terminal_backend
         .backend()
-        .find_session_id_by_launch_id(&launch_id)
+        .find_session_id_by_launch_id(launch_id)
         .map_err(|error| format!("解析调用方 launchId 失败: {}", error))?
     {
-        return Ok(session_id);
+        return Ok(Some(session_id));
     }
     state
         .launch_history_service
-        .find_by_launch_id(&launch_id)
-        .map_err(|error| format!("查询调用方 launch history 失败: {}", error))?
-        .and_then(|record| record.pty_session_id)
-        .ok_or_else(|| {
-            format!(
-                "拒绝 {}：launchId '{}' 未关联活动会话",
-                operation, launch_id
-            )
-        })
+        .find_by_launch_id(launch_id)
+        .map(|row| row.and_then(|record| record.pty_session_id))
+        .map_err(|error| format!("查询调用方 launch history 失败: {}", error))
 }
 
 /// Status as reported to MCP callers, plus the visible approval question when a

@@ -188,6 +188,12 @@ pub fn record_dropped_pending_reports(
 ) -> usize {
     let mut updated = 0;
     for dropped_report in dropped {
+        if let Err(error) = task_binding_service
+            .deliveries()
+            .finish(dropped_report.report.correlation_id(), "queued")
+        {
+            warn!(%error,"failed to retire dropped report");
+        }
         warn!(
             worker_id = %dropped_report.report.worker().id,
             reason = dropped_report.reason,
@@ -253,6 +259,12 @@ pub fn clear_pending_reports_and_emit(
             .pending_worker_reports
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if map.contains_key(leader_session_id)
+            && delivery::pause(state, leader_session_id, "report")
+        {
+            map.remove(leader_session_id);
+            return 0;
+        }
         clear_pending_reports(&mut map, leader_session_id)
     };
     let now = std::time::Instant::now();
@@ -286,6 +298,7 @@ pub async fn flush_pending_reports(state: CollabCtx, leader_session_id: String) 
         "flushing pending worker reports to leader"
     );
     for report in batch.reports {
+        let key = report.correlation_id().to_owned();
         let worker_id = report.worker().id.clone();
         let attempt = report.attempt().saturating_add(1);
         let queued_at = report.queued_at();
@@ -296,6 +309,13 @@ pub async fn flush_pending_reports(state: CollabCtx, leader_session_id: String) 
             Some(queued_at),
         )
         .await;
+        let reason = result.skip_reason.as_deref().unwrap_or_default();
+        if result.sent || reason.starts_with("duplicate report") || reason.starts_with("superseded")
+        {
+            delivery::finish(&state, &key);
+        } else if !result.queued && delivery::pause(&state, &leader_session_id, "report") {
+            break;
+        }
         debug!(
             leader_session_id,
             worker_id,
@@ -343,9 +363,13 @@ fn enqueue_and_recheck_with_queued_at(
             .pending_worker_reports
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        match queued_at {
+        let mut staged = PendingReportMap::new();
+        if let Some(queue) = map.get(leader_session_id) {
+            staged.insert(leader_session_id.into(), queue.clone());
+        }
+        let result = match queued_at {
             Some(queued_at) => enqueue_pending_report_with_queued_at(
-                &mut map,
+                &mut staged,
                 leader_session_id,
                 worker.clone(),
                 attempt,
@@ -353,13 +377,35 @@ fn enqueue_and_recheck_with_queued_at(
                 queued_at,
             ),
             None => enqueue_pending_report_at_attempt(
-                &mut map,
+                &mut staged,
                 leader_session_id,
                 worker.clone(),
                 attempt,
                 std::time::Instant::now(),
             ),
+        };
+        if result.accepted {
+            let report = staged[leader_session_id]
+                .iter()
+                .find(|r| r.worker().id == worker.id)
+                .expect("accepted report");
+            let removed = result
+                .dropped
+                .iter()
+                .map(|drop| drop.report.correlation_id())
+                .collect::<Vec<_>>();
+            if let Err(error) = state.task_binding_service.deliveries().put(
+                report.correlation_id(),
+                leader_session_id,
+                "report",
+                report,
+                &removed,
+            ) {
+                return LeaderReportResult::skipped(format!("汇报排队落库失败: {error}"));
+            }
         }
+        map.extend(staged);
+        result
     };
     if !enqueue_result.accepted {
         debug!(

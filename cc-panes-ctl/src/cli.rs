@@ -27,6 +27,24 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Print the clean worktree HEAD and tree IDs for a code review.
+    ReviewTree { path: PathBuf },
+    /// Merge an approved linked worktree, only onto the named unchanged base.
+    MergeReviewed {
+        target: PathBuf,
+        source: PathBuf,
+        #[arg(long)]
+        reviewer: String,
+        #[arg(long)]
+        expected_head: String,
+    },
+    /// Revert a reviewed merge at HEAD without rewriting history.
+    UndoReviewed {
+        target: PathBuf,
+        #[arg(long)]
+        merge: String,
+    },
+
     /// Use Codex App Server directly (independent of the desktop daemon).
     Codex {
         #[command(subcommand)]
@@ -297,6 +315,14 @@ pub fn execute(cli: Cli) -> Result<(), CliExit> {
         launch_id: std::env::var("CC_PANES_LAUNCH_ID").ok(),
     };
     match cli.command {
+        Command::ReviewTree { path } => commands::review::inspect(&path),
+        Command::MergeReviewed {
+            target,
+            source,
+            reviewer,
+            expected_head,
+        } => commands::review::merge(&context, &target, &source, &expected_head, &reviewer),
+        Command::UndoReviewed { target, merge } => commands::review::undo(&target, &merge),
         Command::Codex { command } => crate::codex::execute(command, cli.json),
         Command::Status => commands::status(&context),
         Command::Sessions { command } => match command {

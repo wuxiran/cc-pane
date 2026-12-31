@@ -125,7 +125,8 @@ impl Background {
             }
         }));
         let transitions = sm.subscribe_transitions();
-        let mut tasks = worker_supervision::install(collab.clone());
+        let mut tasks =
+            worker_supervision::install(collab.clone(), state.launch_history_service.clone());
         tasks.push(runtime.spawn(reports::run_pending_report_level_scan(collab.clone())));
         tasks.push(runtime.spawn(directives::run_pending_directive_level_scan(collab.clone())));
         tasks.push(

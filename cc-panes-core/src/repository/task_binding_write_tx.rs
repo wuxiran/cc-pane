@@ -79,6 +79,51 @@ impl<'c> BindingTx<'c> {
         )?)
     }
 
+    /// The verdict and report revision must commit together. Later metadata edits
+    /// cannot replace the immutable verdict or reattach it to another revision.
+    pub(crate) fn bind_review(
+        &self,
+        binding: &TaskBinding,
+        review: &serde_json::Value,
+    ) -> AppResult<()> {
+        let valid = |value: &str| {
+            matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
+        };
+        let head = review["head"].as_str().unwrap_or_default();
+        let tree = review["tree"].as_str().unwrap_or_default();
+        let verdict = review["verdict"].as_str().unwrap_or_default();
+        if binding.worker_kind.as_deref() != Some("reviewer")
+            || binding.status != TaskBindingStatus::Completed
+            || binding.session_id.is_none()
+            || binding.session_id.as_deref() != review["sessionId"].as_str()
+            || !valid(head)
+            || !valid(tree)
+            || head.len() != tree.len()
+            || !matches!(verdict, "approve" | "reject")
+        {
+            return Err("codeReview requires a completed reviewer, full head/tree IDs and approve or reject".into());
+        }
+        let n = self.conn.execute(
+            "INSERT INTO code_reviews(binding_id,revision,session_id,commit_id,tree_id,verdict)
+            VALUES (?1,?2,?3,?4,?5,?6)
+            ON CONFLICT(binding_id,revision) DO UPDATE SET verdict=excluded.verdict
+            WHERE session_id=excluded.session_id AND commit_id=excluded.commit_id
+              AND tree_id=excluded.tree_id AND verdict=excluded.verdict",
+            rusqlite::params![
+                binding.id,
+                binding.report_revision,
+                binding.session_id,
+                head,
+                tree,
+                verdict
+            ],
+        )?;
+        if n == 0 {
+            return Err("this report revision already has a different review".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn insert(&self, binding: &TaskBinding) -> AppResult<()> {
         Ok(TaskBindingRepository::insert_on(self.conn, binding)?)
     }

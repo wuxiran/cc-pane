@@ -586,4 +586,40 @@ pub(super) const V37_ONWARD: &[Migration] = &[
                 ON tab_schedule_runs(schedule_id, fired_at);
         ",
     },
+    Migration {
+        version: 58,
+        description: "durable orchestration deliveries and passive inbox",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS orchestration_deliveries (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                target TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_delivery_target ON orchestration_deliveries(target,kind,state);
+        ",
+    },
+    Migration {
+        version: 59,
+        description: "immutable effective launch configuration fingerprint",
+        up_sql: "ALTER TABLE launch_history ADD COLUMN launch_snapshot TEXT;",
+    },
+    Migration {
+        version: 60,
+        description: "review decisions pinned to Git objects and binding revision",
+        up_sql: "
+            CREATE TABLE IF NOT EXISTS code_reviews (
+                binding_id TEXT NOT NULL REFERENCES task_bindings(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,
+                session_id TEXT NOT NULL,
+                commit_id TEXT NOT NULL,
+                tree_id TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                PRIMARY KEY(binding_id,revision)
+            );
+        ",
+    },
 ];

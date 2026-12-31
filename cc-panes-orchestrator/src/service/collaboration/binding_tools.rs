@@ -4,6 +4,19 @@ use super::*;
 
 #[tool_router(router = binding_tool_router, vis = "pub")]
 impl McpToolHandler {
+    /// 管理暂停投递和静默收件箱。重投和丢弃只供用户通过 ctl 操作。
+    #[tool]
+    pub async fn delivery_queue(
+        &self,
+        Parameters(params): Parameters<delivery::DeliveryParams>,
+        extensions: Extensions,
+    ) -> String {
+        delivery::manage(&self.state, params, &extensions)
+            .await
+            .unwrap_or_else(|error| serde_json::json!({"error":error}))
+            .to_string()
+    }
+
     /// 创建 TaskBinding（编排任务记录）。
     #[tool]
     pub async fn create_task_binding(
@@ -51,7 +64,12 @@ impl McpToolHandler {
         };
         info!(id = %params.id, "mcp::update_task_binding");
         let task_id = params.id.clone();
-        let metadata = match workflow_tools::merge_validated_result(
+        let explicit_review = params
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("codeReview"))
+            .is_some();
+        let mut metadata = match workflow_tools::merge_validated_result(
             &self.state.task_binding_service,
             &task_id,
             params.metadata,
@@ -61,6 +79,13 @@ impl McpToolHandler {
             Err(error) => return format!("错误: {error}"),
         };
 
+        // A workflow result can inherit existing metadata. It must never
+        // reissue an old approval for a new report revision.
+        if !explicit_review {
+            if let Some(fields) = metadata.as_mut().and_then(|m| m.as_object_mut()) {
+                fields.remove("codeReview");
+            }
+        }
         let req = UpdateTaskBindingRequest {
             title: params.title,
             role: params.role.and_then(|s| s.parse::<TaskBindingRole>().ok()),
@@ -193,6 +218,16 @@ impl McpToolHandler {
                 "error":"你没有 leader（不是被派出的 worker），直接问用户即可"
             }));
         };
+        if params.intent == Some(DeliveryIntent::Inform) {
+            return match delivery::inform_parent(
+                &CollabCtx::from_app_state(&self.state),
+                &worker,
+                &params.question,
+            ) {
+                Ok(()) => reply(serde_json::json!({"sent":true,"delivery":"inbox"})),
+                Err(error) => reply(serde_json::json!({"error":error})),
+            };
+        }
         let text = worker_supervision::worker_question_text(
             &worker,
             &params.question,
@@ -339,7 +374,8 @@ impl McpToolHandler {
         };
 
         let runtime = CollabCtx::from_app_state(&self.state);
-        let submit = params.submit.unwrap_or(true);
+        let submit =
+            params.intent == Some(DeliveryIntent::Question) || params.submit.unwrap_or(true);
         for target in targets {
             let Some(session_id) = target.session_id.clone() else {
                 result.failed.push(DirectiveFailure {
@@ -349,6 +385,17 @@ impl McpToolHandler {
                 });
                 continue;
             };
+            if params.intent == Some(DeliveryIntent::Inform) {
+                match delivery::inform(&runtime, &session_id, &leader.id, &params.message) {
+                    Ok(()) => result.delivered.push(session_id),
+                    Err(reason) => result.failed.push(DirectiveFailure {
+                        worker_session_id: Some(session_id),
+                        worker_binding_id: target.worker_binding_id,
+                        reason,
+                    }),
+                }
+                continue;
+            }
             let directive_id = uuid::Uuid::new_v4().to_string();
             let message = externalize_long_prompt(
                 &target.project_path,
