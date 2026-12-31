@@ -10,6 +10,13 @@ struct TranscriptCache: Codable, Equatable {
     /// 电脑上是否还有更早的。
     var hasEarlier: Bool
 
+    /// 这一段和缓存有没有接上（缓存还空着也算）。
+    func touches(_ page: [TranscriptMessage]) -> Bool {
+        guard !messages.isEmpty else { return true }
+        let known = Set(messages.map(\.id))
+        return page.contains { known.contains($0.id) }
+    }
+
     /// 合并最新一页（时间正序）：与缓存末尾有重叠就只接上新的；没有重叠（离开太久 / 会话换了）就以最新一页重来。
     /// 返回是否有变化。
     mutating func mergeLatest(_ page: [TranscriptMessage], pageHasEarlier: Bool, pageBefore: String?) -> Bool {

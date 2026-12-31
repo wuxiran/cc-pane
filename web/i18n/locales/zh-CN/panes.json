@@ -818,7 +818,7 @@
   "terminalReference": {
     "drop": "松手，在输入框里引用这个终端",
     "unavailable": "这个终端或目标会话已不可用",
-    "shell": "[终端「{{title}}」sessionId={{sessionId}}，可用 ccpanes 的 get_session_output 读输出、submit_to_session 发命令]",
+    "shell": "[终端「{{title}}」tabId={{tabId}} sessionId={{sessionId}}，可用 ccpanes 的 get_session_output 读输出、submit_to_session 发命令；会话找不到时用 list_panes 按 tabId 重新定位]",
     "agent": "[会话「{{title}}」tabId={{tabId}} sessionId={{sessionId}}，可用 ccpanes 的 get_session_output 读输出、message_tab 发消息]"
   },
   "sessionPointer": {

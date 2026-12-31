@@ -249,9 +249,19 @@ final class SessionNotifier: NSObject {
         guard prefs.enabled else { return }
         let favorites = Set(FavoriteStore.shared.items.map(\.resumeId))
         let outgoing = policy.process(alerts, context: contexts, book: watch, favorites: favorites,
-                                      viewing: viewingIds, now: now)
+                                      viewing: viewingIds, waitingChats: waitingChats(hub), now: now)
         guard authorization == .authorized || authorization == .provisional else { return }
         for alert in outgoing { post(alert) }
+    }
+
+    /// 各电脑上此刻在等你的对话（攒着的提醒发之前核对用）。离线 / 对话列表没拉到的电脑不在里面。
+    private func waitingChats(_ hub: ConnectionHub) -> [String: Set<String>] {
+        var out: [String: Set<String>] = [:]
+        for link in hub.links where link.status.isOnline {
+            guard let chats = link.chats, chats.loaded else { continue }
+            out[link.id] = Set(chats.chats.filter { $0.pendingTotal > 0 }.map(\.chatId))
+        }
+        return out
     }
 
     /// 这台电脑的远程推送已就绪（登记成功 + 电脑端配了 APNs）。

@@ -10,8 +10,10 @@
 //! - **被遮挡的 WKWebView 不绘制**：窗口是置顶浮层，建出来就在最前面，不会被遮挡，
 //!   因此不需要像普通后台建窗那样补 `set_focus`。
 //! - **默认只待在主窗口所在的桌面**：用户在别的桌面（Space）时卡片先留在队列里，切回来
-//!   再建窗（`on_active_space_changed`）；屏幕也跟主窗口，不跟光标。设置里的
-//!   `popup_follow_desktop` 恢复「在哪个桌面都弹」。macOS 的部分在 `notify_popup_macos.rs`。
+//!   再建窗；屏幕也跟主窗口，不跟光标。主窗口收进托盘 / 最小化时没有「所在桌面」，卡片
+//!   在所有桌面都显示。每次来新卡、切桌面、主窗口获得焦点都重新判断一次（`plan_desktop`），
+//!   主窗口换了桌面卡片跟着换。设置里的 `popup_follow_desktop` 恢复「在哪个桌面都弹」。
+//!   macOS 的部分在 `notify_popup_macos.rs`；Linux 没有接入判断，一直在所有工作区显示。
 //! - 所有建窗 / 销毁都在 `spawn_blocking` 里做：同步命令跑在主线程上，在主线程同步建
 //!   WebView2 会死锁（见 `create_popup_terminal_window` 的注释）。
 
@@ -112,7 +114,7 @@ const TRANSPARENT_INIT_SCRIPT: &str = r#"(function () {
   }).observe(document, { childList: true });
 })();"#;
 
-fn service(app: &AppHandle) -> Option<Arc<NotifyPopupService>> {
+pub(super) fn service(app: &AppHandle) -> Option<Arc<NotifyPopupService>> {
     app.try_state::<Arc<NotifyPopupService>>()
         .map(|state| state.inner().clone())
 }
@@ -165,6 +167,7 @@ pub fn present_card(app: &AppHandle, card: PopupCard) {
         return;
     };
     if is_muted(app, &card.session_id) {
+        service.hold_muted(card);
         return;
     }
     let replaced = service.upsert(card.clone());
@@ -172,12 +175,13 @@ pub fn present_card(app: &AppHandle, card: PopupCard) {
     schedule_sync(app, Some(card));
 }
 
-fn is_muted(app: &AppHandle, session_id: &str) -> bool {
+pub(super) fn is_muted(app: &AppHandle, session_id: &str) -> bool {
     app.try_state::<Arc<NotificationPreferenceService>>()
         .is_some_and(|prefs| prefs.snoozed(Some(session_id), now_ms()))
 }
 
-/// 开始静音：立刻收走屏幕上的卡片。它们仍是未读，留在通知历史里。
+/// 开始静音：立刻收走屏幕上的卡片。它们仍是未读，留在通知历史里；等人回答的那些记下来，
+/// 静音结束时还没处理就再出一次（`NotificationService::resurface_waiting`）。
 pub fn clear_cards(app: &AppHandle) {
     let Some(service) = service(app) else {
         return;
@@ -186,11 +190,10 @@ pub fn clear_cards(app: &AppHandle) {
     schedule_sync(app, None);
 }
 
-/// 用户切换了桌面：之前因为不在主窗口所在桌面而攒着的卡片，此刻可能可以显示了。
+/// 主窗口可能换了桌面、或者用户切换了桌面：重新判断卡片该在哪个桌面显示。
 #[cfg(target_os = "macos")]
 pub fn on_active_space_changed(app: &AppHandle) {
-    let waiting = service(app).is_some_and(|service| !service.is_empty());
-    if waiting && app.get_webview_window(NOTIFY_POPUP_LABEL).is_none() {
+    if service(app).is_some_and(|service| !service.is_empty()) {
         schedule_sync(app, None);
     }
 }
@@ -200,19 +203,83 @@ fn follows_desktop(app: &AppHandle) -> bool {
         .is_some_and(|settings| settings.get_settings().notification.popup_follow_desktop)
 }
 
-/// 主窗口在另一个桌面上时先不建窗。主窗口收进托盘 / 最小化时没有「所在桌面」，照常显示。
-fn should_hold(follow_desktop: bool, main_on_other_desktop: impl FnOnce() -> bool) -> bool {
-    !follow_desktop && main_on_other_desktop()
+/// 主窗口相对用户当前桌面的位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) enum MainDesktop {
+    /// 收进托盘 / 最小化：没有「所在桌面」。
+    Nowhere,
+    Here,
+    Elsewhere,
 }
 
-fn main_on_other_desktop(app: &AppHandle) -> bool {
-    #[cfg(target_os = "macos")]
-    return super::notify_popup_macos::main_on_other_space(app);
-    // Windows 虚拟桌面 / Linux 工作区没有接入判断：按「就在当前桌面」处理。
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-        false
+/// 已有的卡片窗口在哪。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) struct PopupDesktop {
+    pub here: bool,
+    /// 当前设成了在所有桌面显示。
+    pub everywhere: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DesktopPlan {
+    /// 在所有桌面显示（建窗，或把已有窗口改成这样）。
+    Everywhere,
+    /// 固定在当前桌面（建窗，或把已有窗口搬过来）。
+    Here,
+    /// 已有窗口位置正确，不动。
+    Keep,
+    /// 主窗口在别的桌面：此刻不显示，切过去时再建。
+    Hold,
+}
+
+fn plan_desktop(
+    follow_desktop: bool,
+    main: MainDesktop,
+    popup: Option<PopupDesktop>,
+) -> DesktopPlan {
+    if follow_desktop || main == MainDesktop::Nowhere {
+        return match popup {
+            Some(popup) if popup.everywhere => DesktopPlan::Keep,
+            _ => DesktopPlan::Everywhere,
+        };
+    }
+    match (main, popup) {
+        (MainDesktop::Elsewhere, None) => DesktopPlan::Hold,
+        // 主窗口走了、卡片还在眼前：收掉，用户切到主窗口的桌面时再建。
+        (MainDesktop::Elsewhere, Some(popup)) if popup.here => DesktopPlan::Hold,
+        // 两个都不在眼前，多半在一起；不在一起的话切过去时会搬。
+        (MainDesktop::Elsewhere, Some(_)) => DesktopPlan::Keep,
+        (_, Some(popup)) if popup.here && !popup.everywhere => DesktopPlan::Keep,
+        _ => DesktopPlan::Here,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn current_desktop_plan(
+    app: &AppHandle,
+    follow_desktop: bool,
+    popup: Option<&WebviewWindow>,
+) -> DesktopPlan {
+    use super::notify_popup_macos::{main_desktop, popup_desktop};
+    plan_desktop(follow_desktop, main_desktop(app), popup.map(popup_desktop))
+}
+
+/// Windows 虚拟桌面 / Linux 工作区没有接入判断：建一次就不再动。Linux 沿用一直以来的
+/// 「所有工作区都显示」，否则切走之后就看不到了。
+#[cfg(not(target_os = "macos"))]
+fn current_desktop_plan(
+    _app: &AppHandle,
+    follow_desktop: bool,
+    popup: Option<&WebviewWindow>,
+) -> DesktopPlan {
+    if popup.is_some() {
+        DesktopPlan::Keep
+    } else if follow_desktop || cfg!(target_os = "linux") {
+        plan_desktop(true, MainDesktop::Here, None)
+    } else {
+        plan_desktop(false, MainDesktop::Here, None)
     }
 }
 
@@ -288,6 +355,11 @@ pub fn on_window_focused(app: &AppHandle, label: &str) {
     };
     let sessions = service.carded_sessions_visible_in(label);
     dismiss_sessions(app, &service, &sessions);
+    // 主窗口从托盘回来 / 搬到了别的桌面：卡片跟着它。
+    #[cfg(target_os = "macos")]
+    if label == "main" {
+        on_active_space_changed(app);
+    }
 }
 
 fn dismiss_sessions(app: &AppHandle, service: &NotifyPopupService, sessions: &[String]) {
@@ -362,7 +434,7 @@ fn schedule_sync(app: &AppHandle, fallback: Option<PopupCard>) {
     tauri::async_runtime::spawn_blocking(move || sync_window(&app, fallback));
 }
 
-/// 让窗口与卡片队列一致：空 → 销毁；非空 → 有窗推数据，无窗建窗。
+/// 让窗口与卡片队列一致：空 → 销毁；非空 → 有窗推数据（必要时换桌面），无窗建窗。
 fn sync_window(app: &AppHandle, fallback: Option<PopupCard>) {
     let Some(service) = service(app) else {
         return;
@@ -374,44 +446,94 @@ fn sync_window(app: &AppHandle, fallback: Option<PopupCard>) {
     let existing = app.get_webview_window(NOTIFY_POPUP_LABEL);
     if service.is_empty() {
         if let Some(window) = existing {
-            if let Err(error) = window.destroy() {
-                warn!(%error, "notify-popup: destroy failed");
-            }
-            service.reset_window_state();
-            emit_to_main(app, NOTIFY_POPUP_CLOSED_EVENT, ());
-        }
-        return;
-    }
-    if existing.is_some() {
-        if crate::webview_reliability::webview_emits_allowed() {
-            if let Err(error) = app.emit_to(
-                NOTIFY_POPUP_LABEL,
-                NOTIFY_POPUP_CARDS_EVENT,
-                service.cards(),
-            ) {
-                debug!(%error, "notify-popup: push cards failed");
-            }
+            destroy_window(app, &service, &window);
         }
         return;
     }
     let follow_desktop = follows_desktop(app);
-    if should_hold(follow_desktop, || main_on_other_desktop(app)) {
+    let plan = current_desktop_plan(app, follow_desktop, existing.as_ref());
+    if plan == DesktopPlan::Hold {
         debug!("notify-popup: main window is on another desktop; holding cards");
+        if let Some(window) = existing {
+            destroy_window(app, &service, &window);
+        }
         return;
     }
+    if let Some(window) = existing {
+        place_existing(app, &service, &window, plan, follow_desktop);
+        push_cards(app, &service);
+        return;
+    }
+    create_window(app, &service, plan, follow_desktop, fallback);
+}
+
+fn destroy_window(app: &AppHandle, service: &NotifyPopupService, window: &WebviewWindow) {
+    if let Err(error) = window.destroy() {
+        warn!(%error, "notify-popup: destroy failed");
+    }
+    service.reset_window_state();
+    emit_to_main(app, NOTIFY_POPUP_CLOSED_EVENT, ());
+}
+
+fn push_cards(app: &AppHandle, service: &NotifyPopupService) {
+    if !crate::webview_reliability::webview_emits_allowed() {
+        return;
+    }
+    if let Err(error) = app.emit_to(
+        NOTIFY_POPUP_LABEL,
+        NOTIFY_POPUP_CARDS_EVENT,
+        service.cards(),
+    ) {
+        debug!(%error, "notify-popup: push cards failed");
+    }
+}
+
+/// 把已有窗口换到该在的桌面，不销毁重建：卡片的回复框里可能有没发出去的字。
+fn place_existing(
+    app: &AppHandle,
+    service: &NotifyPopupService,
+    window: &WebviewWindow,
+    plan: DesktopPlan,
+    follow_desktop: bool,
+) {
+    // 主窗口可能换了屏（每块屏有各自的桌面）；屏没变就不动位置。
+    let area = pick_work_area(app, follow_desktop);
+    if !follow_desktop && area.is_some() && area != service.work_area() {
+        service.set_work_area(area);
+        if let Some(area) = area {
+            let height = service.content_height().unwrap_or(INITIAL_HEIGHT);
+            apply_geometry(window, popup_geometry(area, height, default_anchor()));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if plan != DesktopPlan::Keep {
+        super::notify_popup_macos::place_and_show(window, plan == DesktopPlan::Everywhere);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = plan;
+}
+
+fn create_window(
+    app: &AppHandle,
+    service: &NotifyPopupService,
+    plan: DesktopPlan,
+    follow_desktop: bool,
+    fallback: Option<PopupCard>,
+) {
+    let everywhere = plan == DesktopPlan::Everywhere;
     let area = pick_work_area(app, follow_desktop);
     service.set_work_area(area);
     let height = service.content_height().unwrap_or(INITIAL_HEIGHT);
     let geometry = area.map(|area| popup_geometry(area, height, default_anchor()));
-    match build_window(app, geometry, area.map(|a| a.scale), follow_desktop) {
+    match build_window(app, geometry, area.map(|a| a.scale), everywhere) {
         // 窗口挂载后自己拉全量卡片（get_notify_popup_cards），这里不必推。
         Ok(window) => {
             if let Some(geometry) = geometry {
                 apply_geometry(&window, geometry);
             }
             #[cfg(target_os = "macos")]
-            if !follow_desktop {
-                super::notify_popup_macos::pin_to_space_and_show(&window);
+            if !everywhere {
+                super::notify_popup_macos::place_and_show(&window, false);
             }
         }
         Err(error) => {
@@ -428,10 +550,10 @@ fn build_window(
     app: &AppHandle,
     geometry: Option<PopupGeometry>,
     scale: Option<f64>,
-    follow_desktop: bool,
+    everywhere: bool,
 ) -> tauri::Result<WebviewWindow> {
-    // macOS 上固定在一个桌面的窗口要先设好 Space 行为再显示，由 pin_to_space_and_show 显示。
-    let visible = follow_desktop || !cfg!(target_os = "macos");
+    // macOS 上固定在一个桌面的窗口要先设好 Space 行为再显示，由 place_and_show 显示。
+    let visible = everywhere || !cfg!(target_os = "macos");
     let mut builder = WebviewWindowBuilder::new(
         app,
         NOTIFY_POPUP_LABEL,
@@ -449,7 +571,7 @@ fn build_window(
     .initialization_script(TRANSPARENT_INIT_SCRIPT)
     .shadow(false)
     .always_on_top(true)
-    .visible_on_all_workspaces(follow_desktop)
+    .visible_on_all_workspaces(everywhere)
     .skip_taskbar(true)
     // 第一下点击直接派发给网页（不只是激活窗口），按钮一点即响应。
     .accept_first_mouse(true)
@@ -462,7 +584,7 @@ fn build_window(
     builder.build()
 }
 
-fn show_system_fallback(app: &AppHandle, card: &PopupCard) {
+pub(super) fn show_system_fallback(app: &AppHandle, card: &PopupCard) {
     let mut builder = app.notification().builder().title(&card.title);
     if let Some(body) = card.body.as_deref() {
         builder = builder.body(body);

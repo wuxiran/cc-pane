@@ -256,3 +256,46 @@ fn clear_drops_cards_and_pending_pop_outs() {
     assert!(service.is_empty());
     assert!(service.take_pending_pop_out("b").is_none());
 }
+
+fn waiting(id: &str, session: &str) -> PopupCard {
+    PopupCard {
+        category: PopupCategory::Waiting,
+        kind: "waiting_input".to_string(),
+        ..card(id, session)
+    }
+}
+
+fn ids(cards: Vec<PopupCard>) -> Vec<String> {
+    cards.into_iter().map(|card| card.id).collect()
+}
+
+#[test]
+fn waiting_cards_held_by_a_mute_come_back_once_when_it_ends() {
+    let service = NotifyPopupService::new();
+    service.upsert(waiting("w1", "s1"));
+    service.upsert(card("done", "s2"));
+    service.clear();
+    assert!(service.is_empty());
+    service.hold_muted(waiting("w3", "s3"));
+    service.hold_muted(card("done2", "s4"));
+    // 同一会话只留最新一张
+    service.hold_muted(waiting("w3b", "s3"));
+
+    assert!(service.take_unmuted(|_| true).is_empty());
+    assert_eq!(ids(service.take_unmuted(|session| session == "s3")), ["w1"]);
+    assert_eq!(ids(service.take_unmuted(|_| false)), ["w3b"]);
+    assert!(service.take_unmuted(|_| false).is_empty());
+}
+
+#[test]
+fn a_new_turn_or_a_closed_session_drops_its_held_card() {
+    let service = NotifyPopupService::new();
+    for session in ["same-turn", "new-turn", "closed"] {
+        service.hold_muted(waiting(session, session));
+    }
+    // 提问后同一轮继续收尾，不算回答
+    service.note_transition("same-turn", true, true);
+    service.note_transition("new-turn", false, true);
+    service.forget_session("closed");
+    assert_eq!(ids(service.take_unmuted(|_| false)), ["same-turn"]);
+}

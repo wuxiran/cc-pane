@@ -67,11 +67,13 @@ struct LaunchUnavailableError: LocalizedError {
 }
 
 extension LaunchTarget {
-    /// 新会话带上这台电脑、这个 CLI 上次选的运行配置；续接不带（沿用原来那份）。
-    func requireRequest(_ tool: CliTool, resumeId: String? = nil) throws -> LaunchRequest {
+    /// 新会话带上这台电脑、这个 CLI 上次选的运行配置（先核对还在不在）；续接不带（沿用原来那份）。
+    func requireRequest(_ tool: CliTool, resumeId: String? = nil, api: APIClient?) async throws -> LaunchRequest {
         guard var request else { throw LaunchUnavailableError() }
         if resumeId == nil, tool != .none {
-            request.launchProfileId = LaunchProfileChoice.get(computerId, tool.rawValue, .terminal)
+            request.launchProfileId = await LaunchProfileChoice.validated(computerId, tool.rawValue, .terminal) {
+                try? await api?.launchProfiles()
+            }
         }
         return request
     }

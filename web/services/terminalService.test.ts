@@ -450,6 +450,24 @@ describe("terminalService", () => {
       ]);
     });
 
+    it("paste goes after queued input and a refusal does not drop later keys", async () => {
+      const writes: unknown[] = [];
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd !== "write_terminal") return undefined;
+        writes.push(args);
+        if ((args as { source: string }).source === "paste") throw { code: "TERMINAL_AWAITING_ANSWER", message: "x" };
+      });
+
+      const query = terminalService.write("session-1", "\x1b[1;1R", { source: "system" });
+      const paste = terminalService.paste("session-1", "[ref] ");
+      const key = terminalService.write("session-1", "a");
+      await expect(paste).rejects.toMatchObject({ code: "TERMINAL_AWAITING_ANSWER" });
+      await Promise.all([query, key]);
+      expect(writes).toContainEqual({ sessionId: "session-1", data: "[ref] ", source: "paste" });
+      expect(writes).toContainEqual({ sessionId: "session-1", data: "a", source: "user-keyboard" });
+      expect(writes[0]).toMatchObject({ source: "system" });
+    });
+
     it("flushImmediately bypasses batching for non-keyboard writes", async () => {
       vi.useFakeTimers();
       mockTauriInvoke({ write_terminal: undefined });

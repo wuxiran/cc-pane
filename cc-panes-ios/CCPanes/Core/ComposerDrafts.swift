@@ -20,6 +20,9 @@ struct ComposerDraft: Codable, Equatable, Sendable {
 
     /// 只剩换行 / 空格也算有内容（用户可能正在排版），完全没字没附件才算空。
     var isEmpty: Bool { text.isEmpty && items.isEmpty }
+    /// 放回终端输入框的文字。只有一个换行的草稿不放回：空输入框里多出一个换行会被认成按了回车，
+    /// 等于替用户往终端发了一次确认。
+    var restorableText: String { text == "\n" ? "" : text }
 }
 
 /// 输入草稿（按会话）：离开页面、切后台、App 被系统结束后都还在，发送成功才清掉。

@@ -47,7 +47,7 @@ enum SnoozeOption: String, CaseIterable, Identifiable, Sendable {
 ///
 /// 做完未读：观察到某终端会话上一轮还在「运行」、这一轮变成空闲 / 等待输入 / 已退出，且用户此刻没在看它 → 未读；
 /// 打开它的终端（或手动标记）→ 已读。稍后提醒到点后重新出现并标为未读。
-/// Agent 对话卡不参与未读（「对话」tab 有自己的待处理提示），但可以置顶 / 归档 / 稍后提醒。
+/// Agent 对话按对话活列表里的状态判断（含没有桌面标签的）；活列表没拉到时只留着标记，不判断。Bot 在通讯录里，不算。
 struct SessionMarkBook: Codable, Equatable, Sendable {
     /// 会话从镜像里消失多久后删掉它的标记（一次拉取失败不至于把置顶 / 归档都清掉）。
     static let pruneGrace: TimeInterval = 3600
@@ -66,30 +66,54 @@ struct SessionMarkBook: Codable, Equatable, Sendable {
     // MARK: 观察
 
     /// 一台电脑的一轮镜像结果。`viewing` = 用户正在看的会话 id（终端页在前台）。
-    mutating func observe(computerId: String, cards: [MirrorCard], viewing: Set<String>, now: Date) {
+    mutating func observe(computerId: String, cards: [MirrorCard], chats: [AcpChatSummary] = [],
+                          viewing: Set<String>, now: Date) {
+        let chatPhase = Dictionary(chats.filter { !$0.isBot }.map { ($0.chatId, Self.phase($0)) },
+                                   uniquingKeysWith: { a, _ in a })
+        /// phase nil = 状态不知道（活列表里没有的对话卡）。
+        var seen: [(id: String, phase: SessionPhase?)] = cards.map { card in
+            (card.sessionId, card.isAgentChat ? chatPhase[card.sessionId] : card.phase)
+        }
+        seen += chats.compactMap { chat in chatPhase[chat.chatId].map { (chat.chatId, $0) } }
         var present = Set<String>()
-        for card in cards {
-            let key = Self.key(computerId: computerId, sessionId: card.sessionId)
+        for (sessionId, phase) in seen {
+            let key = Self.key(computerId: computerId, sessionId: sessionId)
             guard present.insert(key).inserted else { continue }
             var mark = marks[key] ?? SessionMark(lastSeen: now)
-            let phase = card.phase
-            let tracksUnread = !card.isAgentChat
-            if tracksUnread {
-                if viewing.contains(card.sessionId) {
+            let tracksUnread = phase != nil
+            if let phase {
+                if viewing.contains(sessionId) {
                     mark.unread = false
                 } else if mark.lastPhase.flatMap(SessionPhase.init(rawValue:)) == .running, phase != .running {
                     mark.unread = true
                 }
+                mark.lastPhase = phase.rawValue
             }
-            mark.lastPhase = phase.rawValue
             if let until = mark.snoozedUntil, until <= now {
                 mark.snoozedUntil = nil
-                if tracksUnread && !viewing.contains(card.sessionId) { mark.unread = true }
+                if tracksUnread && !viewing.contains(sessionId) { mark.unread = true }
             }
             if now.timeIntervalSince(mark.lastSeen) > Self.seenGranularity { mark.lastSeen = now }
             marks[key] = mark
         }
         prune(computerId: computerId, keeping: present, now: now)
+    }
+
+    static func phase(_ chat: AcpChatSummary) -> SessionPhase {
+        switch AcpChatPhase(chat.status) {
+        case .exited, .failed: .exited
+        case _ where chat.pendingTotal > 0: .waiting
+        case .starting, .generating: .running
+        case .ready, .other: .idle
+        }
+    }
+
+    /// iPhone「会话」角标里做完未看的 Agent 对话数（等你处理的另算，收起来的不算）。
+    func unreadChats(computerId: String, chats: [AcpChatSummary], now: Date) -> Int {
+        chats.filter { chat in
+            let key = Self.key(computerId: computerId, sessionId: chat.chatId)
+            return !chat.isBot && Self.phase(chat) == .idle && isUnread(key) && !isHidden(key, at: now)
+        }.count
     }
 
     /// 删掉这台电脑上已经消失超过宽限期的会话标记。
@@ -114,7 +138,7 @@ struct SessionMarkBook: Codable, Equatable, Sendable {
         edit(key, now: now) { $0.unread = unread }
     }
 
-    /// 打开了终端：所有电脑上同 id 的会话都算已读（终端页只知道会话 id）。
+    /// 打开了终端 / 对话：所有电脑上同 id 的会话都算已读（页面只知道会话 id）。
     mutating func markRead(sessionId: String) {
         let suffix = "|" + sessionId
         for (key, mark) in marks where mark.unread && key.hasSuffix(suffix) { marks[key]?.unread = false }
@@ -205,7 +229,7 @@ final class SessionMarks {
     static let storageKey = "ccpanes.sessionMarks.v1"
 
     private(set) var book: SessionMarkBook
-    /// 正在前台显示的终端（会话 id → 打开的页面数；iPad 可能同一会话开两格）。
+    /// 正在前台显示的终端 / 对话（会话 id → 打开的页面数；iPad 可能同一会话开两格）。
     @ObservationIgnored private var viewing: [String: Int] = [:]
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var seeded = false
@@ -227,8 +251,8 @@ final class SessionMarks {
     func isUnread(_ computerId: String, _ sessionId: String) -> Bool { book.isUnread(key(computerId, sessionId)) }
     func isPinned(_ computerId: String, _ sessionId: String) -> Bool { book.isPinned(key(computerId, sessionId)) }
 
-    func observe(computerId: String, cards: [MirrorCard], now: Date = .now) {
-        update { $0.observe(computerId: computerId, cards: cards, viewing: Set(viewing.keys), now: now) }
+    func observe(computerId: String, cards: [MirrorCard], chats: [AcpChatSummary] = [], now: Date = .now) {
+        update { $0.observe(computerId: computerId, cards: cards, chats: chats, viewing: Set(viewing.keys), now: now) }
     }
 
     func beginViewing(_ sessionId: String) {

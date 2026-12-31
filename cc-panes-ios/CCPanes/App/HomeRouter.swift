@@ -107,8 +107,11 @@ final class HomeRouter {
     }
 
     /// 目标 tab 取走属于自己的跳转。
+    /// iPhone 上对话 / 终端只归「会话」：「我的」里打开的旧页面此刻正在关，让它抢到就什么都没打开。
     func take(for tab: HomeTab) -> HomeDestination? {
-        guard let pending, pending.tab == tab || (unified && Self.unifiedTab(pending.tab) == tab) else { return nil }
+        guard let pending else { return nil }
+        let toSessions = unified && Self.unifiedTab(pending.tab) == .sessions
+        guard (toSessions ? .sessions : pending.tab) == tab else { return nil }
         self.pending = nil
         return pending
     }

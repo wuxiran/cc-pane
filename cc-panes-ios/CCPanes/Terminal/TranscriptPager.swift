@@ -77,6 +77,8 @@ final class TranscriptPager {
     /// 上次补取最新记录的时刻（限频）。
     private var refreshedAt: Date?
     static let refreshInterval: TimeInterval = 4
+    /// 新增的超过一页时，最多连续往前取这么多页去接上缓存（再多就从最新一页重来）。
+    static let maxCatchUpPages = 5
     private var nextId = -1
 
     init(api: APIClient, store: TranscriptStore = .shared, ptySessionId: String? = nil) {
@@ -134,8 +136,7 @@ final class TranscriptPager {
             status = .loading
         }
         do {
-            let page = try await api.agentTranscript(cliTool: cli, resumeId: resumeId, cwd: meta.cwd,
-                                                     limit: Self.pageSize, before: nil)
+            let page = try await fetchLatest(cli: cli, resumeId: resumeId)
             if let code = page.errorCode {
                 // 有缓存就先看缓存（下拉照常从缓存往前翻）；没有就把原因显示出来，可点重试
                 if cache.messages.isEmpty { status = Self.failure(code, page.errorMessage) }
@@ -172,14 +173,34 @@ final class TranscriptPager {
         busy = true
         refreshedAt = now
         defer { busy = false }
-        guard let page = try? await api.agentTranscript(cliTool: cli, resumeId: resumeId, cwd: meta.cwd,
-                                                        limit: Self.pageSize, before: nil),
+        guard let page = try? await fetchLatest(cli: cli, resumeId: resumeId),
               page.errorCode == nil, let key,
               cache.mergeLatest(page.messages, pageHasEarlier: page.hasEarlier == true,
                                 pageBefore: page.nextBeforeMessageId) else { return }
         store.save(key, cache)
         onReplace?(render(cache.messages, divider: true))
         status = cacheStatus
+    }
+
+    /// 最新的一段：和缓存接不上就继续往前取，直到接上、到头或取满 `maxCatchUpPages` 页。
+    /// 中途失败整个抛出，缓存原样留着，下次再补（只拿到一半就合并会把旧的全换掉）。
+    private func fetchLatest(cli: String, resumeId: String) async throws -> TranscriptPage {
+        var latest = try await api.agentTranscript(cliTool: cli, resumeId: resumeId, cwd: meta.cwd,
+                                                   limit: Self.pageSize, before: nil)
+        var pages = 1
+        while latest.errorCode == nil, !cache.touches(latest.messages), latest.hasEarlier == true,
+              let before = latest.nextBeforeMessageId, pages < Self.maxCatchUpPages {
+            let older = try await api.agentTranscript(cliTool: cli, resumeId: resumeId, cwd: meta.cwd,
+                                                      limit: Self.pageSize, before: before)
+            // 记录刚被压缩 / 改写，接不上了：按已取到的重来
+            if older.errorCode != nil || older.messages.isEmpty { break }
+            let known = Set(latest.messages.map(\.id))
+            latest.messages = older.messages.filter { !known.contains($0.id) } + latest.messages
+            latest.hasEarlier = older.hasEarlier
+            latest.nextBeforeMessageId = older.nextBeforeMessageId
+            pages += 1
+        }
+        return latest
     }
 
     /// 往前翻：从缓存最早一条接着往前取一页。

@@ -61,3 +61,10 @@ export function isFenceClosed(pre: Element | undefined, source: string, streamin
   if (!closing || closing[0] !== opening[0] || closing.length < opening.length) return false;
   return !streaming || /^[ \t]*[\r\n]/.test(source.slice(end));
 }
+
+/** 写完后默认显示成图的围栏（mermaid、html-preview、svg-preview）；普通 html / svg 默认显示代码，不算。 */
+export function isRenderedFence(pre: Element, source: string): boolean {
+  const { language, code } = readFence(pre);
+  const kind = fenceKind(language);
+  return (kind === "auto" || kind === "mermaid") && Boolean(code.trim()) && isFenceClosed(pre, source, false);
+}

@@ -9,11 +9,12 @@ for line in sys.stdin:
  r=json.loads(line);m=r.get('method');i=r.get('id')
  if m=='initialize':
   v={'protocolVersion':1,'agentCapabilities':{}}
-  if sys.argv[1]=='steers':v['_meta']={'steering':{'supported':True}}
+  if sys.argv[1].startswith('steers'):v['_meta']={'steering':{'supported':True}}
   out(id=i,result=v)
  elif m=='session/new':out(id=i,result={'sessionId':'s'})
  elif m=='session/prompt':pending=i
  elif m=='session/cancel':
+  if sys.argv[1]=='steers-slow-cancel':continue
   out(id=pending,result={'stopReason':'cancelled'});pending=None
  elif m=='_session/steering':
   text=r['params']['prompt'][0]['text']
@@ -88,9 +89,27 @@ async fn other_agents_report_that_they_cannot_steer() {
 
 #[test]
 fn skills_and_commands_are_told_apart_from_ordinary_text() {
-    assert!(mentions_skill(&text("run $review-code please")));
-    assert!(!mentions_skill(&text("echo $HOME costs $100")));
+    assert_eq!(
+        dollar_names(&text(
+            "run $review-code, (then $plug:lint) or $HOME; costs $100"
+        )),
+        ["review-code", "plug:lint", "HOME"]
+    );
+    assert!(dollar_names(&text("$ and $$ and 5$")).is_empty());
     assert!(is_command(&text("/compact now")));
     assert!(!is_command(&text("/Users/a/file is broken")));
     assert!(!is_command(&text("see /compact")));
+}
+
+#[tokio::test]
+async fn a_turn_that_is_being_stopped_takes_no_more_messages() {
+    let (_temp, service) = generating("steers-slow-cancel").await;
+    assert_eq!(steer(&service, "before").await, SteerOutcome::Accepted);
+    service.cancel("chat").await.unwrap();
+    assert_eq!(
+        service.snapshot("chat").await.unwrap().phase,
+        AcpChatPhase::Generating
+    );
+    assert_eq!(steer(&service, "too late").await, SteerOutcome::Deferred);
+    service.stop("chat").await.unwrap();
 }

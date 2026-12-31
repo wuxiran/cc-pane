@@ -16,6 +16,7 @@ import { useAgentChatStore } from "@/stores/useAgentChatStore";
 import { useAgentChatRemoteStore } from "@/stores/useAgentChatRemoteStore";
 import { useWorkspacesStore } from "@/stores/useWorkspacesStore";
 import { handleErrorSilent } from "@/utils/errorHandler";
+import { isImeKeyEvent } from "@/utils/imeKey";
 import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import ChatVoiceButton from "./ChatVoiceButton";
 import PermissionPolicyDropdown from "./PermissionPolicyDropdown";
@@ -431,7 +432,7 @@ export default function EnginePicker({ chatId, preferredEngineId, cwd, onPickCwd
               onChange={(event) => setDraft(event.target.value)}
               onPaste={startAttachments.handlePaste}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                if (event.key === "Enter" && !event.shiftKey && !isImeKeyEvent(event)) {
                   event.preventDefault();
                   launch();
                 }

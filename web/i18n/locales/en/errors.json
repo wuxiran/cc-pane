@@ -131,6 +131,8 @@
   "SETTINGS_LOAD_FAILED": "Failed to load settings",
   "SETTINGS_SAVE_FAILED": "Failed to save settings",
   "TERMINAL_NOT_FOUND": "Terminal session not found",
+  "TERMINAL_AWAITING_ANSWER": "That session is waiting for your answer, so nothing was inserted. Answer it first, then try again",
+  "TERMINAL_INPUT_NOT_READY": "That terminal is not reading input yet, so nothing was inserted",
   "LAUNCH_TIMEOUT": "Terminal launch timed out. The pending process was cancelled; retry when ready.",
   "LAUNCH_CANCELLED": "Terminal launch was cancelled before it became ready.",
   "TERMINAL_PATH_INVALID": "This terminal path is invalid",
@@ -150,6 +152,8 @@
 
   "SSH_IDENTITY_FILE_INVALID": "SSH identity file path is invalid",
   "SSH_PORT_INVALID": "SSH port must be greater than 0",
+  "REMOTE_WORKSPACE_PASSWORD_NOT_SAVED": "The SSH password of \"{{name}}\" is not saved. Edit that SSH host, select \"Remember password\", then open the project again.",
+  "REMOTE_WORKSPACE_LAUNCH_UNSUPPORTED": "This folder stands for a project on \"{{name}}\". Only Claude Code running directly on this computer (not in WSL) can open it; {{cli}} cannot be used here.",
   "QUEUE_FULL": "This task queue already contains 100 items",
   "QUEUE_ITEM_INVALID": "The queued task is empty or exceeds its limits",
   "QUEUE_ITEM_NOT_FOUND": "The queued task no longer exists",

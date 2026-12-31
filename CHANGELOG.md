@@ -57,6 +57,14 @@
 - Phone: scrolling up in a terminal now shows messages that arrived while the page was open. The history was only fetched when the page opened, so part of the conversation was missing.
 - Phone: the session list no longer fills up with internal subagent records, which could not be started. The desktop session list is cleaned up too.
 - Agent Chat, automations and bots with Claude now use the Claude command set in Settings, like terminals do. Before, they ran the stock Claude and could fail with "Authentication required".
+- Codex goals in Agent Chat: a slow checkpoint no longer disconnects the session, and Stop takes effect at once instead of possibly looping. "Edit from here" and resume no longer kill Codex sessions with very long histories. A message sent while a turn is stopping stays queued, and `$word` counts as a skill only when that skill exists.
+- Agent Chat: confirming an input-method candidate with Enter no longer sends, saves or stops. Links in Mermaid diagrams and Markdown previews open in the system browser instead of replacing the app window. Find no longer counts text inside drawn diagrams and previews, the draft stash has a size limit, a message typed after Stop is sent when the turn ends, and a failed rollback check offers "Check again".
+- Notification cards show on every desktop while the main window is hidden and otherwise stay with it; approvals you have not answered are shown again when a mute ends.
+- Dropping a terminal on a running CLI pastes the reference instead of typing it as keystrokes, and is refused while that CLI is waiting for an answer. Terminal references include the tab id.
+- Open at login no longer switches to another copy of the app, and starts without taking focus (in the tray when "close to tray" is on). The tray's "switch workspace" first returns the sidebar to this computer.
+- Remote projects opened with the Claude on this computer: Esc, a timeout or closing the tab now stops the remote command, and a command killed by a signal is reported as failed. Overwriting a file can no longer truncate it if the connection drops. An unsaved SSH password, WSL or another CLI gets a clear message, and you choose the SSH host when several match.
+- Phone: sessions that are running no longer disappear from the home list. Agent Chats show "done, unseen". Approval alerts for a waiting chat arrive within seconds, and stale ones are dropped. Reopening a terminal never presses Return for you, and a deleted launch profile is forgotten.
+- The Sessions view lists live sessions from every layout, not only the current one, and a click jumps to the layout that holds the tab. Sessions without a desktop tab, including ones only held by a task, now appear at the top of the default Explorer sidebar, where one click opens them as a tab.
 
 ## 0.14.0 - 2026-12-30
 

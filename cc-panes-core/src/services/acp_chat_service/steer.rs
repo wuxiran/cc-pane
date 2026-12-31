@@ -34,12 +34,18 @@ fn texts(blocks: &[Value]) -> impl Iterator<Item = &str> {
     blocks.iter().filter_map(|block| block["text"].as_str())
 }
 
-/// 正文里有没有 `$技能名`。只认小写字母开头，`$HOME`、`$100` 不算。
-pub(super) fn mentions_skill(blocks: &[Value]) -> bool {
+/// 正文里 `$` 后面的名字，可能是技能，也可能只是 `$emit`、`$PATH`：要对照技能列表才算数。
+pub(super) fn dollar_names(blocks: &[Value]) -> Vec<&str> {
     texts(blocks)
-        .flat_map(str::split_whitespace)
-        .filter_map(|word| word.strip_prefix('$'))
-        .any(|name| name.starts_with(|c: char| c.is_ascii_lowercase()))
+        .flat_map(|text| text.split('$').skip(1))
+        .map(|rest| {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':')))
+                .unwrap_or(rest.len());
+            rest[..end].trim_end_matches([':', '-'])
+        })
+        .filter(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .collect()
 }
 
 /// 整条消息是不是斜杠命令（`/compact`）。命令只在新回合开头生效；`/Users/a` 这种路径不算。
@@ -80,7 +86,10 @@ impl AcpChatSession {
         let turn = self.turn_control.lock().await;
         let acp_session_id = {
             let snapshot = self.snapshot.read().await;
-            if snapshot.phase != AcpChatPhase::Generating {
+            // 停止之后到回合真正结束之间，agent 会收下消息却不再执行。
+            if snapshot.phase != AcpChatPhase::Generating
+                || self.turn_cancelled.load(Ordering::Acquire)
+            {
                 return Ok(SteerOutcome::Deferred);
             }
             snapshot.acp_session_id.clone()

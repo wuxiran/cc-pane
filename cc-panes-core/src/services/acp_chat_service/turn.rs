@@ -38,6 +38,7 @@ impl AcpChatService {
             grant.check().await?;
         }
         let acp_session_id = claim_ready_turn(&session.snapshot).await?;
+        session.turn_cancelled.store(false, Ordering::Release);
         // 占到回合之后才取前言；被拒绝（含下面的记录失败）时 admission drop 放回。
         admission.apply(&mut blocks);
         if let Err(error) = session.begin_recorded_turn(&acp_session_id, &blocks).await {

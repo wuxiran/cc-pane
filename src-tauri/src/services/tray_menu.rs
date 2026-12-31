@@ -28,7 +28,7 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 use tracing::warn;
 
 use crate::services::notification_preferences::{now_ms, NotificationPreferenceService};
-use crate::services::{OrchestratorService, TerminalBackendState};
+use crate::services::{NotificationService, OrchestratorService, TerminalBackendState};
 
 #[cfg(test)]
 #[path = "tray_menu_tests.rs"]
@@ -841,7 +841,12 @@ impl TrayMenuController {
 
     fn pause_resume(self: &Arc<Self>) {
         match self.prefs.set_global_pause_until(None) {
-            Ok(prefs) => self.emit_prefs_changed(&prefs),
+            Ok(prefs) => {
+                self.emit_prefs_changed(&prefs);
+                let notifications = self.app.state::<Arc<NotificationService>>().inner().clone();
+                let app = self.app.clone();
+                tauri::async_runtime::spawn_blocking(move || notifications.resurface_waiting(&app));
+            }
             Err(error) => warn!(%error, "[tray] failed to clear global pause"),
         }
         self.refresh();

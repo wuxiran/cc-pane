@@ -381,12 +381,20 @@ impl TerminalService {
             }
         }
         // 远程工作空间的工具由 cc-panes-ctl 提供；缺了它适配器会拒绝启动，不会退回本机工具。
-        if ssh.is_none()
-            && cc_cli_adapters::remote_workspace::read_marker(Path::new(project_path))?.is_some()
-        {
-            if let Some(ctl) =
-                super::super::ctl_sidecar::ctl_binary_path(sidecar_resource_dir.as_deref())
-            {
+        let adapter = self.cli_registry.get(cli_tool.as_id());
+        if let (None, Some(adapter)) = (ssh, adapter) {
+            let remote = crate::services::remote_workspace::check_launch(
+                Path::new(project_path),
+                &adapter.info().display_name,
+                adapter.supports_remote_workspace(),
+                runtime_kind,
+            )?;
+            let ctl = remote
+                .then(|| {
+                    super::super::ctl_sidecar::ctl_binary_path(sidecar_resource_dir.as_deref())
+                })
+                .flatten();
+            if let Some(ctl) = ctl {
                 adapter_options.insert(
                     cc_cli_adapters::remote_workspace::CTL_OPTION.to_string(),
                     serde_json::json!(ctl.to_string_lossy()),

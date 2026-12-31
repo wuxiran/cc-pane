@@ -17,6 +17,7 @@
   "stashAttachments": "Attachments: {{total}}",
   "stashNotSaved": "Large images in this draft are kept only until the app closes.",
   "stashMemoryOnly": "This draft could not be saved to disk. It is kept only until the app closes.",
+  "stashFull": "The draft stash is full, so this draft stays in the input box. Restore or delete some stashed drafts first.",
   "stashImagesLost": "These images were not kept: {{names}}",
   "stashFilesMissing": "These files no longer exist: {{names}}"
 }

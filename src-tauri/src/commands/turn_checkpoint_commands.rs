@@ -165,7 +165,7 @@ async fn restore_guarded(
     {
         return Err(AppError::coded(
             "CHECKPOINT_BACKGROUND_TOOLS",
-            "Stop managed background commands in this repository before restoring a checkpoint",
+            "Stop the active goal and managed background commands in this repository before restoring a checkpoint",
         ));
     }
     let backend = terminals.backend();

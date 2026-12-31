@@ -65,7 +65,9 @@ function OfflineDevice({ device, children }: { device: DeviceSummary; children: 
   return (
     <>
       {children}
-      {actions.machine && <LocalClaudeDirectoryForm key={actions.machine.id} machine={actions.machine} actions={actions} />}
+      {actions.machines.length > 0 && (
+        <LocalClaudeDirectoryForm key={actions.machines.map((machine) => machine.id).join()} machines={actions.machines} actions={actions} />
+      )}
     </>
   );
 }

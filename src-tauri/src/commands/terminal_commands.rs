@@ -11,6 +11,7 @@ use crate::utils::error::AppError;
 use crate::utils::{validate_launch_cwd, validate_ssh_info, AppResult, LaunchRuntime};
 use cc_cli_adapters::{CliToolInfo, CliToolRegistry};
 use cc_panes_core::models::{CheckpointDto, RecoverySnapshotDto};
+use cc_panes_core::services::pending_approval::paste_into_session;
 // 出生凭证落库 / 失败清理已提到 cc-panes-core，由 Tauri 命令、REST、orchestrator
 // launch_task 三条创建路径共用，保证行为（含 fail-closed 语义）一致。
 use cc_panes_core::services::session_provenance_persist::{
@@ -428,7 +429,7 @@ pub async fn write_terminal(
     service: State<'_, Arc<TerminalBackendState>>,
     session_id: String,
     data: String,
-    // `"system"` = 前端代答的终端查询回复；缺省视为用户输入。
+    // `"system"` = 前端代答的终端查询回复；`"paste"` = 放进输入框、不回车；缺省视为用户输入。
     source: Option<String>,
 ) -> AppResult<()> {
     debug!(
@@ -440,12 +441,10 @@ pub async fn write_terminal(
     // PTY/daemon writes can wait on another thread or socket. Keep that wait
     // off the native UI thread, which also handles WebView2 IME messages.
     // The frontend input queue and backend per-session lock retain ordering.
-    tauri::async_runtime::spawn_blocking(move || {
-        if source.as_deref() == Some("system") {
-            backend.write_reply(&session_id, &data)
-        } else {
-            backend.write(&session_id, &data)
-        }
+    tauri::async_runtime::spawn_blocking(move || match source.as_deref() {
+        Some("system") => backend.write_reply(&session_id, &data),
+        Some("paste") => paste_into_session(backend.as_ref(), &session_id, &data),
+        _ => backend.write(&session_id, &data),
     })
     .await
     .map_err(|error| AppError::from(error.to_string()))?

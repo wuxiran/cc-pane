@@ -70,7 +70,35 @@ final class SessionMarksTests: XCTestCase {
         XCTAssertFalse(book.isUnread(key("a")))
     }
 
-    func testAgentChatsDoNotBecomeUnread() {
+    private func chat(_ id: String, _ status: String, pending: Int = 0) -> AcpChatSummary {
+        AcpChatSummary(chatId: id, engineId: "claude", status: status, pendingPermissions: pending)
+    }
+
+    @MainActor
+    func testFinishedAgentChatIsUnreadUntilOpened() {
+        let defaults = UserDefaults(suiteName: "marks-chat-\(UUID().uuidString)")!
+        let marks = SessionMarks(defaults: defaults)
+        // 有桌面标签的和手机上新建的都算；Bot 归通讯录
+        let cards = [chatCard("tab", "active")]
+        let ids = ["tab", "phone", "bot-1"]
+        marks.observe(computerId: "c", cards: cards, chats: ids.map { chat($0, "generating") }, now: t0)
+        XCTAssertFalse(marks.isUnread("c", "tab"))
+        let done = ids.map { chat($0, "ready") }
+        marks.observe(computerId: "c", cards: cards, chats: done, now: t0 + 5)
+        XCTAssertTrue(marks.isUnread("c", "tab"))
+        XCTAssertTrue(marks.isUnread("c", "phone"))
+        XCTAssertFalse(marks.isUnread("c", "bot-1"))
+        XCTAssertEqual(marks.book.unreadChats(computerId: "c", chats: done, now: t0 + 5), 2)
+        marks.beginViewing("phone")
+        XCTAssertFalse(marks.isUnread("c", "phone"), "打开就算看过")
+        // 看着的时候做完不算未读
+        marks.observe(computerId: "c", cards: cards, chats: [chat("phone", "generating")], now: t0 + 10)
+        marks.observe(computerId: "c", cards: cards, chats: [chat("phone", "ready")], now: t0 + 15)
+        XCTAssertFalse(marks.isUnread("c", "phone"))
+    }
+
+    /// 对话活列表没拉到时，桌面标签卡不判断（卡上的状态不可靠），标记留着。
+    func testAgentChatCardWithoutLiveListIsNotJudged() {
         var book = SessionMarkBook()
         book.observe(computerId: "c", cards: [chatCard("chat", "active")], viewing: [], now: t0)
         book.observe(computerId: "c", cards: [chatCard("chat", "idle")], viewing: [], now: t0 + 5)

@@ -98,7 +98,9 @@ struct IPadSidebar: View {
         guard let link, let mirror = link.mirror else { return }
         var request = request
         if resumeId == nil, tool != .none {
-            request.launchProfileId = LaunchProfileChoice.get(link.id, tool.rawValue, .terminal)
+            request.launchProfileId = await LaunchProfileChoice.validated(link.id, tool.rawValue, .terminal) {
+                try? await link.api?.launchProfiles()
+            }
         }
         do {
             let id = try await mirror.launch(request, tool: tool, resumeId: resumeId)

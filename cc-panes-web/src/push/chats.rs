@@ -71,6 +71,13 @@ pub struct ChatTracker {
 }
 
 impl ChatTracker {
+    /// 最近一次列表里这个对话是否还有待处理的审批 / 提问。
+    pub fn still_waiting(&self, chat_id: &str) -> bool {
+        self.chats
+            .get(chat_id)
+            .is_some_and(|tracked| !tracked.ended && tracked.pending > 0)
+    }
+
     /// 喂一次成功拉到的列表，返回应提醒的对话。拉取失败的轮次不要调用。
     pub fn observe<'a>(
         &mut self,

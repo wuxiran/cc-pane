@@ -7,7 +7,8 @@ import {
   DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
-import { claudeProfiles, type LocalClaudeLaunch } from "./localClaude";
+import type { SshMachine } from "@/types";
+import { claudeProfiles, sshMachineLabel, type LocalClaudeLaunch } from "./localClaude";
 
 const PARTS = {
   dropdown: {
@@ -20,8 +21,28 @@ const PARTS = {
   },
 };
 
+type Launch = (machineId: string, launch: LocalClaudeLaunch) => void;
+
+/** 匹配到多台 SSH 主机时先选主机，再选凭证。 */
+export function LocalClaudeMenuItems({ kind, machines, onLaunch }: {
+  kind: keyof typeof PARTS;
+  machines: SshMachine[];
+  onLaunch: Launch;
+}) {
+  const { Sub, Trigger, Content } = PARTS[kind];
+  if (machines.length === 1) return <CredentialItems kind={kind} onLaunch={(launch) => onLaunch(machines[0].id, launch)} />;
+  return machines.map((machine) => (
+    <Sub key={machine.id}>
+      <Trigger><span className="truncate">{sshMachineLabel(machine)}</span></Trigger>
+      <Content className="max-w-72">
+        <CredentialItems kind={kind} onLaunch={(launch) => onLaunch(machine.id, launch)} />
+      </Content>
+    </Sub>
+  ));
+}
+
 /** 选凭证：默认运行配置 / 指定运行配置 / 打开启动器挑供应商与账号。 */
-export function LocalClaudeMenuItems({ kind, onLaunch }: {
+function CredentialItems({ kind, onLaunch }: {
   kind: keyof typeof PARTS;
   onLaunch: (launch: LocalClaudeLaunch) => void;
 }) {
@@ -48,19 +69,20 @@ export function LocalClaudeMenuItems({ kind, onLaunch }: {
 }
 
 /** 远端项目菜单里的一项。没有配 SSH 主机时说明原因，而不是悄悄不显示。 */
-export function LocalClaudeSubmenu({ kind, available, onLaunch }: {
+export function LocalClaudeSubmenu({ kind, machines, disabled, onLaunch }: {
   kind: keyof typeof PARTS;
-  available: boolean;
-  onLaunch: (launch: LocalClaudeLaunch) => void;
+  machines: SshMachine[];
+  disabled?: boolean;
+  onLaunch: Launch;
 }) {
   const { t } = useTranslation("sidebar");
   const { Sub, Trigger, Content, Item } = PARTS[kind];
-  if (!available) return <Item disabled>{t("devices.localClaude.needsSsh")}</Item>;
+  if (disabled || !machines.length) return <Item disabled>{t("devices.localClaude.needsSsh")}</Item>;
   return (
     <Sub>
       <Trigger>{t("devices.localClaude.open")}</Trigger>
       <Content className="max-w-72">
-        <LocalClaudeMenuItems kind={kind} onLaunch={onLaunch} />
+        <LocalClaudeMenuItems kind={kind} machines={machines} onLaunch={onLaunch} />
       </Content>
     </Sub>
   );

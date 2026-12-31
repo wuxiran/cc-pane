@@ -3,6 +3,8 @@
 import { BLOCK_BREAK, isBlockTag } from "./chatPlainText";
 
 export const FIND_ID_ATTR = "data-chat-find-id";
+/** 查找不看的子树：画成图的围栏、预览块自己的按钮文字。计数侧见 chatPlainText。 */
+const SKIPPED = "style, script, svg, [data-chat-find-skip]";
 const FALLBACK_ATTR = "data-chat-find-active";
 const ALL = "agent-chat-find";
 const ACTIVE = "agent-chat-find-active";
@@ -29,6 +31,11 @@ export function collectFindRanges(elements: readonly HTMLElement[], pattern: Reg
       return;
     }
     const block = isBlockTag(node.nodeName);
+    // 围栏在计数侧是一个空块，这里同样留下分隔，免得前后文字连成一处匹配。
+    if (node instanceof Element && node.matches(SKIPPED)) {
+      if (node.hasAttribute("data-chat-find-skip")) text += BLOCK_BREAK;
+      return;
+    }
     if (block) text += BLOCK_BREAK;
     for (let child = node.firstChild; child; child = child.nextSibling) visit(child);
     if (block) text += BLOCK_BREAK;
@@ -91,6 +98,17 @@ export function clearFindHighlights(owner: object): void {
   writeHighlights();
 }
 
+/** 匹配在收起的代码里时没有自己的位置，用外面第一个看得见的块代替。 */
+function rangeRect(range: Range): DOMRect {
+  const rect = range.getBoundingClientRect();
+  if (rect.width > 0 || rect.height > 0) return rect;
+  for (let element = range.startContainer.parentElement; element; element = element.parentElement) {
+    const box = element.getBoundingClientRect();
+    if (box.width > 0 || box.height > 0) return box;
+  }
+  return rect;
+}
+
 /** 只滚消息区和它里面的滚动块（代码、思考），不碰外层布局。 */
 export function scrollToRange(root: HTMLElement, range: Range): void {
   for (let element = range.startContainer.parentElement; element && element !== root; element = element.parentElement) {
@@ -99,7 +117,7 @@ export function scrollToRange(root: HTMLElement, range: Range): void {
     if (!overflowsX && !overflowsY) continue;
     const style = getComputedStyle(element);
     const box = element.getBoundingClientRect();
-    const rect = range.getBoundingClientRect();
+    const rect = rangeRect(range);
     if (overflowsY && /auto|scroll/.test(style.overflowY) && (rect.top < box.top || rect.bottom > box.bottom)) {
       element.scrollTop += rect.top - box.top - element.clientHeight / 3;
     }
@@ -108,7 +126,7 @@ export function scrollToRange(root: HTMLElement, range: Range): void {
     }
   }
   const box = root.getBoundingClientRect();
-  const rect = range.getBoundingClientRect();
+  const rect = rangeRect(range);
   // 顶部留出查找条的高度。
   if (rect.top < box.top + 56 || rect.bottom > box.bottom - 24) {
     root.scrollTop += rect.top - box.top - root.clientHeight / 3;

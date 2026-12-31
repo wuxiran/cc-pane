@@ -47,6 +47,50 @@ fn password_terminal_requires_a_available_connection_password() {
 }
 
 #[test]
+fn passwords_another_process_cannot_read_are_named_by_machine() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let machine = |id: &str, extra: &str| -> SshMachine {
+        serde_json::from_str(&format!(
+            r#"{{"id":"{id}","name":"{id}-name","host":"h","createdAt":"","updatedAt":""{extra}}}"#
+        ))
+        .expect("machine")
+    };
+    let password = machine("pw", r#","authMethod":"password""#);
+    std::fs::write(
+        dir.path().join(MACHINES_FILE_NAME),
+        format!(
+            r#"{{"machines":[{}]}}"#,
+            serde_json::to_string(&password).expect("json")
+        ),
+    )
+    .expect("machine list");
+    let credentials = Arc::new(SshCredentialService::new_memory());
+    let service = SshConnectionService::new(credentials.clone(), dir.path().join("known-hosts"));
+    let missing = |machine: &SshMachine| service.machine_without_saved_password(machine);
+
+    assert_eq!(missing(&machine("key", "")), None);
+    assert_eq!(missing(&machine("agent", r#","authMethod":"agent""#)), None);
+    let via_jump = machine("inner", r#","jumpHost":{"machineId":"pw"}"#);
+    let via_proxy = machine(
+        "proxied",
+        r#","proxy":{"kind":"socks5","host":"p","port":1080,"username":"u"}"#,
+    );
+    // 临时密码只在本进程内存里
+    credentials.store_temporary_password("pw", "secret");
+    assert_eq!(missing(&password).as_deref(), Some("pw-name"));
+    assert_eq!(missing(&via_jump).as_deref(), Some("pw-name"));
+    assert_eq!(missing(&via_proxy).as_deref(), Some("proxied-name"));
+
+    credentials.store_password("pw", "secret").expect("store");
+    credentials
+        .store_proxy_password("proxied", "secret")
+        .expect("store");
+    assert_eq!(missing(&password), None);
+    assert_eq!(missing(&via_jump), None);
+    assert_eq!(missing(&via_proxy), None);
+}
+
+#[test]
 fn known_hosts_persist_failure_does_not_propagate() {
     // 目标路径是一个已存在的目录时 write_file 必然失败；
     // persist_known_hosts 只允许告警，不允许把失败抛回连接流程。

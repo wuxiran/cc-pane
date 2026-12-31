@@ -8,6 +8,7 @@ pub mod constants;
 pub mod emitter;
 pub mod import;
 mod invoke_handler;
+mod login_launch;
 #[cfg(target_os = "macos")]
 mod macos_nav_monitor;
 #[cfg(target_os = "macos")]
@@ -37,6 +38,7 @@ pub(crate) use shell_path::{get_path_cache_file, sanitize_path_output};
 fn main_context() -> tauri::Context<tauri::Wry> {
     let mut context = tauri::generate_context!();
     commands::prepare_main_window_material(&mut context);
+    login_launch::prepare_main_window(&mut context);
     context
 }
 

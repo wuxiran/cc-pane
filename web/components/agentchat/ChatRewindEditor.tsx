@@ -8,6 +8,7 @@ import { IconTooltipButton } from "@/components/ui/IconTooltipButton";
 import { useAgentChatRemoteStore } from "@/stores/useAgentChatRemoteStore";
 import { useAgentChatStore } from "@/stores/useAgentChatStore";
 import { useChatRewindStore, type ChatRewindEdit } from "@/stores/useChatRewindStore";
+import { isImeKeyEvent } from "@/utils/imeKey";
 import ChatAttachmentList from "./ChatAttachmentList";
 import { canEditFromHere, openRewindEdit, refreshRewindPlan, submitRewindEdit } from "./chatRewind";
 import { composeEditedPrompt, type UserItem } from "./chatRewindMessage";
@@ -87,7 +88,12 @@ export default function ChatRewindEditor({ chatId, cwd, onOpenAttachment }: { ch
   const { patch, close } = useChatRewindStore.getState();
   const ready = idle && !edit.running && edit.plan !== "checking" && composeEditedPrompt(edit.original, edit.text, cwd) !== null;
   const cancel = () => { if (!edit.running) close(chatId); };
-  const submit = () => { if (ready) void submitRewindEdit(chatId, cwd); };
+  const unchecked = edit.plan === "failed";
+  const submit = () => {
+    if (!ready) return;
+    if (unchecked) void refreshRewindPlan(chatId);
+    else void submitRewindEdit(chatId, cwd);
+  };
   const restart = edit.plan === "restart";
   const action = edit.restoreFiles ? (restart ? "restoreRestartSend" : "restoreSend") : restart ? "restartSend" : "send";
   return (
@@ -105,7 +111,7 @@ export default function ChatRewindEditor({ chatId, cwd, onOpenAttachment }: { ch
           className="w-full resize-none bg-transparent leading-relaxed text-[var(--app-text-primary)] outline-none"
           onChange={(event) => patch(chatId, edit.token, { text: event.target.value })}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
+            if (isImeKeyEvent(event)) return;
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               submit();
@@ -121,9 +127,9 @@ export default function ChatRewindEditor({ chatId, cwd, onOpenAttachment }: { ch
             {t("lostAttachments", { names: edit.original.lostAttachments.join(", ") })}
           </p>
         ) : null}
-        <p className={NOTE}>
+        {unchecked ? null : <p className={NOTE}>
           {edit.plan === "checking" ? t("checking") : t(!restart ? "nativeNote" : first ? "restartFirstNote" : "restartNote")}
-        </p>
+        </p>}
         {edit.files ? <FileChoice edit={edit} onChange={(restoreFiles) => patch(chatId, edit.token, { restoreFiles })} /> : null}
         {edit.filesRestored ? <p role="status" className={NOTE}>{t("filesRestored")}</p> : null}
         {edit.error ? <p role="alert" className="break-words text-[length:var(--text-caption)] text-[var(--app-status-danger)]">{edit.error}</p> : null}
@@ -131,7 +137,7 @@ export default function ChatRewindEditor({ chatId, cwd, onOpenAttachment }: { ch
           <Button type="button" size="sm" variant="ghost" disabled={edit.running} onClick={cancel}>{t("cancel")}</Button>
           <Button type="button" size="sm" variant={edit.restoreFiles ? "destructive" : "default"} disabled={!ready} onClick={submit}>
             {edit.running ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
-            {t(edit.running ? "working" : action)}
+            {t(edit.running ? "working" : unchecked ? "recheck" : action)}
           </Button>
         </div>
       </div>

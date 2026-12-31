@@ -43,8 +43,9 @@ struct SessionsTabView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            list
-                .overlay { emptyState }
+            let home = self.home
+            list(home)
+                .overlay { emptyState(home) }
                 .refreshable {
                     await hub.refreshAll()
                     await orchestration.refresh(hub.links, force: true)
@@ -119,13 +120,13 @@ struct SessionsTabView: View {
            let offline = OfflineSync.shared.mirror(for: link.id) {
             return offline.mirrorGroups
         }
-        return live?.state.groups ?? []
+        return live?.homeGroups ?? []
     }
 
     private var selectedLayout: MirrorGroup? { layoutId.flatMap { id in groups.first { $0.id == id } } }
 
     private func index(_ link: ComputerLink) -> OrchestrationIndex {
-        orchestration.index(for: link.id, cards: cards(link).flatMap(\.cards))
+        orchestration.index(for: link.id, cards: orchestrationCards(cards(link).flatMap(\.cards), chats: link.chats?.chats ?? []))
     }
 
     private var home: SessionHome {
@@ -138,9 +139,8 @@ struct SessionsTabView: View {
 
     // MARK: - 列表
 
-    private var list: some View {
-        let home = self.home
-        return List {
+    private func list(_ home: SessionHome) -> some View {
+        List {
             ForEach(hub.links) { link in
                 if let issue = link.issue {
                     LinkIssueRow(name: hub.name(link.id), message: issue.message, symbol: issue.symbol)
@@ -493,7 +493,7 @@ struct SessionsTabView: View {
         }
     }
 
-    @ViewBuilder private var emptyState: some View {
+    @ViewBuilder private func emptyState(_ home: SessionHome) -> some View {
         if home.isEmpty {
             let loading = hub.links.contains { $0.status == .connecting || ($0.status.isOnline && $0.mirror?.loaded != true) }
             if loading {

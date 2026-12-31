@@ -202,3 +202,59 @@ describe("steering", () => {
     expect(texts()).toEqual(["one"]);
   });
 });
+
+describe("after stop, before the turn has ended", () => {
+  const stop = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "停止" })); });
+
+  it("sends what is typed next as soon as the turn ends and keeps the older queue paused", async () => {
+    render(<Composer />);
+    await type("old");
+    await stop();
+    await type("instead");
+    await type("and this", { metaKey: true });
+    expect(service.steer).not.toHaveBeenCalled();
+    await endTurn("cancelled");
+    expect(sent()).toEqual(["instead"]);
+    await endTurn();
+    expect(sent()).toEqual(["instead", "and this"]);
+    await endTurn();
+    expect(texts()).toEqual(["old"]);
+    expect(queue().paused).toBe(true);
+  });
+
+  it("goes back to normal once the stopped turn is over", async () => {
+    render(<Composer />);
+    await stop();
+    await endTurn("cancelled");
+    setPhase("generating");
+    await type("later");
+    await endTurn("error");
+    expect(service.prompt).not.toHaveBeenCalled();
+    expect(queue().paused).toBe(true);
+  });
+});
+
+describe("input method keys", () => {
+  it("does not send, pick or stop while a candidate is being chosen", async () => {
+    render(<Composer />);
+    await type("ni", { keyCode: 229 });
+    await act(async () => { fireEvent.keyDown(input(), { key: "Escape", keyCode: 229 }); });
+    fireEvent.compositionStart(input());
+    fireEvent.compositionEnd(input());
+    await act(async () => { fireEvent.keyDown(input(), { key: "Enter" }); });
+    expect(queue()).toBeUndefined();
+    expect(service.cancel).not.toHaveBeenCalled();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+    await act(async () => { fireEvent.keyDown(input(), { key: "Enter" }); });
+    expect(texts()).toEqual(["ni"]);
+  });
+
+  it("keeps an edited queued message open", async () => {
+    render(<Composer />);
+    await type("old");
+    await act(async () => { fireEvent.keyDown(input(), { key: "ArrowUp", altKey: true }); });
+    const editor = screen.getByRole("textbox", { name: "编辑" });
+    for (const key of ["Enter", "Escape"]) await act(async () => { fireEvent.keyDown(editor, { key, keyCode: 229 }); });
+    expect(queue().editing).not.toBeNull();
+  });
+});

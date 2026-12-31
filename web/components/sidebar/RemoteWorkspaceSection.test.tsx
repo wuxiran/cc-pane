@@ -139,6 +139,28 @@ describe("remote workspaces in Explorer", () => {
     }));
   });
 
+  it("asks which SSH host to use when several share the device's host name", async () => {
+    const user = userEvent.setup();
+    useSshMachinesStore.setState({ machines: [
+      { ...machine, user: "root" },
+      { ...machine, id: "m2", name: "Other", user: "me", port: 2222 },
+      { ...machine, id: "m3", name: "Elsewhere", host: "nas.ts.net" },
+    ] });
+    useLaunchProfilesStore.setState({ loaded: true, profiles: [] });
+    useDialogStore.setState({ pendingLaunch: null });
+    render(view());
+    await user.click(await screen.findByText("ERP Team"));
+    await user.click(within(screen.getByTitle(project)).getByRole("button"));
+    screen.getByRole("menuitem", { name: /本机 Claude|Claude on this computer/ }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(await screen.findByRole("menuitem", { name: "Win (root@studio.ts.net:22)" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: /Elsewhere/ })).toBeNull();
+    screen.getByRole("menuitem", { name: "Other (me@studio.ts.net:2222)" }).focus();
+    await user.keyboard("{ArrowRight}");
+    await user.click(await screen.findByRole("menuitem", { name: /默认|default/i }));
+    expect(prepareRemoteWorkspace).toHaveBeenCalledWith("m2", project);
+  });
+
   it("opens a typed folder over SSH while the device's CC-Panes is not running", async () => {
     const user = userEvent.setup();
     useSshMachinesStore.setState({ machines: [machine] });

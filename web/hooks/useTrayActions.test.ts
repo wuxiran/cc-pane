@@ -15,6 +15,7 @@ import { notificationPreferencesService } from "@/services/notificationPreferenc
 import { checkForAppUpdates } from "@/services/updaterService";
 import { useDialogStore, usePanesStore, useWorkspacesStore } from "@/stores";
 import { useActivityBarStore } from "@/stores/useActivityBarStore";
+import { useExplorerSectionsStore } from "@/stores/useExplorerSectionsStore";
 import { useNotificationPreferencesStore } from "@/stores/useNotificationPreferencesStore";
 import type { Workspace } from "@/types";
 
@@ -122,6 +123,14 @@ describe("handleTrayAction", () => {
     handleTrayAction({ action: "switch-workspace", workspaceId: "workspace-1" });
 
     expect(useWorkspacesStore.getState().expandedWorkspaceId).toBe("workspace-1");
+  });
+
+  it("switch-workspace 先把侧栏从其他设备切回本机，否则展开了也看不到", () => {
+    useExplorerSectionsStore.setState({ workspaceDeviceId: "device-1", workspacesCollapsed: true });
+
+    handleTrayAction({ action: "switch-workspace", workspaceId: "workspace-1" });
+
+    expect(useExplorerSectionsStore.getState()).toMatchObject({ workspaceDeviceId: null, workspacesCollapsed: false });
   });
 
   it("check-updates 走用户主动触发的更新检查链路", () => {

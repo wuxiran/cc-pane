@@ -52,6 +52,10 @@ impl TerminalBackend for InProcessTerminalBackend {
         <TerminalService as TerminalBackend>::write_reply(self.service.as_ref(), session_id, data)
     }
 
+    fn paste_text(&self, session_id: &str, text: &str) -> AppResult<()> {
+        <TerminalService as TerminalBackend>::paste_text(self.service.as_ref(), session_id, text)
+    }
+
     fn submit_text_to_session(&self, session_id: &str, text: &str) -> AppResult<()> {
         <TerminalService as TerminalBackend>::submit_text_to_session(
             self.service.as_ref(),

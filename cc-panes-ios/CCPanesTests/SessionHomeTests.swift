@@ -151,4 +151,39 @@ final class SessionHomeTests: XCTestCase {
         XCTAssertEqual(SessionHome.title(generic, row: row), "修登录")
         XCTAssertEqual(SessionHome.title(card("s", "我起的名", project: "app"), row: row), "我起的名")
     }
+
+    /// 镜像为了简洁藏起来的会话只要还活着，首页就要有它。
+    func testHiddenLiveSessionsStillShowOnHome() {
+        let shown = card("shown"), hidden = card("hidden", status: "idle")
+        var state = MirrorState()
+        state.groups = [MirrorGroup(kind: .layout, title: "布局1", cards: [shown])]
+        let groups = mirrorHomeGroups(state: state, liveCards: [shown, hidden])
+        XCTAssertEqual(groups.flatMap(\.cards).map(\.sessionId), ["shown", "hidden"])
+        XCTAssertEqual(groups.last?.kind, .orphan)
+        let home = build(source(groups.flatMap(\.cards)))
+        XCTAssertEqual(ids(home.idle), ["hidden"])
+        // 已有「未归入布局」分组：并进去，不另起一组
+        state.groups.append(MirrorGroup(kind: .orphan, title: "未归入布局", cards: [card("o")]))
+        XCTAssertEqual(mirrorHomeGroups(state: state, liveCards: [shown, hidden, card("o")]).map(\.cards.count), [1, 2])
+    }
+
+    /// 手机上新建的对话 / Bot 没有桌面标签，带着 worker 时一样是 leader。
+    func testChatsWithoutDesktopTabKeepTheirCrown() {
+        for chatId in ["phone-chat", "bot-1"] {
+            let worker = card("w1")
+            let chat = AcpChatSummary(chatId: chatId, engineId: "claude", title: "总控", status: "ready")
+            let task = TaskBindingSummary(id: "b", title: "w1", sessionId: "w1", status: "running",
+                                          updatedAt: "2026-12-01T11:00:00Z", parentChatId: chatId)
+            let index = OrchestrationResolver.resolve(bindings: [task], cards: orchestrationCards([worker], chats: [chat]),
+                                                      now: now)
+            var input = SessionHome.Source(computerId: "c", cards: [worker], orchestration: index)
+            input.chats = [chat]
+            let home = build(input)
+            XCTAssertEqual(home.teams.map(\.title), ["总控"], chatId)
+            XCTAssertEqual(home.teams.first?.leader?.sessionId, chatId)
+            XCTAssertTrue(home.active.isEmpty && home.idle.isEmpty, chatId)
+        }
+        // 已退出的对话不补
+        XCTAssertTrue(orchestrationCards([], chats: [AcpChatSummary(chatId: "x", engineId: "claude", status: "exited")]).isEmpty)
+    }
 }

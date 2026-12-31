@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { AcpChatHistoryEntry } from "@/types/agentChat";
 import { agentChatService } from "@/services/agentChatService";
 import { handleErrorSilent } from "@/utils/errorHandler";
+import { isImeKeyEvent } from "@/utils/imeKey";
 import { samePath } from "./chatPaths";
 import { codexEngineLabel } from "@/lib/codexIntegration";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -120,6 +121,7 @@ export default function StartRecentSessions({
                   value={renameDraft}
                   onChange={(event) => setRenameDraft(event.target.value)}
                   onKeyDown={(event) => {
+                    if (isImeKeyEvent(event)) return;
                     if (event.key === "Enter") commitRename(entry.acpSessionId);
                     if (event.key === "Escape") setRenamingId(null);
                   }}

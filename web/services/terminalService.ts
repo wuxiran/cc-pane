@@ -591,6 +591,15 @@ export const terminalService = {
     }
   },
 
+  /**
+   * 把文字放进 CLI 的输入框，不回车。会话停在审批框 / 菜单上或还没在读输入时抛错。
+   * 不进输入队列：队列里一条失败会让同批的后续按键一起作废，而这里被拒是正常结果。
+   */
+  async paste(sessionId: string, text: string): Promise<void> {
+    await drainTerminalInputQueue(sessionId);
+    await writeTerminalInputNow(sessionId, text, "paste");
+  },
+
   setOutputViewVisibility(
     sessionId: string,
     viewId: string,

@@ -7,7 +7,7 @@ import { usePendingDraft } from "@/components/agentchat/pendingDraft";
 import { terminalService } from "@/services/terminalService";
 import { dropAgentChatDraft, useAgentChatDraftStore } from "@/stores/useAgentChatDraftStore";
 import type { Tab } from "@/types";
-import { canReferenceTerminal, insertTerminalReference, safeReferenceTitle, terminalReferenceText } from "./terminalReference";
+import { canReferenceTerminal, insertTerminalReference, safeReferenceTitle, terminalReferenceError, terminalReferenceText } from "./terminalReference";
 
 const tab = (id: string, overrides: Partial<Tab> = {}): Tab => ({
   id, title: id, contentType: "terminal", projectId: "", projectPath: "/p", sessionId: `s-${id}`, cliTool: "none", ...overrides,
@@ -58,6 +58,8 @@ describe("reference text", () => {
 
   it("points to the right tool for shells and agent sessions", () => {
     expect(terminalReferenceText(shell)).toContain("submit_to_session");
+    // sessionId 会随恢复换新，标签 id 不会
+    expect(terminalReferenceText(shell)).toContain("tabId=shell");
     expect(terminalReferenceText(claude)).toContain("message_tab");
     expect(terminalReferenceText(claude)).toContain("tabId=claude");
   });
@@ -65,9 +67,20 @@ describe("reference text", () => {
 
 describe("insertTerminalReference", () => {
   it("types into a CLI without submitting", async () => {
-    const write = vi.spyOn(terminalService, "write").mockResolvedValue();
+    const paste = vi.spyOn(terminalService, "paste").mockResolvedValue();
     expect(await insertTerminalReference(shell, claude)).toBe(true);
-    expect(write).toHaveBeenCalledWith("s-claude", expect.stringMatching(/^\[.*sessionId=s-shell.*\] $/), { source: "system" });
+    expect(paste).toHaveBeenCalledWith("s-claude", expect.stringMatching(/^\[.*sessionId=s-shell.*\] $/));
+  });
+
+  it("does not report success when the CLI is waiting for an answer", async () => {
+    const refusal = { code: "TERMINAL_AWAITING_ANSWER", message: "raw" };
+    vi.spyOn(terminalService, "paste").mockRejectedValue(refusal);
+    await expect(insertTerminalReference(shell, claude)).rejects.toBe(refusal);
+    // 桌面（结构化）与网页端（纯文本）两种错误都要翻译出来
+    for (const error of [refusal, new Error("[TERMINAL_AWAITING_ANSWER] raw")]) {
+      expect(terminalReferenceError(error)).toMatch(/waiting for your answer/);
+    }
+    expect(terminalReferenceError(new Error("boom"))).toBe("boom");
   });
 
   it("appends to the draft of a running chat", async () => {

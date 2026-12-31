@@ -6,6 +6,7 @@ use crate::services::codex_app_server::{
 };
 mod approvals;
 mod goal;
+mod goal_halt;
 mod history;
 mod protocol;
 mod rewind;
@@ -14,6 +15,8 @@ mod runtime;
 mod tests;
 
 pub(super) const ENGINE: &str = "codex-app-server";
+/// 处理卡在检查点上时最多替它攒这么多事件；再多就不收了，由传输层明确报「太慢」。
+const EVENT_BACKLOG: usize = 8 * 1024;
 pub(super) type EventSink = Arc<dyn Fn(AcpChatEvent) + Send + Sync>;
 struct ActiveTurn {
     run_id: String,
@@ -24,6 +27,8 @@ struct ActiveTurn {
     done: Vec<oneshot::Sender<AppResult<String>>>,
     /// Codex 自己开的回合（目标续跑）。
     by_codex: bool,
+    /// 开始前的快照拍下时，这一轮已经在动文件。
+    before_unreliable: bool,
     /// 本回合专用的自动放行集合（Bot 组网远程策略），随回合（`finish_turn` 取走
     /// ActiveTurn）一起失效。
     auto_approve_override: Option<Vec<String>>,
@@ -118,7 +123,9 @@ impl AcpChatService {
             .write()
             .await
             .insert(chat_id.into(), session.clone());
-        tokio::spawn(Session::read_events(session.clone(), events));
+        let (backlog, queued) = tokio::sync::mpsc::channel(EVENT_BACKLOG);
+        tokio::spawn(Session::collect_events(session.clone(), events, backlog));
+        tokio::spawn(Session::read_events(session.clone(), queued));
         session.emit_state().await;
         let result = session.handshake(&spec).await.and_then(|snapshot| {
             if let Some(id) = snapshot.acp_session_id.as_ref() {
@@ -472,6 +479,23 @@ impl Session {
             .collect();
         self.emit_state().await;
         Ok(())
+    }
+
+    /// 只收不处理：检查点再慢，Codex 的事件也按原顺序攒着。停止要用的「现在跑的是哪一轮」
+    /// 在这里就记下，不等前面的事件处理完。
+    async fn collect_events(
+        session: Arc<Self>,
+        mut events: tokio::sync::mpsc::Receiver<CodexAppServerEvent>,
+        backlog: tokio::sync::mpsc::Sender<CodexAppServerEvent>,
+    ) {
+        while let Some(event) = events.recv().await {
+            if let CodexAppServerEvent::Notification { method, params } = &event {
+                session.observe_turn(method, params).await;
+            }
+            if backlog.send(event).await.is_err() {
+                return;
+            }
+        }
     }
 
     async fn read_events(

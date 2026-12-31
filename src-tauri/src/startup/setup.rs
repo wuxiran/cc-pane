@@ -59,6 +59,8 @@ pub(crate) fn setup_app(
         acp_turns,
     } = context;
     watch_transfers(app);
+    app.state::<Arc<NotificationService>>()
+        .start_mute_watcher(app.handle());
     install_ui_plugins(app, legacy_plugins);
 
     // Automations 调度循环（30s tick，cron 到期派 headless ACP 会话）。
@@ -189,6 +191,7 @@ pub(crate) fn setup_app(
     }
 
     restore_main_window_geometry(app.handle());
+    crate::login_launch::finish(app);
 
     info!("[boot] +{}ms: === setup complete ===", boot.elapsed_ms());
     Ok(())

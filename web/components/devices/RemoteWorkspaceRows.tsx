@@ -14,14 +14,14 @@ import { getErrorMessage } from "@/utils";
 import { getErrorCode } from "@/utils/errorTranslation";
 import { remoteProjectName, type DeviceSessionRow } from "./devicesModel";
 import { LocalClaudeSubmenu } from "./LocalClaudeMenu";
-import { openLocalClaude, sshMachineForDevice, type LocalClaudeLaunch } from "./localClaude";
+import { openLocalClaude, sshMachinesForDevice, type LocalClaudeLaunch } from "./localClaude";
 import { openRemoteSession, startRemoteSession } from "./openRemoteSession";
 
 // 设备页和工作空间侧栏共用远程入口。路径属于对端，不能走本机 launcher。
 export function useDeviceSessionActions(device: DeviceSummary) {
   const { t } = useTranslation("sidebar");
   const [busy, setBusy] = useState<string | null>(null);
-  const machine = sshMachineForDevice(device, useSshMachinesStore((s) => s.machines));
+  const machines = sshMachinesForDevice(device, useSshMachinesStore((s) => s.machines));
 
   const run = async (key: string, action: () => Promise<unknown>) => {
     if (busy) return;
@@ -41,12 +41,9 @@ export function useDeviceSessionActions(device: DeviceSummary) {
 
   return {
     busy,
-    machine,
-    launchLocalClaude: (path: string, launch: LocalClaudeLaunch, projectId?: string) =>
-      run(`new:${projectId ?? path}`, async () => {
-        if (!machine) throw new Error(t("devices.localClaude.needsSsh"));
-        await openLocalClaude(machine.id, path, launch);
-      }),
+    machines,
+    launchLocalClaude: (machineId: string, path: string, launch: LocalClaudeLaunch, projectId?: string) =>
+      run(`new:${projectId ?? path}`, () => openLocalClaude(machineId, path, launch)),
     attach: (session: DeviceSessionRow, fallbackPath: string) =>
       run(`open:${session.sessionId}`, () => openRemoteSession(device, session.sessionId, {
         projectPath: session.projectPath ?? fallbackPath,
@@ -95,8 +92,8 @@ export function RemoteProjectRow({ workspace, project, tools, actions }: {
                   {tool.displayName ?? tool.id}
                 </DropdownMenuItem>
               ))}
-              <LocalClaudeSubmenu kind="dropdown" available={!!actions.machine}
-                onLaunch={(launch) => void actions.launchLocalClaude(project.path, launch, project.id)} />
+              <LocalClaudeSubmenu kind="dropdown" machines={actions.machines}
+                onLaunch={(machineId, launch) => void actions.launchLocalClaude(machineId, project.path, launch, project.id)} />
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => void actions.launch(workspace, project, "none")}>
                 {t("devices.shell")}
@@ -111,8 +108,8 @@ export function RemoteProjectRow({ workspace, project, tools, actions }: {
             {tool.displayName ?? tool.id}
           </ContextMenuItem>
         ))}
-        <LocalClaudeSubmenu kind="context" available={idle && !!actions.machine}
-          onLaunch={(launch) => void actions.launchLocalClaude(project.path, launch, project.id)} />
+        <LocalClaudeSubmenu kind="context" machines={actions.machines} disabled={!idle}
+          onLaunch={(machineId, launch) => void actions.launchLocalClaude(machineId, project.path, launch, project.id)} />
         <ContextMenuSeparator />
         <ContextMenuItem disabled={!idle} onSelect={() => void actions.launch(workspace, project, "none")}>
           {t("devices.shell")}

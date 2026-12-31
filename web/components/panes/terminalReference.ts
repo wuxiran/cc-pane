@@ -6,6 +6,7 @@ import { activeTerminalLeaf } from "@/lib/paneSessions";
 import { terminalService } from "@/services/terminalService";
 import { acquireChatDraft, useAgentChatDraftStore } from "@/stores/useAgentChatDraftStore";
 import type { Tab } from "@/types";
+import { getErrorCode, translateError } from "@/utils/errorTranslation";
 
 const MAX_TITLE = 60;
 
@@ -57,6 +58,12 @@ export async function insertTerminalReference(source: Tab, target: Tab): Promise
     }
     return true;
   }
-  await terminalService.write(terminalOf(target)!.sessionId, `${text} `, { source: "system" });
+  await terminalService.paste(terminalOf(target)!.sessionId, `${text} `);
   return true;
+}
+
+/** 写入失败的提示。REST 通道的错误是 `[CODE] message` 纯文本，按错误码再查一次翻译。 */
+export function terminalReferenceError(error: unknown): string {
+  const key = `errors:${getErrorCode(error)}`;
+  return i18n.exists(key) ? i18n.t(key as "errors:UNKNOWN_ERROR") : translateError(error);
 }

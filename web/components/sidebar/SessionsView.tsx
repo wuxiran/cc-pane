@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { Plus, Terminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -16,15 +16,9 @@ import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { focusTab } from "@/hooks/useFocusTab";
 import { asTabId } from "@/types/ids";
 import { handleErrorSilent } from "@/utils";
-import { isBusyStatus } from "@/types";
+import { selectActiveSessionRows } from "./activeSessionRows";
 
-import type { PaneNode, Panel as PanelType, OpenTerminalOptions } from "@/types";
-
-/** 递归收集所有 Panel 节点 */
-function getAllPanels(pane: PaneNode): PanelType[] {
-  if (pane.type === "panel") return [pane];
-  return pane.children.flatMap(getAllPanels);
-}
+import type { OpenTerminalOptions } from "@/types";
 
 const FILTERS = [
   { id: "all", labelKey: "sessionFilterAll" },
@@ -41,6 +35,8 @@ interface SessionsViewProps {
 export default function SessionsView({ onOpenTerminal }: SessionsViewProps) {
   const statusMap = useTerminalStatusStore((s) => s.statusMap);
   const rootPane = usePanesStore((s) => s.rootPane);
+  const layouts = usePanesStore((s) => s.layouts);
+  const currentLayoutId = usePanesStore((s) => s.currentLayoutId);
 
   const { t } = useTranslation("sidebar");
   const [filter, setFilter] = useState<SessionKindFilter>("all");
@@ -113,20 +109,12 @@ export default function SessionsView({ onOpenTerminal }: SessionsViewProps) {
     openNewAgentChat(workspace?.projects.find((project) => project.id === ws.expandedProjectId)?.path);
   };
 
-  // 收集活跃终端会话
-  const allPanels = getAllPanels(rootPane);
-  const activeSessions = allPanels.flatMap((panel) =>
-    panel.tabs
-      .filter((tab) => tab.sessionId && tab.contentType === "terminal")
-      .map((tab) => ({
-        tabId: tab.id,
-        paneId: panel.id,
-        title: tab.title,
-        sessionId: tab.sessionId!,
-        status: statusMap.get(tab.sessionId!)?.status ?? "idle",
-      }))
+  // 活跃终端会话：全部布局里的（手机列的是 daemon 全量，只看当前布局会少一大截），
+  // 不在当前布局的行标上布局名；点击由 focusTab 切布局并聚焦。
+  const activeSessions = useMemo(
+    () => selectActiveSessionRows({ layouts, rootPane, currentLayoutId }, statusMap),
+    [layouts, rootPane, currentLayoutId, statusMap],
   );
-
 
   return (
     <div className="flex flex-col h-full">
@@ -175,22 +163,32 @@ export default function SessionsView({ onOpenTerminal }: SessionsViewProps) {
         {filter !== "chat" && activeSessions.length > 0 && (
           <div className="px-3 mb-3">
             <span className="text-[length:var(--text-micro)] font-bold uppercase tracking-wider px-1 text-[var(--app-text-tertiary)]">
-              Active ({activeSessions.length})
+              {t("sessionsActive", { total: activeSessions.length })}
             </span>
             <div className="mt-1 space-y-0.5">
               {activeSessions.map((s) => (
                 <button
                   key={s.tabId}
+                  data-layout-id={s.layoutId}
+                  title={s.layoutName ? t("sessionsActiveInLayout", { layout: s.layoutName }) : undefined}
                   className="w-full flex items-center gap-[var(--density-gap)] px-[var(--density-pad-x)] py-[var(--density-pad-y)] rounded-lg transition-colors text-left hover:bg-[var(--app-hover)] text-[var(--app-text-secondary)]"
                   onClick={() => focusTab(asTabId(s.tabId), { focusContent: true })}
                 >
                   <div className="relative shrink-0">
                     <Terminal className="w-3.5 h-3.5" />
                     <div className={`absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${
-                      isBusyStatus(s.status) ? "bg-[var(--app-status-success)]" : "bg-[var(--app-text-tertiary)]"
+                      s.busy ? "bg-[var(--app-status-success)]" : "bg-[var(--app-text-tertiary)]"
                     }`} />
                   </div>
-                  <span className="text-[length:var(--text-small)] truncate">{s.title || "Terminal"}</span>
+                  <span className="min-w-0 flex-1 text-[length:var(--text-small)] truncate">{s.title || "Terminal"}</span>
+                  {s.layoutName && (
+                    <span
+                      data-testid="active-session-layout"
+                      className="max-w-[40%] shrink-0 truncate rounded px-1 text-[length:var(--text-micro)] text-[var(--app-text-tertiary)] bg-[var(--app-hover)]"
+                    >
+                      {s.layoutName}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>

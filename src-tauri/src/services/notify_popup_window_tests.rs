@@ -76,10 +76,76 @@ fn anchor_avoids_system_notification_corner() {
     }
 }
 
+const PINNED_HERE: PopupDesktop = PopupDesktop {
+    here: true,
+    everywhere: false,
+};
+const PINNED_ELSEWHERE: PopupDesktop = PopupDesktop {
+    here: false,
+    everywhere: false,
+};
+const EVERYWHERE: PopupDesktop = PopupDesktop {
+    here: true,
+    everywhere: true,
+};
+
 #[test]
-fn cards_wait_only_while_main_window_is_on_another_desktop() {
-    assert!(should_hold(false, || true));
-    assert!(!should_hold(false, || false));
-    // 跟随桌面时不受主窗口位置影响，也不必去查
-    assert!(!should_hold(true, || unreachable!()));
+fn new_cards_stay_on_the_main_windows_desktop_while_it_is_visible() {
+    assert_eq!(
+        plan_desktop(false, MainDesktop::Here, None),
+        DesktopPlan::Here
+    );
+    assert_eq!(
+        plan_desktop(false, MainDesktop::Elsewhere, None),
+        DesktopPlan::Hold
+    );
+    assert_eq!(
+        plan_desktop(true, MainDesktop::Elsewhere, None),
+        DesktopPlan::Everywhere
+    );
+}
+
+#[test]
+fn cards_show_on_every_desktop_while_the_main_window_is_hidden() {
+    for popup in [None, Some(PINNED_HERE), Some(PINNED_ELSEWHERE)] {
+        assert_eq!(
+            plan_desktop(false, MainDesktop::Nowhere, popup),
+            DesktopPlan::Everywhere
+        );
+    }
+}
+
+#[test]
+fn cards_follow_the_main_window_to_another_desktop() {
+    // 主窗口搬到眼前，卡片还留在旧桌面 / 之前在所有桌面显示
+    for popup in [PINNED_ELSEWHERE, EVERYWHERE] {
+        assert_eq!(
+            plan_desktop(false, MainDesktop::Here, Some(popup)),
+            DesktopPlan::Here
+        );
+    }
+    // 主窗口去了别处，卡片不留在眼前
+    for popup in [PINNED_HERE, EVERYWHERE] {
+        assert_eq!(
+            plan_desktop(false, MainDesktop::Elsewhere, Some(popup)),
+            DesktopPlan::Hold
+        );
+    }
+}
+
+#[test]
+fn a_correctly_placed_card_window_is_left_alone() {
+    for (follow, main, popup) in [
+        (false, MainDesktop::Here, PINNED_HERE),
+        (false, MainDesktop::Elsewhere, PINNED_ELSEWHERE),
+        (false, MainDesktop::Nowhere, EVERYWHERE),
+        (true, MainDesktop::Here, EVERYWHERE),
+        (true, MainDesktop::Elsewhere, EVERYWHERE),
+    ] {
+        assert_eq!(
+            plan_desktop(follow, main, Some(popup)),
+            DesktopPlan::Keep,
+            "{follow} {main:?} {popup:?}"
+        );
+    }
 }

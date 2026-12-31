@@ -3,41 +3,13 @@
 //! 目标激活时，上一轮结束约 30ms 后 Codex 就开下一轮，不经过我们的 `turn/start`。
 //! 这些回合在 `turn/started` 时接管成正式回合（检查点、运行记录、审批、停止都照常）。
 use super::*;
-use std::sync::atomic::AtomicU8;
 
-const PAUSE_TIMEOUT: Duration = Duration::from_secs(2);
-const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// 用量变化很频繁，状态事件带整份快照，隔一阵才推一次。
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 
-const RUNNING: u8 = 0;
-/// 用户停止了，但 Codex 没确认暂停：之后它自己开的回合一律打断。
-const HALTED: u8 = 1;
-/// 暂停已确认。可能还有一个更早开出来的回合在路上，下一条用户消息之后就不会再有。
-const PAUSED: u8 = 2;
-
-#[derive(Default)]
-pub(super) struct GoalControl {
-    halt: AtomicU8,
-    turns_started: AtomicU64,
-    last_push: std::sync::Mutex<Option<std::time::Instant>>,
-}
-
-impl GoalControl {
-    fn halted(&self) -> bool {
-        self.halt.load(Ordering::Acquire) != RUNNING
-    }
-    pub(super) fn turn_began(&self) {
-        self.turns_started.fetch_add(1, Ordering::AcqRel);
-    }
-    /// 用户又发了一条消息：已确认的暂停不必再拦后面的回合。
-    pub(super) fn user_turn(&self) {
-        let _ = self
-            .halt
-            .compare_exchange(PAUSED, RUNNING, Ordering::AcqRel, Ordering::Acquire);
-    }
-}
+pub(super) use goal_halt::{GoalControl, OVERLAP_REASON};
+use goal_halt::{HALTED, PAUSED, RUNNING};
 
 impl Session {
     /// 续接前先暂停：Codex 一加载带激活目标的线程就会自己开工，不能不问用户就花额度。
@@ -76,17 +48,6 @@ impl Session {
         snapshot.goal_actions = ["set", "clear", "pause", "resume"]
             .map(String::from)
             .to_vec();
-    }
-
-    async fn pause_goal(&self, thread: &str, origin: &str) -> AppResult<Option<ChatGoal>> {
-        let params = json!({"threadId":thread,"status":"paused","origin":origin});
-        let reply = tokio::time::timeout(
-            PAUSE_TIMEOUT,
-            self.client.request("thread/goal/set", params),
-        )
-        .await
-        .map_err(|_| AppError::from("Codex did not confirm the goal pause"))??;
-        Ok(ChatGoal::parse(&reply["goal"]))
     }
 
     /// 已经拦下的目标不显示成进行中，哪怕 Codex 还没来得及确认。
@@ -195,6 +156,7 @@ impl Session {
                 .request("thread/settings/update", settings)
                 .await?;
         }
+        self.goal_control.forget_tools();
         let halt = self.goal_control.halt.swap(RUNNING, Ordering::AcqRel);
         match self.client.request("thread/goal/set", params).await {
             Ok(reply) => {
@@ -210,23 +172,6 @@ impl Session {
                 Err(error)
             }
         }
-    }
-
-    /// 用户停止：目标先暂停再打断回合。Codex 不确认也拦得住后面的回合。
-    /// Caller holds `control`.
-    pub(super) async fn halt_goal(&self, thread: &str) {
-        if !self.goal_active().await {
-            return;
-        }
-        self.goal_control.halt.store(HALTED, Ordering::Release);
-        match self.pause_goal(thread, "user").await {
-            Ok(_) => self.goal_control.halt.store(PAUSED, Ordering::Release),
-            Err(error) => tracing::warn!(%error, "Codex goal pause was not confirmed"),
-        }
-        if let Some(goal) = self.snapshot.write().await.goal.as_mut() {
-            goal.status = "paused".into();
-        }
-        self.emit_state().await;
     }
 
     /// Caller holds `control`.
@@ -260,7 +205,7 @@ impl Session {
     }
 
     /// 不是我们发起的 `turn/started`：接管成正式回合。Caller holds `control`.
-    pub(super) async fn adopt_turn(&self, params: &Value) {
+    pub(super) async fn adopt_turn(self: &Arc<Self>, params: &Value) {
         let Some(turn) = params.pointer("/turn/id").and_then(Value::as_str) else {
             return;
         };
@@ -276,8 +221,13 @@ impl Session {
         let Ok(thread) = self.thread_id().await else {
             return;
         };
+        // 停止之后才开出来的回合：不记录、不建检查点，直接打断。
+        if self.goal_control.halted() {
+            self.discard_turn(&thread, turn);
+            return;
+        }
         if self.snapshot.read().await.phase != AcpChatPhase::Ready {
-            self.interrupt(&thread, turn).await;
+            self.interrupt_once(&thread, turn).await;
             return;
         }
         let label = match &self.snapshot.read().await.goal {
@@ -287,14 +237,15 @@ impl Session {
         let blocks = [json!({"type":"text","text":label})];
         if let Err(error) = self.begin_run(&thread, &blocks, None).await {
             // 记不下来的回合不放行：打断它并暂停目标。
-            self.halt_goal(&thread).await;
-            self.interrupt(&thread, turn).await;
+            self.halt_goal(&thread, false).await;
+            self.interrupt_once(&thread, turn).await;
             self.emit(
                 "turn_ended",
                 json!({"stopReason":"error","error":error.to_string()}),
             );
             return;
         }
+        let before_unreliable = self.turn_wrote(turn).await;
         let halted = self.goal_control.halted();
         if let Some(active) = self
             .active
@@ -305,21 +256,11 @@ impl Session {
             active.turn_id = Some(turn.into());
             active.by_codex = true;
             active.cancelled = halted;
+            active.before_unreliable = before_unreliable;
         }
         self.goal_control.turn_began();
         if halted {
-            self.interrupt(&thread, turn).await;
-        }
-    }
-
-    async fn interrupt(&self, thread: &str, turn: &str) {
-        let request = self
-            .client
-            .request("turn/interrupt", json!({"threadId":thread,"turnId":turn}));
-        match tokio::time::timeout(INTERRUPT_TIMEOUT, request).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "Codex did not interrupt its own turn"),
-            Err(_) => tracing::warn!("Codex did not confirm the interrupt of its own turn"),
+            self.interrupt_once(&thread, turn).await;
         }
     }
 
@@ -330,8 +271,8 @@ impl Session {
         blocks: &mut Vec<Value>,
         admission: &mut Admission,
     ) -> AppResult<Option<oneshot::Receiver<AppResult<String>>>> {
-        // 技能只在 turn/start 加载；带专用权限的外部消息不能混进别的回合。
-        if steer::mentions_skill(blocks) || admission.has_auto_approve_override() {
+        // 带专用权限的外部消息不能混进别的回合。
+        if admission.has_auto_approve_override() {
             return Ok(None);
         }
         let target = self
@@ -344,6 +285,13 @@ impl Session {
         let Some((run_id, turn)) = target else {
             return Ok(None);
         };
+        // 技能只在 turn/start 加载，而目标激活时下一轮总是 Codex 先开。
+        if self.loads_skill(blocks).await {
+            return Err(AppError::coded(
+                "ACP_TURN_IN_PROGRESS",
+                "Skills can only be loaded at the start of a turn; pause the goal, then send this message",
+            ));
+        }
         admission.apply(blocks);
         let thread = self.thread_id().await?;
         let params =

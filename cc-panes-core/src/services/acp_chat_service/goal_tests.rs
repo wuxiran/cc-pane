@@ -164,3 +164,18 @@ async fn a_goal_that_continues_by_itself_never_looks_idle_in_the_chat_list() {
     assert_eq!(shown_phase(&snapshot), AcpChatPhase::Ready);
     service.cleanup_all().await;
 }
+
+#[tokio::test]
+async fn a_goal_stays_visible_when_clearing_it_could_not_be_sent() {
+    let (_temp, service) = started("goals").await;
+    let session = service.session("chat").await.unwrap();
+    {
+        let mut snapshot = session.snapshot.write().await;
+        snapshot.goal = ChatGoal::parse(&json!({"objective":"ship","status":"active"}));
+        snapshot.phase = AcpChatPhase::Failed;
+    }
+    assert!(goal(&service, GoalAction::Clear).await.is_err());
+    let goal = service.snapshot("chat").await.unwrap().goal.unwrap();
+    assert_eq!(goal.objective, "ship");
+    service.stop("chat").await.unwrap();
+}

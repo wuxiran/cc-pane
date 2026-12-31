@@ -7,17 +7,26 @@ import { useDialogStore } from "@/stores/useDialogStore";
 import type { LaunchProfile, SshMachine } from "@/types";
 import type { DeviceSummary } from "@/types/device";
 
-/** 设备对应的 SSH 主机：SSH 设备直接引用；直连设备按地址里的主机名匹配。 */
-export function sshMachineForDevice(device: DeviceSummary, machines: SshMachine[]): SshMachine | undefined {
+/**
+ * 设备对应的 SSH 主机：SSH 设备直接引用；直连设备只知道地址，按主机名匹配。同一主机名可能存了
+ * 多条（端口转发到不同电脑、不同用户），这里判断不了是哪条，全部返回由用户选。
+ */
+export function sshMachinesForDevice(device: DeviceSummary, machines: SshMachine[]): SshMachine[] {
   const { connection } = device;
-  if (connection.kind === "ssh") return machines.find((machine) => machine.id === connection.machineId);
+  if (connection.kind === "ssh") return machines.filter((machine) => machine.id === connection.machineId);
   let host: string;
   try {
     host = new URL(connection.baseUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase();
   } catch {
-    return undefined;
+    return [];
   }
-  return machines.find((machine) => machine.host.trim().toLowerCase() === host);
+  return machines.filter((machine) => machine.host.trim().toLowerCase() === host);
+}
+
+/** 几条主机名相同时，靠用户和端口区分。 */
+export function sshMachineLabel(machine: SshMachine): string {
+  const target = `${machine.user ? `${machine.user}@` : ""}${machine.host}:${machine.port}`;
+  return machine.name && machine.name !== target ? `${machine.name} (${target})` : target;
 }
 
 export function claudeProfiles(profiles: LaunchProfile[]): LaunchProfile[] {

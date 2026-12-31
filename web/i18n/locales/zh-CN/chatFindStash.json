@@ -17,6 +17,7 @@
   "stashAttachments": "附件：{{total}}",
   "stashNotSaved": "这份草稿里的大图片只保留到应用关闭。",
   "stashMemoryOnly": "这份草稿没能存到磁盘，只保留到应用关闭。",
+  "stashFull": "暂存已满，这份草稿还留在输入框里。请先恢复或删除一些暂存的草稿。",
   "stashImagesLost": "这些图片没有保留下来：{{names}}",
   "stashFilesMissing": "这些文件已不存在：{{names}}"
 }

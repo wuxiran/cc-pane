@@ -190,6 +190,33 @@ impl SshConnectionService {
         )
     }
 
+    /// 连接这台机器要用到、却没存进系统钥匙串的密码属于哪台机器（含代理与引用的跳板机）。
+    /// 只在本进程内存里的临时密码，别的进程拿不到。查不了钥匙串时不拦，交给连接去报错。
+    pub fn machine_without_saved_password(&self, machine: &SshMachine) -> Option<String> {
+        let jump = machine
+            .jump_host
+            .as_ref()
+            .and_then(|jump| jump.machine_id.as_deref())
+            .and_then(|id| self.lookup_machine(Some(id)).ok().flatten());
+        let missing = |machine: &SshMachine| {
+            let login = machine.auth_method == AuthMethod::Password
+                && matches!(self.credential_service.has_password(&machine.id), Ok(false));
+            let proxy = machine
+                .proxy
+                .as_ref()
+                .is_some_and(SshProxyConfig::requires_credentials)
+                && matches!(
+                    self.credential_service.has_proxy_password(&machine.id),
+                    Ok(false)
+                );
+            login || proxy
+        };
+        std::iter::once(machine)
+            .chain(jump.as_ref())
+            .find(|machine| missing(machine))
+            .map(|machine| machine.name.clone())
+    }
+
     /// Probe the TCP endpoint without starting an SSH handshake.
     ///
     /// This is used by connectivity checks when password authentication is

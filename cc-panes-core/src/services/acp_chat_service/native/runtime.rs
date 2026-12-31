@@ -7,6 +7,7 @@ impl Session {
         mut admission: Admission,
     ) -> AppResult<oneshot::Receiver<AppResult<String>>> {
         protocol::input(&blocks)?;
+        self.discarded_turn_over().await;
         let _control = self.control.lock().await;
         if self.snapshot.read().await.phase != AcpChatPhase::Ready {
             if let Some(receiver) = self.join_goal_turn(&mut blocks, &mut admission).await? {
@@ -16,6 +17,12 @@ impl Session {
             return Err(AppError::coded(
                 "ACP_TURN_IN_PROGRESS",
                 "Codex is not ready for another turn",
+            ));
+        }
+        if self.goal_control.discarding() {
+            return Err(AppError::coded(
+                "ACP_TURN_IN_PROGRESS",
+                "Codex is still stopping a turn of the paused goal",
             ));
         }
         // 占到回合之后才取前言；下面任何一步失败，admission drop 时放回。
@@ -30,6 +37,7 @@ impl Session {
             self.emit_live(&announce.kind, announce.payload);
         }
         admission.commit();
+        self.goal_control.forget_tools();
         self.goal_control.user_turn();
         self.accept_started_turn(self.client.request("turn/start", params).await)
             .await;
@@ -61,6 +69,7 @@ impl Session {
             cancelled: false,
             done: vec![done],
             by_codex: false,
+            before_unreliable: false,
             auto_approve_override,
             usage_limit: None,
         });
@@ -147,7 +156,7 @@ impl Session {
     ) -> AppResult<SteerOutcome> {
         let input = protocol::input(&blocks)?;
         // Codex 只在 turn/start 时加载技能，插话里的 `$技能` 会被当成普通文字。
-        if steer::mentions_skill(&blocks) {
+        if self.loads_skill(&blocks).await {
             return Ok(SteerOutcome::Deferred);
         }
         let _control = self.control.lock().await;
@@ -187,10 +196,39 @@ impl Session {
         Ok(SteerOutcome::Accepted)
     }
 
+    /// 正文里的 `$名字` 是不是这个目录下真有的技能。列表要不到时按旧规则：小写开头就当技能。
+    pub(super) async fn loads_skill(&self, blocks: &[Value]) -> bool {
+        let names = steer::dollar_names(blocks);
+        if names.is_empty() {
+            return false;
+        }
+        let listed = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.client
+                .request("skills/list", json!({"cwds":[self.cwd]})),
+        )
+        .await;
+        let Ok(Ok(listed)) = listed else {
+            return names
+                .iter()
+                .any(|name| name.starts_with(|c: char| c.is_ascii_lowercase()));
+        };
+        listed["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["skills"].as_array())
+            .flatten()
+            .filter(|skill| skill["enabled"] != false)
+            .filter_map(|skill| skill["name"].as_str())
+            .any(|skill| names.contains(&skill))
+    }
+
     pub(in crate::services::acp_chat_service) async fn cancel(&self) -> AppResult<()> {
-        let _control = self.control.lock().await;
         let thread = self.thread_id().await?;
-        self.halt_goal(&thread).await;
+        let held = self.stop_goal_turn_now(&thread).await;
+        let _control = self.control.lock().await;
+        self.halt_goal(&thread, held).await;
         let turn = {
             let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
             let Some(active) = active.as_mut() else {
@@ -200,7 +238,7 @@ impl Session {
             active.turn_id.clone()
         };
         self.cancel_requests().await;
-        if let Some(turn) = turn {
+        if let Some(turn) = turn.filter(|turn| !self.goal_control.interrupted(turn)) {
             self.client
                 .request("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
                 .await?;
@@ -244,7 +282,8 @@ impl Session {
         ) {
             return false;
         }
-        self.background_reason().await.is_some()
+        // 目标激活时回合之间只空几十毫秒，恢复文件会撞上下一轮。
+        self.goal_active().await || self.background_reason().await.is_some()
     }
     async fn background_reason(&self) -> Option<String> {
         let thread = match self.thread_id().await {
@@ -283,6 +322,10 @@ impl Session {
         } else {
             self.background_reason().await
         };
+        let reason = match reason {
+            None if active.before_unreliable => Some(goal::OVERLAP_REASON.to_string()),
+            reason => reason,
+        };
         let checkpoints = self.checkpoints.clone();
         let id = active.checkpoint_id.clone();
         let outcome = status.clone();
@@ -291,6 +334,20 @@ impl Session {
             None => checkpoints.finish(&id, &outcome),
         })
         .await;
+        let completed = match completed {
+            Ok(_) if !stopped && self.next_turn_wrote(active.turn_id.as_deref()).await => {
+                let checkpoints = self.checkpoints.clone();
+                let (id, outcome) = (active.checkpoint_id.clone(), status.clone());
+                run_checkpoint_job(move || {
+                    checkpoints.finish_unavailable(&id, &outcome, goal::OVERLAP_REASON)
+                })
+                .await
+            }
+            completed => completed,
+        };
+        if let Some(turn) = &active.turn_id {
+            self.goal_control.forget_tools_of(turn);
+        }
         if let Err(cause) = completed {
             self.journal.event(
                 &active.run_id,
@@ -341,7 +398,11 @@ impl Session {
         }
     }
 
-    pub(super) async fn notification(&self, method: &str, params: Value) -> AppResult<()> {
+    pub(super) async fn notification(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+    ) -> AppResult<()> {
         let _control = self.control.lock().await;
         if matches!(
             self.snapshot.read().await.phase,
