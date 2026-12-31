@@ -235,4 +235,23 @@ final class OrchestrationTests: XCTestCase {
         XCTAssertEqual(index.groups[1].counts.summary, "2 个 worker（2 在跑）")
         XCTAssertEqual(index.groups[0].workers.map(\.state), [.waiting, .done])
     }
+
+    // MARK: - 缓存
+
+    @MainActor
+    func testIndexIsResolvedOnceUntilSomethingChanges() {
+        let store = OrchestrationStore()
+        let items = [worker("1", session: "w", parentSession: "m")]
+        store.store(items, for: "mac")
+        let cards = [card("m", "主"), card("w", "活")]
+        for _ in 0..<5 { XCTAssertEqual(store.index(for: "mac", cards: cards, now: now).groups.count, 1) }
+        XCTAssertEqual(store.resolveCount, 1, "重绘不重算")
+        _ = store.index(for: "mac", cards: [card("m", "改名"), card("w", "活")], now: now)
+        XCTAssertEqual(store.resolveCount, 2, "卡片变了")
+        store.store(items + [worker("2", session: nil, parentSession: "m")], for: "mac")
+        _ = store.index(for: "mac", cards: [card("m", "改名"), card("w", "活")], now: now)
+        XCTAssertEqual(store.resolveCount, 3, "绑定变了")
+        _ = store.index(for: "mac", cards: [card("m", "改名"), card("w", "活")], now: now.addingTimeInterval(61))
+        XCTAssertEqual(store.resolveCount, 4, "时间窗按分钟更新")
+    }
 }

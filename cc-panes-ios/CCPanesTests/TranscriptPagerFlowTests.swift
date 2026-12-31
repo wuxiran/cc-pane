@@ -9,6 +9,8 @@ final class TranscriptStubProtocol: URLProtocol, @unchecked Sendable {
     /// /api/launch-history/by-pty 的响应（nil = 404）。
     nonisolated(unsafe) static var launchRecord: Data?
     nonisolated(unsafe) static var recordLookups = 0
+    /// 最近一次请求的 JSON 体。
+    nonisolated(unsafe) static var lastBody: Data?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -36,6 +38,7 @@ final class TranscriptStubProtocol: URLProtocol, @unchecked Sendable {
             stream.close()
             body = data
         }
+        Self.lastBody = body
         let json = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let before = json?["beforeMessageId"] as? String
         Self.requests.append(before)
@@ -148,6 +151,59 @@ final class TranscriptPagerFlowTests: XCTestCase {
         await pager.refreshLatest(now: now.addingTimeInterval(10))
         XCTAssertEqual(TranscriptStubProtocol.requests.count, 3)
         XCTAssertTrue(rows.isEmpty)
+    }
+
+    /// 桩：一共 `total` 条，按 before 分页给。
+    nonisolated private static func serve(_ total: Int) -> @Sendable (String?) -> (Int, Data) {
+        { before in
+            let last = before.map { Int($0.dropFirst())! - 1 } ?? total
+            let first = max(1, last - 99)
+            return (200, page(first...last, hasEarlier: first > 1))
+        }
+    }
+
+    func testMoreThanOnePageOfNewMessagesJoinsTheCache() async {
+        TranscriptStubProtocol.handler = Self.serve(150)
+        let pager = makePager()
+        var rows: [ReflowLine] = []
+        pager.onReplace = { rows = $0 }
+        await pager.start()
+        await pager.requestEarlier() // 缓存 1...150
+        TranscriptStubProtocol.requests = []
+        TranscriptStubProtocol.handler = Self.serve(400)
+        await pager.refreshLatest()
+        XCTAssertEqual(TranscriptStubProtocol.requests, [nil, "m301", "m201"], "接上就停")
+        let text = rows.map(\.text.string)
+        for i in [1, 149, 151, 249, 399] { XCTAssertEqual(text.filter { $0 == "第 \(i) 条" }.count, 1, "第 \(i) 条") }
+        XCTAssertEqual(pager.status, .end)
+    }
+
+    func testCatchUpFailureKeepsTheOldCache() async {
+        TranscriptStubProtocol.handler = Self.serve(50)
+        let pager = makePager()
+        var rows: [ReflowLine] = []
+        pager.onReplace = { rows = $0 }
+        await pager.start()
+        let serve = Self.serve(300)
+        TranscriptStubProtocol.handler = { $0 == nil ? serve(nil) : (500, Data("boom".utf8)) }
+        let now = Date.now
+        await pager.refreshLatest(now: now)
+        XCTAssertTrue(rows.contains { $0.text.string == "第 1 条" }, "补到一半失败不能丢旧的")
+        XCTAssertFalse(rows.contains { $0.text.string == "第 299 条" })
+        TranscriptStubProtocol.handler = serve
+        await pager.refreshLatest(now: now.addingTimeInterval(10))
+        for i in [1, 51, 299] { XCTAssertTrue(rows.contains { $0.text.string == "第 \(i) 条" }) }
+    }
+
+    func testCatchUpIsBounded() async {
+        TranscriptStubProtocol.handler = Self.serve(50)
+        let pager = makePager()
+        await pager.start()
+        TranscriptStubProtocol.requests = []
+        TranscriptStubProtocol.handler = Self.serve(5_000)
+        await pager.refreshLatest()
+        XCTAssertEqual(TranscriptStubProtocol.requests.count, TranscriptPager.maxCatchUpPages)
+        XCTAssertEqual(pager.status, .more, "接不上就从最新的重来，更早的仍可往前翻")
     }
 
     func testSwitchedConversationReloads() async {

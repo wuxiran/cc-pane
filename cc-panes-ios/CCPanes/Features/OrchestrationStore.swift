@@ -10,6 +10,18 @@ final class OrchestrationStore {
     private(set) var bindings: [String: [TaskBindingSummary]] = [:]
     @ObservationIgnored private var fetchedAt: [String: Date] = [:]
     @ObservationIgnored private var inFlight = Set<String>()
+    /// 每台电脑上次的解析结果：首页每次重绘都要用，绑定和卡片没变就不重算。
+    @ObservationIgnored private var resolved: [String: Resolved] = [:]
+    /// 实际解析的次数（测试用）。
+    @ObservationIgnored private(set) var resolveCount = 0
+
+    private struct Resolved {
+        var bindings: [TaskBindingSummary]
+        var cards: [MirrorCard]
+        /// 「24 小时内」按分钟粒度重算。
+        var minute: Int
+        var index: OrchestrationIndex
+    }
 
     /// `force` = 下拉刷新；否则距上次不足 `interval` 的电脑跳过（回到页面不重复拉）。
     func refresh(_ links: [ComputerLink], force: Bool = false, now: Date = .now) async {
@@ -27,7 +39,7 @@ final class OrchestrationStore {
         }
     }
 
-    private func store(_ items: [TaskBindingSummary]?, for id: String) {
+    func store(_ items: [TaskBindingSummary]?, for id: String) {
         inFlight.remove(id)
         fetchedAt[id] = .now
         // 失败（旧版电脑端 404 / 网络）保留上次结果；从未成功过则为空
@@ -47,6 +59,13 @@ final class OrchestrationStore {
 
     func index(for computerId: String, cards: [MirrorCard], now: Date = .now) -> OrchestrationIndex {
         guard let items = bindings[computerId], !items.isEmpty else { return .empty }
-        return OrchestrationResolver.resolve(bindings: items, cards: cards, computerId: computerId, now: now)
+        let minute = Int(now.timeIntervalSince1970 / 60)
+        if let last = resolved[computerId], last.minute == minute, last.cards == cards, last.bindings == items {
+            return last.index
+        }
+        let index = OrchestrationResolver.resolve(bindings: items, cards: cards, computerId: computerId, now: now)
+        resolveCount += 1
+        resolved[computerId] = Resolved(bindings: items, cards: cards, minute: minute, index: index)
+        return index
     }
 }

@@ -40,6 +40,9 @@ final class MirrorModel {
     /// 这个对话可能还在跑时问用户：返回要打开的终端，nil = 仍然续接。
     @ObservationIgnored var askRunning: ([ResumePlan.Candidate]) async throws -> String? = { try await ResumeQuestion.ask($0) }
 
+    /// 首页用的分组：连藏起来的活会话也在（见 `mirrorHomeGroups`）。
+    var homeGroups: [MirrorGroup] { mirrorHomeGroups(state: state, liveCards: liveCards) }
+
     init(api: APIClient, chatService: (any AcpService)? = nil,
          mock: Bool = UserDefaults.standard.bool(forKey: "mockMirror")) {
         self.api = api

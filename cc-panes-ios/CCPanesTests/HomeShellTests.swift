@@ -205,6 +205,11 @@ final class HomeShellTests: XCTestCase {
         XCTAssertNil(router.page, "从通知跳转时要关掉盖着的整页")
         XCTAssertNotNil(router.take(for: .sessions))
         XCTAssertNil(router.take(for: .sessions), "只消费一次")
+        // 「我的」里盖着的旧页面正在关，不能把跳转抢走
+        router.open(.terminal(TerminalRoute(sessionId: "s", title: "t", computerId: "m")))
+        XCTAssertNil(router.take(for: .terminal))
+        XCTAssertNil(router.take(for: .chat))
+        XCTAssertNotNil(router.take(for: .sessions))
         router.open(.contact("m/b", detail: false))
         XCTAssertEqual(router.tab, .me)
         XCTAssertEqual(router.page, .contacts)

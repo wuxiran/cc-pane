@@ -18,6 +18,7 @@ struct ChatScreen: View {
     @Environment(\.deckOpener) private var opener
     @Environment(ConnectionHub.self) private var hub: ConnectionHub?
     @State private var scheduling: TabScheduleTarget?
+    @Environment(SessionMarks.self) private var marks: SessionMarks?
 
     init(route: ChatRoute, service: any AcpService, canWrite: Bool, desktopTabExists: Bool = false) {
         self.route = route
@@ -47,11 +48,13 @@ struct ChatScreen: View {
             .immersiveScreen()
             .onAppear {
                 session.attach()
+                marks?.beginViewing(route.chatId)
                 SessionNotifier.shared.setViewing(route.chatId, true)
                 SessionNotifier.shared.recordOpened(computerId: route.computerId, sessionId: route.chatId)
             }
             .onDisappear {
                 session.detach()
+                marks?.endViewing(route.chatId)
                 SessionNotifier.shared.setViewing(route.chatId, false)
             }
             .onChange(of: scenePhase) { _, phase in

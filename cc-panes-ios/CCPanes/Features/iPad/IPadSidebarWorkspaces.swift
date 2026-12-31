@@ -217,8 +217,8 @@ struct SidebarWorkspaceRow: View {
         if let request = target.request {
             Group {
                 Button("打开终端", systemImage: "terminal") { launch(request, .none) }
-                Button("Claude Code", systemImage: CLIGlyph.symbol("claude")) { launch(request, .claude) }
-                Button("Codex CLI", systemImage: CLIGlyph.symbol("codex")) { launch(request, .codex) }
+                Button(LaunchProfileChoice.quickLabel(.claude, computerId: context.computerId), systemImage: CLIGlyph.symbol("claude")) { launch(request, .claude) }
+                Button(LaunchProfileChoice.quickLabel(.codex, computerId: context.computerId), systemImage: CLIGlyph.symbol("codex")) { launch(request, .codex) }
             }
             .disabled(!context.canWrite)
         }

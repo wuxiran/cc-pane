@@ -277,6 +277,34 @@ func orphanCard(_ info: SessionInfo, record: LaunchRecord?) -> MirrorCard {
                       projectPath: record?.projectPath)
 }
 
+/// 首页「会话」用的分组：镜像分组 + 镜像藏起来的活会话。
+/// 首页是手机上唯一的总列表，在跑的会话少一个都不行（「最近」只收已经结束的，藏起来的会两头落空）。
+func mirrorHomeGroups(state: MirrorState, liveCards: [MirrorCard]) -> [MirrorGroup] {
+    let shown = Set(state.groups.flatMap(\.cards).map(\.sessionId))
+    let hidden = liveCards.filter { !shown.contains($0.sessionId) }
+    guard !hidden.isEmpty else { return state.groups }
+    var groups = state.groups
+    if let i = groups.firstIndex(where: { $0.kind == .orphan }) {
+        groups[i].cards += hidden
+    } else {
+        groups.append(MirrorGroup(kind: .orphan, title: "未归入布局", cards: hidden))
+    }
+    return groups
+}
+
+/// 没有桌面标签的 Agent 对话（手机新建的、Bot）补成卡，编排解析才认得它是谁的 leader。
+func orchestrationCards(_ cards: [MirrorCard], chats: [AcpChatSummary]) -> [MirrorCard] {
+    let known = Set(cards.map(\.sessionId))
+    return cards + chats.filter { !known.contains($0.chatId) && AcpChatPhase($0.status) != .exited }.map { chat in
+        let mirror = MirrorChat(chatId: chat.chatId, engineId: chat.engineId, liveness: .live, status: chat.status,
+                                pendingPermissions: chat.pendingTotal)
+        return MirrorCard(sessionId: chat.chatId, title: chat.displayTitle,
+                          info: chatSessionInfo(mirror, updatedAt: chat.updatedAt),
+                          projectName: chat.cwd.map(pathBasename), cliTool: chat.engineId,
+                          projectPath: chat.cwd, chat: mirror)
+    }
+}
+
 /// 这台电脑上**全部**活会话卡：镜像里的（布局 / 手机远程 / 最近活跃的孤儿）+ 镜像为了简洁藏起来的
 /// 无标签会话（别处开的、安静超过 `orphanStale` 的 PTY）。判断「这个对话还在不在跑」必须用这一份——
 /// 只看镜像会把一个空闲了一阵的手机端会话认成已结束，再续接一份，同一个对话分叉。

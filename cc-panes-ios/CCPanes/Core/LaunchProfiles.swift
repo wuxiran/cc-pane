@@ -41,9 +41,30 @@ enum LaunchProfileChoice {
         defaults.string(forKey: key(computerId, cli, surface)).flatMap(nonEmpty)
     }
 
-    static func set(_ id: String?, _ computerId: String, _ cli: String, _ surface: Surface,
+    static func set(_ id: String?, _ computerId: String, _ cli: String, _ surface: Surface, name: String? = nil,
                     defaults: UserDefaults = .standard) {
         defaults.set(id, forKey: key(computerId, cli, surface))
+        defaults.set(id == nil ? nil : name, forKey: key(computerId, cli, surface) + ".name")
+    }
+
+    /// 启动前核对记住的配置还在不在：电脑上删掉了（或改成不适用这个 CLI）就忘掉它。
+    /// 带着失效的 id 去启动，电脑端会悄悄换成全局默认配置，可能是另一个账号。
+    /// `load` 返回 nil = 没拉到列表，无从判断，照旧带上。
+    static func validated(_ computerId: String, _ cli: String, _ surface: Surface, defaults: UserDefaults = .standard,
+                          isolation: isolated (any Actor)? = #isolation, load: () async -> [LaunchProfileOption]?) async -> String? {
+        guard let id = get(computerId, cli, surface, defaults: defaults), let options = await load() else {
+            return get(computerId, cli, surface, defaults: defaults)
+        }
+        let option = options.first { $0.id == id && $0.matches(cli) }
+        set(option?.id, computerId, cli, surface, name: option?.name, defaults: defaults)
+        return option?.id
+    }
+
+    /// 快速启动按钮上标出会用哪份配置；没选过就只写 CLI 名。
+    static func quickLabel(_ tool: CliTool, computerId: String, defaults: UserDefaults = .standard) -> String {
+        guard tool != .none, get(computerId, tool.rawValue, .terminal, defaults: defaults) != nil else { return tool.label }
+        let name = defaults.string(forKey: key(computerId, tool.rawValue, .terminal) + ".name").flatMap(nonEmpty)
+        return tool.label + " · " + (name ?? "已选配置")
     }
 
     /// 对话引擎能用哪个 CLI 的运行配置；nil = 不支持。
