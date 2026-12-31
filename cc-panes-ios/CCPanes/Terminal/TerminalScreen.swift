@@ -22,6 +22,9 @@ struct TerminalScreen: View {
     private let canWrite: Bool
     private let onReplaced: ((String) -> Void)?
     @State private var switchingProfile = false
+    /// 续接时客户端说没有这段对话：对话 id。
+    @State private var missingConversation: String?
+    @State private var resumingElsewhere = false
     /// 会话所在电脑（收藏用：收藏记住在哪台电脑上续接）。
     private let computerId: String
     @AppStorage(TerminalDisplayMode.key) private var modeRaw = TerminalDisplayMode.current.rawValue
@@ -57,6 +60,7 @@ struct TerminalScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
+            if missingConversation != nil { missingNotice }
             if mode == .reflow {
                 ReflowTerminalView(session: session, buffer: reflow, api: api, cliTool: share.cliTool, selecting: $selecting, share: share)
             } else {
@@ -124,6 +128,14 @@ struct TerminalScreen: View {
         .sheet(isPresented: $switchingProfile) {
             SwitchProfileSheet(api: api, computerId: computerId, sessionId: session.sessionId) { next, _ in
                 onReplaced?(next)
+            }
+        }
+        .task(id: session.phase) { await checkMissingConversation() }
+        .sheet(isPresented: $resumingElsewhere) {
+            ResumeElsewhereSheet {
+                ((try? await api.launchProfiles()) ?? []).filter { $0.matches(share.cliTool ?? "claude") }
+            } resume: { profile in
+                try await resume(with: profile)
             }
         }
         .tabSchedulesSheet($scheduling, hub: hub)
@@ -293,6 +305,52 @@ struct TerminalScreen: View {
         Task {
             try? await Task.sleep(for: .seconds(1.6))
             withAnimation(.snappy) { if toast == message { toast = nil } }
+        }
+    }
+
+    private var missingNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("这个客户端里没有这段对话，所以没续上。对话多半是用另一份配置（账号 / 客户端）开的，记录还在电脑上。")
+                .font(.subheadline)
+                .foregroundStyle(.white)
+            if canWrite {
+                Button("换个配置续接") { resumingElsewhere = true }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("resume-elsewhere")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(white: 0.12))
+    }
+
+    /// 异常退出时看一眼最后的输出，是不是 CLI 找不到要续接的对话。
+    private func checkMissingConversation() async {
+        guard case .exited(let code) = session.phase, code != 0 else {
+            missingConversation = nil
+            return
+        }
+        var found = mode == .reflow ? ResumePlan.missingConversation(in: reflow.screenText()) : nil
+        if found == nil, let lines = try? await api.sessionOutput(session.sessionId, lines: 24) {
+            found = ResumePlan.missingConversation(in: lines)
+        }
+        guard !Task.isCancelled else { return }
+        missingConversation = found
+    }
+
+    private func resume(with profile: LaunchProfileOption) async throws {
+        guard let mirror = hub?.link(computerId)?.mirror else { throw SessionResumeError("这台电脑现在不在线。") }
+        guard let id = nonEmpty(missingConversation) ?? nonEmpty(share.resumeId),
+              let cwd = nonEmpty(share.cwd) ?? nonEmpty(share.projectPath) else {
+            throw SessionResumeError("没拿到这个对话的目录或 id，请从「会话」里重新续接。")
+        }
+        var request = LaunchRequest(cwd: cwd, workspaceName: share.workspaceName, title: title)
+        request.launchProfileId = profile.id
+        let next = try await mirror.launch(request, tool: share.cliTool.flatMap(CliTool.init(rawValue:)) ?? .claude, resumeId: id)
+        if let onReplaced {
+            onReplaced(next)
+        } else {
+            router?.open(.terminal(TerminalRoute(sessionId: next, title: title, computerId: computerId)))
         }
     }
 

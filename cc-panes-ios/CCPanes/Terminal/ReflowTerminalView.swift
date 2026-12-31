@@ -55,7 +55,8 @@ struct ReflowTerminalView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if session.canWrite {
+            // 会话已退出：再发什么都没人收，不显示输入栏
+            if session.canWrite, !hasExited {
                 ReflowInputBar(enabled: session.canWrite, online: session.isInteractive,
                                busy: hold != nil || !queue.isEmpty, cliTool: cliTool,
                                composer: composer, draftKey: draftKey, attachments: attachments) { bytes in
@@ -148,6 +149,7 @@ struct ReflowTerminalView: View {
     }
 
     private var queue: SendQueue { queues.queue(session.sessionId) }
+    private var hasExited: Bool { if case .exited = session.phase { true } else { false } }
     private var draftKey: String { ComposerDraftStore.terminalKey(session.sessionId) }
 
     /// 上次没发出去的文字和附件放回来；没传完的附件接着传。
