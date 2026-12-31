@@ -34,8 +34,9 @@ struct SessionsTabView: View {
     @State private var problem: String?
     @State private var pendingKill: HomeSession?
     @State private var switching: HomeSession?
-    @State private var showQuota = false
     @State private var scheduling: TabScheduleTarget?
+    /// 正在挑怎么启动的目标（工作空间或它的某个项目）：启动面板直接盖在这一页上。
+    @State private var launching: LaunchTarget?
 
     init(hub: ConnectionHub) {
         self.hub = hub
@@ -52,7 +53,9 @@ struct SessionsTabView: View {
                     await hub.refreshAll()
                     await orchestration.refresh(hub.links, force: true)
                 }
-                .navigationTitle(scopedWorkspace?.displayName ?? selectedLayout?.title ?? "会话")
+                .navigationTitle(scopedWorkspace?.displayName ?? selectedLayout?.title ?? "全部会话")
+                // 侧边栏开着时它自己有一个「新会话」，这里的藏掉，免得露出两个
+                .overlay(alignment: .bottomTrailing) { if !router.drawerOpen { fab } }
                 .homeTabChrome()
                 .toolbar { toolbar }
                 .navigationDestination(for: Route.self) { destination($0) }
@@ -67,13 +70,6 @@ struct SessionsTabView: View {
                     }
                 }
                 .task { await QuotaStore.shared.poll { hub.links } }
-                .sheet(isPresented: $showQuota) {
-                    NavigationStack {
-                        QuotaView(hub: hub).toolbar {
-                            ToolbarItem(placement: .confirmationAction) { Button("完成") { showQuota = false } }
-                        }
-                    }
-                }
                 .sheet(item: $switching) { session in
                     if let link = hub.link(session.computerId), let api = link.api {
                         SwitchProfileSheet(api: api, computerId: link.id, sessionId: session.sessionId) { _, _ in
@@ -92,6 +88,7 @@ struct SessionsTabView: View {
                     Text(hub.link(session.computerId)?.endWarning(base, for: session.scheduleTarget) ?? base)
                 }
                 .tabSchedulesSheet($scheduling, hub: hub)
+                .sheet(item: $launching) { target in launchSheet(target) }
                 .alert("没能完成", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                     Button("好") {}
                 } message: {
@@ -99,6 +96,11 @@ struct SessionsTabView: View {
                 }
         }
         .onChange(of: router.pending, initial: true) { _, _ in consumeRoute() }
+        .onChange(of: router.composing, initial: true) { _, asked in
+            guard asked else { return }
+            router.composing = false
+            showNew = true
+        }
     }
 
     // MARK: - 数据
@@ -151,30 +153,18 @@ struct SessionsTabView: View {
 
     private func list(_ home: SessionHome) -> some View {
         List {
-            let choices = hub.workspaceChoiceGroups
-            if choices.contains(where: { $0.choices.count > 1 }) || choices.count > 1 {
-                Section {
-                    WorkspaceChipBar(groups: choices, selected: scopedWorkspace == nil ? nil : scope) {
-                        scopeRaw = $0?.raw ?? ""
-                    }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                }
+            if let workspace = scopedWorkspace {
+                Text([workspace.trimmedPath.map(abbreviatePath), "\(workspace.projects.count) 个项目"]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .flatRow()
             }
             ForEach(hub.links) { link in
                 if let issue = link.issue {
-                    LinkIssueRow(name: hub.name(link.id), message: issue.message, symbol: issue.symbol)
+                    LinkIssueRow(name: hub.name(link.id), message: issue.message, symbol: issue.symbol).flatRow()
                 }
                 if MacPrivacyHint.needsHint(link.info) {
-                    MacPrivacyHintRow(computerId: link.id, name: hub.name(link.id), info: link.info)
-                }
-            }
-            let quotas = QuotaStore.shared.all(hub.links.map(\.id))
-            if !quotas.isEmpty {
-                Section {
-                    Button { showQuota = true } label: { HomeQuotaRow(items: quotas) }
-                        .tint(.primary)
-                        .accessibilityIdentifier("home-quota")
+                    MacPrivacyHintRow(computerId: link.id, name: hub.name(link.id), info: link.info).flatRow()
                 }
             }
             section("需要你", "hand.raised.fill", home.needsYou, tint: .orange)
@@ -182,30 +172,68 @@ struct SessionsTabView: View {
                 Section {
                     ForEach(home.teams) { teamRows($0) }
                 } header: {
-                    SectionLabel(title: "团队", systemImage: "crown.fill", trailing: "\(home.teams.count)", tint: .purple)
+                    FlatSectionHeader(title: "团队", count: home.teams.count)
                 }
             }
-            section("做完未看", "envelope.badge", home.unread, tint: .blue)
             section("进行中", "bolt.fill", home.active, tint: .blue)
+            section("做完未看", "envelope.badge", home.unread, tint: .blue)
             section("空闲", "moon.zzz", home.idle)
             if !home.recent.isEmpty {
                 Section {
                     ForEach(home.recent) { recentRow($0) }
-                } header: {
-                    HStack {
-                        SectionLabel(title: "最近", systemImage: "clock.arrow.circlepath")
-                        Button("全部历史") { path.append(.history) }.font(.subheadline).textCase(nil)
+                    Button { path.append(.history) } label: {
+                        HStack {
+                            Text("全部历史")
+                            Spacer()
+                            if let total = scopedHistoryCount { Text("\(total)").monospacedDigit() }
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        }
+                        .font(.subheadline).foregroundStyle(.secondary).contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .flatRow()
+                    .accessibilityIdentifier("home-all-history")
+                } header: {
+                    FlatSectionHeader(title: "更早")
+                }
+            }
+            if let scope, let workspace = scopedWorkspace, !workspace.projects.isEmpty {
+                Section {
+                    ForEach(workspace.projects) { project in
+                        Button { launch(scope, projectId: project.id) } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(project.displayName).font(.body).lineLimit(1)
+                                    Text(abbreviatePath(project.path)).font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "plus")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .frame(width: 36, height: 36)
+                                    .background(DK.inset, in: Circle())
+                            }
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .flatRow()
+                        .accessibilityHint("在这个项目里新开会话")
+                    }
+                } header: {
+                    FlatSectionHeader(title: "项目", count: workspace.projects.count)
                 }
             }
             let hidden = marks.book.hidden(in: groups, now: .now)
             if !hidden.archived.isEmpty || !hidden.snoozed.isEmpty {
                 HiddenEntryRow(archived: hidden.archived.count, snoozed: hidden.snoozed.count) { showHidden = true }
-                    .listRowBackground(Color.clear)
+                    .flatRow()
             }
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(14)
+        .listStyle(.plain)
+        .listSectionSpacing(0)
+        .environment(\.defaultMinListHeaderHeight, 0)
+        .contentMargins(.bottom, 96, for: .scrollContent)
         .accessibilityIdentifier("sessions-list")
     }
 
@@ -215,16 +243,18 @@ struct SessionsTabView: View {
             Section {
                 ForEach(items) { sessionRow($0) }
             } header: {
-                SectionLabel(title: title, systemImage: symbol, trailing: "\(items.count)", tint: tint)
+                FlatSectionHeader(title: title, count: items.count)
             }
         }
     }
 
     private func sessionRow(_ session: HomeSession) -> some View {
         Button { open(session) } label: {
-            HomeSessionRow(session: session, computer: computerName(session.computerId), schedules: scheduleCount(session))
+            FlatSessionRow(session, computer: computerName(session.computerId), schedules: scheduleCount(session),
+                           inWorkspace: scopedWorkspace != nil)
         }
-        .tint(.primary)
+        .buttonStyle(.plain)
+        .flatRow()
         .modifier(actions(session))
     }
 
@@ -271,10 +301,11 @@ struct SessionsTabView: View {
         let isOpen = expanded.contains(team.id)
         HStack(spacing: 8) {
             Button { if let leader = team.leader { open(leader) } else { toggle(team.id, in: $expanded) } } label: {
-                HomeLeaderRow(team: team, computer: computerName(team.group.computerId),
-                              schedules: team.leader.map(scheduleCount) ?? 0)
+                FlatSessionRow(team, computer: computerName(team.group.computerId),
+                               schedules: team.leader.map(scheduleCount) ?? 0)
             }
             .buttonStyle(.plain)
+            .accessibilityHint(team.leader == nil ? "展开 worker" : "打开 leader")
             Button { toggle(team.id, in: $expanded) } label: {
                 Image(systemName: "chevron.down")
                     .font(.caption.weight(.bold))
@@ -286,7 +317,7 @@ struct SessionsTabView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(isOpen ? "收起 worker" : "展开 worker")
         }
-        .listRowBackground(HomeLeaderRow.background)
+        .flatRow()
         .modifier(OptionalActions(actions: team.leader.map(actions)))
         if isOpen {
             ForEach(team.active) { workerRow($0, team: team) }
@@ -297,6 +328,7 @@ struct SessionsTabView: View {
                 Button(shown ? "收起已结束的" : "已结束 \(finished.count) 个") { toggle(team.id, in: $showFinished) }
                     .font(.footnote)
                     .padding(.leading, HomeWorkerRow.indent)
+                    .flatRow()
             }
         }
     }
@@ -311,9 +343,10 @@ struct SessionsTabView: View {
                 HomeWorkerRow(worker: worker, title: team.title(of: worker), unread: unread, schedules: count)
             }
             .tint(.primary)
+            .flatRow()
             .contextMenu { TabScheduleMenuItem(count: count, action: scheduler(computerId, target)) }
         } else {
-            HomeWorkerRow(worker: worker, title: team.title(of: worker), unread: false).opacity(0.6)
+            HomeWorkerRow(worker: worker, title: team.title(of: worker), unread: false).opacity(0.6).flatRow()
         }
     }
 
@@ -329,18 +362,19 @@ struct SessionsTabView: View {
         switch item {
         case .session(let row):
             Button { resume(row) } label: {
-                SessionRowView(row: row, computer: computerName(row.computerId), busy: resuming == item.id,
-                               favorite: FavoriteStore.shared.isFavorite(row))
+                FlatSessionRow(row, computer: computerName(row.computerId), busy: resuming == item.id,
+                               favorite: FavoriteStore.shared.isFavorite(row), inWorkspace: scopedWorkspace != nil)
             }
-            .tint(.primary)
+            .buttonStyle(.plain)
+            .flatRow()
             .disabled(resuming != nil)
             .favoriteActions(row)
         case .chat(let entry, let computerId):
             Button { resumeChat(entry, computerId: computerId) } label: {
-                HistoryRow(entry: entry, engines: hub.link(computerId)?.chats?.engines ?? [],
-                           computer: computerName(computerId))
+                FlatSessionRow(entry, computer: computerName(computerId), busy: resuming == item.id)
             }
-            .tint(.primary)
+            .buttonStyle(.plain)
+            .flatRow()
             .disabled(resuming != nil || hub.link(computerId)?.canWrite != true)
         }
     }
@@ -398,7 +432,42 @@ struct SessionsTabView: View {
         case .resume(let entry, let computerId):
             path = []
             resumeChat(entry, computerId: computerId)
-        case .contact, .project: break
+        case .project(let computerId, let workspaceId, let projectId):
+            path = []
+            launch(WorkspaceScope(computerId: computerId, workspaceId: workspaceId), projectId: projectId)
+        case .contact: break
+        }
+    }
+
+    // MARK: - 新开终端
+
+    /// 打开启动面板。projectId 为空 = 在工作空间本身的目录里启动。
+    private func launch(_ scope: WorkspaceScope, projectId: String = "") {
+        guard let workspace = hub.workspace(scope) else { return }
+        if projectId.isEmpty {
+            launching = LaunchTarget(computerId: scope.computerId, workspace: workspace)
+        } else if let project = workspace.projects.first(where: { $0.id == projectId }) {
+            launching = LaunchTarget(computerId: scope.computerId, workspace: workspace, project: project)
+        }
+    }
+
+    @ViewBuilder private func launchSheet(_ target: LaunchTarget) -> some View {
+        if let link = hub.link(target.computerId), let workspaces = link.workspaces, let mirror = link.mirror {
+            let live = Dictionary(grouping: mirror.liveCards.filter { $0.projectPath?.isEmpty == false }) {
+                normalizeProjectPath($0.projectPath ?? "")
+            }
+            LaunchSheet(target: target, records: { workspaces.resumable(for: $0) },
+                        running: { t in t.request.flatMap { live[normalizeProjectPath($0.cwd)] } ?? [] },
+                        previews: mirror.previews, canWrite: link.canWrite,
+                        onOpen: { card in
+                            launching = nil
+                            path.append(Route(card, computerId: link.id))
+                        }, loadProfiles: { (try? await link.api?.launchProfiles()) ?? [] }) { chosen, tool, resumeId in
+                let request = try await chosen.requireRequest(tool, resumeId: resumeId, api: link.api)
+                let id = try await mirror.launch(request, tool: tool, resumeId: resumeId)
+                launching = nil
+                path.append(.terminal(TerminalRoute(sessionId: id, title: request.title, computerId: link.id)))
+            }
         }
     }
 
@@ -486,51 +555,52 @@ struct SessionsTabView: View {
     // MARK: - 工具栏 / 空态
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
+        ToolbarItem(placement: .topBarTrailing) {
             let layouts = groups.filter { $0.layoutId != nil }
-            let choices = hub.workspaceChoiceGroups
-            if !layouts.isEmpty || !choices.isEmpty {
+            if !layouts.isEmpty {
                 Menu {
-                    if !choices.isEmpty {
-                        Section("工作空间") {
-                            Button { scopeRaw = "" } label: {
-                                if scopedWorkspace == nil {
-                                    Label("全部工作空间", systemImage: "checkmark")
-                                } else {
-                                    Text("全部工作空间")
-                                }
-                            }
-                            WorkspaceMenuItems(groups: choices, selected: scopedWorkspace == nil ? nil : scope) {
-                                scopeRaw = $0.raw
-                            }
-                        }
-                    }
-                    if !layouts.isEmpty {
-                        Picker("桌面布局", selection: $layoutId) {
-                            Text("全部布局").tag(String?.none)
-                            ForEach(layouts) { group in
-                                Text([multi ? hub.name(group.computerId) : nil, group.title].compactMap { $0 }
-                                    .joined(separator: " · ")).tag(Optional(group.id))
-                            }
+                    Picker("桌面布局", selection: $layoutId) {
+                        Text("全部布局").tag(String?.none)
+                        ForEach(layouts) { group in
+                            Text([multi ? hub.name(group.computerId) : nil, group.title].compactMap { $0 }
+                                .joined(separator: " · ")).tag(Optional(group.id))
                         }
                     }
                 } label: {
-                    Image(systemName: selectedLayout == nil && scopedWorkspace == nil
+                    Image(systemName: selectedLayout == nil
                           ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
                 }
-                .accessibilityLabel("按工作空间或桌面布局筛选")
+                .accessibilityLabel("按桌面布局筛选")
                 .accessibilityIdentifier("home-filter")
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button("新建 Agent 对话", systemImage: "bubble.left.and.text.bubble.right") { showNew = true }
-                Button("在工作空间里开终端", systemImage: "apple.terminal") { router.tab = .workspace }
-            } label: {
-                Image(systemName: "square.and.pencil")
-            }
-            .accessibilityLabel("新建")
+            Button { router.page = .search } label: { Image(systemName: "magnifyingglass") }
+                .accessibilityLabel("搜索")
+                .accessibilityIdentifier("home-search")
         }
+    }
+
+    /// 右下角「新会话」：Agent 对话，或者开终端（只看一个工作空间时直接在它里面开）。
+    private var fab: some View {
+        NewSessionFab {
+            Button("新建 Agent 对话", systemImage: "bubble.left.and.text.bubble.right") { showNew = true }
+            if let scope, let workspace = scopedWorkspace {
+                Button("在「\(workspace.displayName)」开终端", systemImage: "apple.terminal") { launch(scope) }
+            } else {
+                Menu("开终端", systemImage: "apple.terminal") {
+                    WorkspaceMenuItems(groups: hub.workspaceChoiceGroups, selected: nil) { launch($0) }
+                }
+            }
+        }
+        .padding(.trailing, 20)
+        .padding(.bottom, 20)
+    }
+
+    /// 只看一个工作空间时，它一共有多少条会话历史。
+    private var scopedHistoryCount: Int? {
+        guard let scope, let workspace = scopedWorkspace, let link = hub.link(scope.computerId) else { return nil }
+        return hub.sessionRows(link).filter { WorkspaceHome.belongs($0, to: workspace) }.count
     }
 
     @ViewBuilder private func emptyState(_ home: SessionHome) -> some View {
@@ -597,5 +667,13 @@ private struct OptionalActions: ViewModifier {
 
     func body(content: Content) -> some View {
         if let actions { content.modifier(actions) } else { content }
+    }
+}
+
+private extension View {
+    /// 平铺列表的一行：不要分隔线，左右留 20。
+    func flatRow() -> some View {
+        listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 2, trailing: 20))
     }
 }

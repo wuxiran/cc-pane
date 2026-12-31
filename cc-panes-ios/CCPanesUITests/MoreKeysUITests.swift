@@ -11,6 +11,11 @@ final class MoreKeysUITests: XCTestCase {
         app.launch()
         let more = app.buttons["terminal-more-keys"]
         XCTAssertTrue(more.waitForExistence(timeout: 20), "按键栏末尾没有「更多」")
+        // 「更多」在按键栏最右边，窄屏上要先把这一排往左滑才露出来
+        let bar = app.scrollViews.containing(.button, identifier: "terminal-more-keys").firstMatch
+        let width = app.windows.firstMatch.frame.width
+        for _ in 0..<3 where more.frame.maxX > width { bar.swipeLeft() }
+        XCTAssertLessThanOrEqual(more.frame.maxX, width, "按键栏滑到头也露不出「更多」")
         more.tap()
 
         let escEsc = app.buttons["more-key-cc-esc-esc"]

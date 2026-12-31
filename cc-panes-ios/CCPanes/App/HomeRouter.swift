@@ -5,7 +5,7 @@ import Observation
 /// 「设置」不再占 tab：从各 tab 右上角的电脑头像进入。
 enum HomeTab: String, Hashable, CaseIterable {
     case chat, contacts, terminal, workspace, search
-    /// iPhone 的「会话」首页与「我的」（iPad 不用）。
+    /// iPhone 的「会话」首页（iPad 不用）。`me` 是旧的「我的」tab，已并进侧边栏，只留着兼容调试参数。
     case sessions, me
 
     /// 调试：`-initialTab chat|contacts|terminal|workspace|search|settings`（settings = 落在对话并打开电脑 / 设置面板）；
@@ -43,6 +43,7 @@ enum HomeDestination: Equatable {
     case resume(AcpHistoryEntry, computerId: String)
     /// Bot（id = `电脑id/botId`）；detail = 进详情而不是对话（电脑离线时）。
     case contact(String, detail: Bool)
+    /// projectId 为空 = 在工作空间本身的目录里启动。
     case project(computerId: String, workspaceId: String, projectId: String)
     case terminal(TerminalRoute)
 
@@ -67,8 +68,12 @@ final class HomeRouter {
     var immersive = 0
     /// iPhone：对话 / 终端合在「会话」里，通讯录和旧页面从「我的」打开。
     let unified: Bool
-    /// iPhone：从「我的」打开的整页（通讯录、旧的「对话」「终端」页）。
+    /// iPhone：从侧边栏打开的整页（搜索、通讯录、旧的「对话」「终端」页）。
     var page: HomeTab?
+    /// iPhone：侧边栏开着。
+    var drawerOpen = false
+    /// iPhone：侧边栏里点了「新建 Agent 对话」，等「会话」页弹出新建面板后清掉。
+    var composing = false
 
     init(tab: HomeTab = .chat, sheet: ComputerSheetPage? = nil, unified: Bool = false) {
         self.unified = unified
@@ -82,16 +87,20 @@ final class HomeRouter {
         let router = HomeRouter(tab: .initial(defaults), sheet: HomeTab.initialSheet(defaults), unified: true)
         if let asked = defaults.string(forKey: "initialTab").flatMap(HomeTab.init(rawValue:)),
            asked == .terminal || asked == .chat {
-            router.tab = .me
             router.page = asked
+        }
+        // 调试：`-openDrawer YES` 启动时侧边栏开着（截图用）
+        router.drawerOpen = defaults.bool(forKey: "openDrawer")
+        if router.tab == .search || router.tab == .me {
+            router.page = router.tab == .search ? .search : nil
+            router.tab = .sessions
         }
         return router
     }
 
     private static func unifiedTab(_ tab: HomeTab) -> HomeTab {
         switch tab {
-        case .chat, .terminal: .sessions
-        case .contacts: .me
+        case .chat, .terminal, .contacts: .sessions
         default: tab
         }
     }
@@ -101,8 +110,10 @@ final class HomeRouter {
 
     func open(_ destination: HomeDestination) {
         pending = destination
+        drawerOpen = false
         guard unified else { return tab = destination.tab }
-        tab = Self.unifiedTab(destination.tab)
+        // iPhone：启动面板直接盖在「会话」上，不再绕去工作空间页
+        tab = Self.unifiedTab(destination.tab == .workspace ? .chat : destination.tab)
         page = destination.tab == .contacts ? .contacts : nil
     }
 
@@ -110,7 +121,7 @@ final class HomeRouter {
     /// iPhone 上对话 / 终端只归「会话」：「我的」里打开的旧页面此刻正在关，让它抢到就什么都没打开。
     func take(for tab: HomeTab) -> HomeDestination? {
         guard let pending else { return nil }
-        let toSessions = unified && Self.unifiedTab(pending.tab) == .sessions
+        let toSessions = unified && (pending.tab == .chat || pending.tab == .terminal || pending.tab == .workspace)
         guard (toSessions ? .sessions : pending.tab) == tab else { return nil }
         self.pending = nil
         return pending

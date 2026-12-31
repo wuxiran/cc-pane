@@ -1,6 +1,6 @@
 import XCTest
 
-/// 工作空间切换的端到端验证（演示数据）：首页按工作空间收窄并记住；工作空间详情里原地换到另一个。
+/// 工作空间切换的端到端验证（演示数据）：侧边栏里选工作空间，首页只看它并记住；从全部工作空间里挑一个也一样。
 final class WorkspaceSwitchUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -23,68 +23,67 @@ final class WorkspaceSwitchUITests: XCTestCase {
         add(attachment)
     }
 
+    private func openDrawer(_ app: XCUIApplication) {
+        let menu = app.buttons["open-drawer"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 30))
+        menu.tap()
+        XCTAssertTrue(app.buttons["drawer-all"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     @MainActor
-    func testHomeFilterNarrowsToAWorkspaceAndIsRemembered() throws {
+    func testDrawerNarrowsHomeToAWorkspaceAndIsRemembered() throws {
         var app = launch()
-        var filter = app.buttons["home-filter"].firstMatch
-        XCTAssertTrue(filter.waitForExistence(timeout: 30))
-        filter.tap()
-        let infra = menuItem(app, "基础设施")
-        XCTAssertTrue(infra.waitForExistence(timeout: 5))
-        shot("home-filter-menu")
-        infra.tap()
+        openDrawer(app)
+        shot("drawer")
+        menuItem(app, "基础设施").tap()
         XCTAssertTrue(app.navigationBars["基础设施"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["drawer-all"].firstMatch.exists, "选完侧边栏要收起")
         XCTAssertTrue(app.staticTexts["整理 v2 API 迁移指南"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["429 时显示重试倒计时"].exists, "别的工作空间的会话不该出现")
+        XCTAssertTrue(app.staticTexts["docs-site"].waitForExistence(timeout: 5), "选中工作空间后底下有它的项目")
         shot("home-scoped")
         app.terminate()
 
         app = launch()
         XCTAssertTrue(app.navigationBars["基础设施"].waitForExistence(timeout: 30), "重开 App 还是上次的工作空间")
-        filter = app.buttons["home-filter"].firstMatch
-        filter.tap()
-        app.buttons["全部工作空间"].firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 5))
+        openDrawer(app)
+        app.buttons["drawer-all"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["全部会话"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["429 时显示重试倒计时"].waitForExistence(timeout: 5))
     }
 
     @MainActor
-    func testHomeChipsSwitchWorkspaceWithOneTap() throws {
+    func testDrawerReachesWorkspacesSearchAndBack() throws {
         let app = launch()
-        let bar = app.scrollViews["workspace-chips"].firstMatch
-        XCTAssertTrue(bar.waitForExistence(timeout: 30))
-        shot("home-chips")
-        bar.buttons["基础设施"].tap()
-        XCTAssertTrue(app.navigationBars["基础设施"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["429 时显示重试倒计时"].exists)
-        shot("home-chip-selected")
-        bar.buttons["基础设施"].tap()
-        XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 5), "再点一下当前的回到全部")
-        bar.buttons["产品主线"].tap()
-        XCTAssertTrue(app.navigationBars["产品主线"].waitForExistence(timeout: 5))
-        bar.buttons["全部"].tap()
-        XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 5))
+        openDrawer(app)
+        app.buttons["drawer-manage-workspaces"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["工作空间"].waitForExistence(timeout: 5))
+        openDrawer(app)
+        app.buttons["drawer-search"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["搜索"].waitForExistence(timeout: 5))
+        app.buttons["完成"].firstMatch.tap()
+        openDrawer(app)
+        app.buttons["drawer-all"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["全部会话"].waitForExistence(timeout: 5))
+        // 点暗处关掉
+        openDrawer(app)
+        app.buttons["drawer-dim"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["drawer-all"].firstMatch.waitForExistence(timeout: 2))
     }
 
     @MainActor
-    func testWorkspaceDetailSwitchesInPlace() throws {
-        // 不用 -workspaceOpen：那个调试参数在列表为空时会再把工作空间推回去，测不了返回
+    func testPickingFromAllWorkspacesNarrowsHome() throws {
         let app = launch(["-initialTab", "workspace"])
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "产品主线")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "基础设施")).firstMatch
         XCTAssertTrue(app.navigationBars["工作空间"].waitForExistence(timeout: 30))
         for _ in 0..<4 where !row.waitForExistence(timeout: 3) { app.swipeUp() }
         XCTAssertTrue(row.isHittable)
         row.tap()
-        let button = app.buttons["workspace-switch"].firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 30))
-        button.tap()
-        let infra = menuItem(app, "基础设施")
-        XCTAssertTrue(infra.waitForExistence(timeout: 5))
-        shot("workspace-switch-menu")
-        infra.tap()
-        XCTAssertTrue(app.navigationBars["基础设施"].waitForExistence(timeout: 5))
-        shot("workspace-switched")
-        app.navigationBars["基础设施"].buttons["BackButton"].tap()
-        XCTAssertTrue(app.navigationBars["工作空间"].waitForExistence(timeout: 5), "返回一步回到列表")
+        XCTAssertTrue(app.navigationBars["基础设施"].waitForExistence(timeout: 5), "点一个工作空间回到会话首页只看它")
+        XCTAssertTrue(app.buttons["new-session"].firstMatch.waitForExistence(timeout: 5))
+        // 收尾：恢复成看全部，免得影响后面的测试
+        openDrawer(app)
+        app.buttons["drawer-all"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["全部会话"].waitForExistence(timeout: 5))
     }
 }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// iPhone App（target `CCPanes`，bundle `com.ccpanes.ios`）：首页恒为底部 tab 外壳。
+/// iPhone App（target `CCPanes`，bundle `com.ccpanes.ios`）：首页是一个列表加侧边栏。
 /// 共享层（连接 / 终端 / 对话 / 本机会话等）在 `CCPanes/` 源码组，与 iPad App 共用。
 @main
 struct CCPanesApp: App {
@@ -24,10 +24,9 @@ struct CCPanesApp: App {
     }
 }
 
-/// 首页：会话 · 工作空间 · 我的 三个主 tab + 独立搜索 tab，数据来自同时在线的全部电脑（ConnectionHub）。
-/// 角标：会话 = 等你处理 + 做完未看；我的 = Bot 待处理。
-/// iOS 26：Liquid Glass tab 栏下滑收起 + 底部状态条（tabViewBottomAccessory）；iOS 18：状态条落在各 tab 底部。
-/// 设置 / 电脑管理从各 tab 右上角的电脑按钮进入。（iPad 是单独的 App：`CCPanesPad` 的桌面式工作台。）
+/// 首页：一个「会话」列表 + 侧边栏。没有底部 tab：去别处（工作空间、通讯录、搜索、设置…）都从侧边栏走。
+/// 「会话」和「工作空间」两页同时只挂一个，搜索、通讯录和旧页面是盖上来的整页。
+/// （iPad 是单独的 App：`CCPanesPad` 的桌面式工作台。）
 struct HomeView: View {
     let hub: ConnectionHub
     let router: HomeRouter
@@ -35,23 +34,28 @@ struct HomeView: View {
 
     var body: some View {
         @Bindable var router = router
-        TabView(selection: $router.tab) {
-            Tab("会话", systemImage: "bubble.left.and.text.bubble.right", value: HomeTab.sessions) {
+        HomeDrawerHost(open: $router.drawerOpen) {
+            // 只挂正在看的那一页：藏着的页留在界面树里会被旁白和界面测试读到
+            if router.tab == .workspace {
+                WorkspaceTabView(hub: hub)
+            } else {
                 SessionsTabView(hub: hub)
             }
-            .badge(hub.chatPending + hub.chatUnread + hub.terminalBadge)
-            Tab("工作空间", systemImage: "folder", value: HomeTab.workspace) {
-                WorkspaceTabView(hub: hub)
-            }
-            Tab("我的", systemImage: "person.crop.circle", value: HomeTab.me) {
-                MeTabView(hub: hub)
-            }
-            .badge(hub.contacts.remotePending)
-            Tab(value: HomeTab.search, role: .search) {
-                SearchTabView(hub: hub)
-            }
+        } drawer: {
+            HomeDrawer(hub: hub, status: status.status)
         }
-        .tabViewStyle(.sidebarAdaptable)
-        .modifier(HomeGlassChrome(context: status, hidden: router.immersive > 0))
+        .fullScreenCover(isPresented: Binding(get: { router.page != nil }, set: { if !$0 { router.page = nil } })) {
+            cover.environment(\.closePage) { router.page = nil }
+        }
+    }
+
+    @ViewBuilder private var cover: some View {
+        switch router.page {
+        case .search: SearchTabView(hub: hub)
+        case .contacts: ContactsTabView(hub: hub)
+        case .chat: ChatTabView(hub: hub)
+        case .terminal: MirrorTabView(hub: hub)
+        default: EmptyView()
+        }
     }
 }

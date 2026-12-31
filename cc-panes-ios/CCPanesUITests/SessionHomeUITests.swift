@@ -64,17 +64,24 @@ final class SessionHomeUITests: XCTestCase {
         shot(app, "history-agent-opened")
     }
 
-    /// 往下滑时底部标签一直都在。
-    func testTabsStayWhileScrolling() throws {
+    /// 往下滑时左上角的菜单和右下角的「新会话」一直都在；菜单里能去到别处。
+    func testMenuAndNewSessionStayWhileScrolling() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-demoMode", "YES", "-appearance", "dark"]
+        // 上一次运行可能留下「只看某个工作空间」，这里要看全部
+        app.launchArguments = ["-demoMode", "YES", "-appearance", "dark", "-ccpanes.home.workspaceScope", ""]
         app.launch()
         XCTAssertTrue(app.buttons["展开 worker"].firstMatch.waitForExistence(timeout: 20))
         app.swipeUp()
         attach(app, "home-scrolled")
-        for name in ["会话", "工作空间", "我的"] {
-            XCTAssertTrue(app.tabBars.buttons[name].firstMatch.isHittable, "滑动后看不到「\(name)」")
+        XCTAssertTrue(app.buttons["new-session"].firstMatch.isHittable, "滑动后看不到「新会话」")
+        XCTAssertFalse(app.tabBars.firstMatch.exists, "底部不再有标签栏")
+        let menu = app.buttons["open-drawer"].firstMatch
+        XCTAssertTrue(menu.isHittable, "滑动后看不到菜单")
+        menu.tap()
+        for id in ["drawer-all", "drawer-settings", "drawer-search", "drawer-new"] {
+            XCTAssertTrue(app.buttons[id].firstMatch.waitForExistence(timeout: 5), "菜单里没有 \(id)")
         }
+        attach(app, "home-drawer")
     }
 
     /// 首页看额度；在跑的 Claude 会话换一份配置后仍停在终端页。
@@ -83,13 +90,16 @@ final class SessionHomeUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-demoMode", "YES", "-appearance", "dark"]
         app.launch()
-        let quota = app.buttons["home-quota"].firstMatch
-        XCTAssertTrue(quota.waitForExistence(timeout: 20), "首页没有额度")
+        let menu = app.buttons["open-drawer"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 20))
+        menu.tap()
+        app.buttons["drawer-settings"].firstMatch.tap()
+        let quota = app.buttons["mine-quota"].firstMatch
+        XCTAssertTrue(quota.waitForExistence(timeout: 5), "「我的」里没有额度")
         attach(app, "home-quota")
         quota.tap()
-        XCTAssertTrue(app.staticTexts["额度"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["额度"].waitForExistence(timeout: 5))
         attach(app, "quota")
-        app.buttons["完成"].firstMatch.tap()
 
         app.launchArguments += ["-openSession", "d-api"]
         app.launch()

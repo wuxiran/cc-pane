@@ -57,6 +57,22 @@ struct TerminalScreen: View {
         _session = State(initialValue: TerminalSession(sessionId: sessionId, api: api, canWrite: canWrite))
     }
 
+    /// 「CLI · 运行配置」。配置先看这个终端自己的启动记录，没有再按它续接的对话推断；普通 shell 没有这一行。
+    private var runtimeLine: String? {
+        guard let cli = nonEmpty(share.cliTool), cli != "none" else { return nil }
+        var parts = [cliDisplayName(cli)]
+        if let model = hub?.link(computerId)?.workspaces {
+            let recorded = model.history.first { $0.ptySessionId == session.sessionId }
+                .flatMap { nonEmpty($0.launchProfileId) }
+                .flatMap { id in model.profiles.first { $0.id == id } }?.shortLabel(cli: cli)
+            let inferred = nonEmpty(share.resumeId).flatMap {
+                WorkspaceHome.environments(index: model.index, history: model.history, profiles: model.profiles)[$0]
+            }
+            if let environment = recorded ?? inferred { parts.append(environment) }
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
@@ -76,6 +92,17 @@ struct TerminalScreen: View {
         // 终端恒为黑底：导航栏也固定深色，浅色模式下不出现白条压黑屏
         .modifier(TerminalNavBarStyle())
         .toolbar {
+            // 标题下面一行小字：用的 CLI 和运行配置（如 Claude · reclaude），一眼知道这个会话跑在哪个环境
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text(title).font(.headline).lineLimit(1)
+                    if let runtime = runtimeLine {
+                        Text(runtime).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("terminal-title")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker(selection: $modeRaw) {
