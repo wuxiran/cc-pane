@@ -30,9 +30,10 @@ final class LaunchProfileTests: XCTestCase {
             LaunchRecord(launchedAt: at, resumeSessionId: resume, launchProfileId: profile)
         }
         let history = [record("r", "2026-12-01T00:00:00Z", "old"), record("r", "2026-12-02T00:00:00Z", "new"),
+                       record("r", "2026-12-04T00:00:00Z", nil), // 没续上的空记录不算
                        record("x", "2026-12-03T00:00:00Z", "other"), record("plain", "2026-12-03T00:00:00Z", nil)]
-        XCTAssertEqual(MirrorModel.originalProfile(of: "r", in: history), "new")
-        XCTAssertNil(MirrorModel.originalProfile(of: "plain", in: history))
+        XCTAssertEqual(ResumePlan.recordedProfile(of: "r", in: history), "new")
+        XCTAssertNil(ResumePlan.recordedProfile(of: "plain", in: history))
     }
 
     func testOnlyClaudeAndCodexEnginesTakeProfiles() {

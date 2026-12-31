@@ -345,7 +345,7 @@ struct SessionsTabView: View {
         resuming = row.id
         Task {
             defer { resuming = nil }
-            do { path.append(.terminal(try await hub.resume(row))) } catch { problem = error.localizedDescription }
+            do { path.append(.terminal(try await hub.resume(row))) } catch is CancellationError {} catch { problem = error.localizedDescription }
         }
     }
 

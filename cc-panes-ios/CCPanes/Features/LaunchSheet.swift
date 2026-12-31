@@ -194,6 +194,7 @@ struct LaunchSheet: View {
                 try await onLaunch(target, tool, resumeId)
             } catch APIError.forbidden {
                 self.error = "远程只读模式已拦截。可在桌面端开启「允许已登录的远程会话写入」。"
+            } catch is CancellationError {
             } catch {
                 self.error = error.localizedDescription
             }

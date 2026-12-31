@@ -36,6 +36,10 @@
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed
+- Phone: one slow or failed request no longer marks the computer as offline; it takes three in a row, and coming back to the app no longer flashes "offline". Background sync and quota checks use their own connections and wait when you open a session, so it loads first.
+- Phone: typing in a terminal or an Agent Chat no longer redraws the whole page on every key, which made the keyboard feel slow.
+- Phone: the "/" button in a terminal no longer covers the whole screen with a menu. Commands now open in a small list above the input box with the most used ones first, and typing "/" filters them. Commands that clear, quit or rewrite files ask first.
+- Phone: resuming a conversation uses the client and account it was started with, even when that was not recorded because the desktop window was closed. If a terminal in the same folder may still be running that conversation, the phone asks whether to open it instead of starting a second copy. When a client says it cannot find the conversation, the terminal page explains why and lets you resume with another launch profile.
 - Resuming a Claude conversation from the phone no longer fails with "No conversation found" when it was started with another launcher or account: it keeps the conversation's own launch profile and also looks in the folders custom launchers use. Conversations started from the phone while the desktop window is closed are recognised as still running, so resuming goes back to them.
 - Phone: when a conversation has been compacted, scrolling up in a terminal shows one gray "context compacted" line instead of the whole English summary in blue as if you had sent it.
 - A Claude session that compacts its context while idle no longer shows as running for up to 10 minutes afterwards, on the phone and on the desktop. After a manual `/compact`, the session goes back to idle.

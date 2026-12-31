@@ -104,6 +104,7 @@ struct IPadSidebar: View {
             let id = try await mirror.launch(request, tool: tool, resumeId: resumeId)
             let item = DeckItem(terminal: TerminalRoute(sessionId: id, title: request.title, computerId: link.id))
             withAnimation(.snappy(duration: 0.2)) { bench.open(item) }
+        } catch is CancellationError {
         } catch {
             failure = error.localizedDescription
         }

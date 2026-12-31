@@ -1676,3 +1676,83 @@ async fn resume_inherits_the_last_profile_of_the_conversation() {
     );
     assert_eq!(created[1].launch_profile_id, None);
 }
+
+/// 启动记录里没有配置：按转录所在的数据目录，用同一客户端最近一次启动的那份。
+#[tokio::test]
+async fn resume_infers_the_profile_from_the_transcript_directory() {
+    let backend = Arc::new(MockTerminalBackend::default());
+    let (mut state, database) = test_state_and_db(backend.clone());
+    let index = Arc::new(cc_panes_core::repository::SessionIndexRepository::new(
+        database,
+    ));
+    state.session_index_service = Arc::new(cc_panes_core::services::SessionIndexService::new(
+        index.clone(),
+        state.launch_history_service.clone(),
+        state.workspace_service.clone(),
+    ));
+    let profile = |name: &str| {
+        state
+            .launch_profile_service
+            .create_profile(
+                serde_json::from_value(serde_json::json!({ "name": name })).expect("draft"),
+            )
+            .expect("profile")
+            .id
+    };
+    let (right, other) = (profile("right"), profile("other"));
+    let seed = |conversation: &str, root: &str, profile: Option<&str>| {
+        index
+            .upsert_session(
+                &serde_json::from_value(serde_json::json!({
+                    "sessionId": conversation, "cliTool": "claude",
+                    "filePath": format!("{root}/projects/-repo/{conversation}.jsonl"),
+                    "cwd": "/repo", "projectPathNorm": "/repo", "projectName": "repo",
+                    "workspaceName": null, "firstPrompt": "", "lastSummary": "",
+                    "messageCount": 1, "mtimeMs": 1, "size": 1, "source": "local",
+                    "wslDistro": null, "updatedAt": "2026-01-01T00:00:00Z"
+                }))
+                .expect("entry"),
+            )
+            .expect("index");
+        let history = &state.launch_history_service;
+        history
+            .add(
+                conversation,
+                "Project",
+                "/repo",
+                "claude",
+                "local",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                profile,
+                None,
+            )
+            .expect("launch");
+        history
+            .bind_pty_session(conversation, conversation, "claude", None, None, None)
+            .expect("bind");
+        history
+            .update_resume_session_with_source_by_pty(conversation, conversation, "issued")
+            .expect("resume id");
+    };
+    seed("same-client", "/one", Some(&right));
+    seed("deleted-profile", "/one", Some("gone"));
+    seed("other-client", "/two", Some(&other));
+    seed("conv-1", "/one", None);
+
+    let _ = create_session(State(state.clone()), Json(resume_request("next", true)))
+        .await
+        .expect("resume");
+    assert_eq!(
+        backend.created.lock().unwrap()[0]
+            .launch_profile_id
+            .as_deref(),
+        Some(right.as_str())
+    );
+}
