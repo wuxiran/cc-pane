@@ -34,3 +34,79 @@
 - 自动重派（见上）。
 - Orca 那种 SQLite 邮箱 + `check` 指针投递：我们已有按会话状态门控的 FIFO 投递队列，长文本也已外置成文件指针
   （`externalize_long_prompt`），够用。
+
+## 只读 leader 与恢复诊断
+
+完成计划并确认可用的 worker 后，调用 `register_plan_leader`，给需要只读约束的
+leader 传 `metadata: {"readOnly":true}`。内置 plantocodex 默认不传：它后面的步骤还要用
+`submit_to_session`、`kill_session` 和 `git diff`，只读 leader 会被拒绝。只在绑定
+为 pending、running、waiting 期间生效。同时有多个绑定时，普通任务不会覆盖只读 leader。
+
+- 有 launchId 的 CC-Panes MCP 调用在转发前按工具名检查。保留查询、派工、问答、重试和当前 leader 自己的终态更新。禁止打开任意命令终端、直接写入 PTY、修改启动配置等。
+- Claude 的项目 `PreToolUse` 需启用并同步到新版 hook。会拒绝编辑、写入、任意 shell 和未识别工具。请在登记前用完需要 shell 的准备步骤。
+- 原生工具检查依赖 hook 能及时联系编排宿主。旧版异步 hook、禁用 hook、网络中断、其他 CLI 的原生工具和缺少身份的外部调用不在可靠覆盖范围内。需要系统级隔离时仍须使用文件权限或沙箱。
+- 已绑定 worker 未交差就退出时，若该 PTY 的历史已记录恢复失败，单条失败报告带 `[worker-alert]` 和匹配原因。
+- `list_launch_history` 的 `snapshot` 是创建时的配置指纹。包含运行环境、解析后的 profile、供应商、账号和模型 ID、YOLO 选择、profile / 账号配置 / 启动命令 / MCP 参数的 SHA-256。账号配置指纹排除密钥和标为敏感的环境变量值。哈希用于比较，不提供凭据回放。远程运行环境记录宿主启动命令，不能据此证明远端实际程序版本。
+
+## 投递与暂停处理
+
+升级桌面主库和常驻 daemon 后使用。V58 起，忙时排队先写 SQLite，再返回 queued。
+等待用户输入时不自动提交。消费后删除，启动时从 SQLite 还原未确认项，保留原时间和 FIFO 顺序。
+活跃队列沿用半小时有效期和容量限制。写入 PTY 与 SQLite 确认之间崩溃时，仍可能重复送达。
+消息正文与汇报快照保存在实例的本地 data.db 中，发送前请去掉密钥。
+
+目标终止、异常或不可用时，将未送达项移到 paused。用普通本地终端选择正确实例，
+先查看预览，再逐条决定。用户明确重试时按原 tab 或绑定重新找活会话并重新计时，旧目标
+仍不可用时保留暂停记录。discard 只删除指定暂停项。
+
+```sh
+cc-panes-ctl --dev call delivery_queue --arg action=list
+cc-panes-ctl --dev call delivery_queue --arg action=retry --arg id="$DELIVERY_ID"
+cc-panes-ctl --dev call delivery_queue --arg action=discard --arg id="$DELIVERY_ID"
+```
+
+`report_to_leader`、`ask_leader`、`send_to_worker` 支持可选 `intent`。
+`question` 走主动提交路径，`inform` 只存收件箱，不粘贴或回车。省略沿用旧行为，
+其中 `send_to_worker(submit=false)` 是只粘贴。静默通知不改变终态自动汇报规则。
+有 launchId 的调用只可查看和确认自己的收件箱。没有 launchId 的普通 ctl 终端可管理本实例。
+需要用户处理的暂停项和收件箱项保留到用户明确处理为止。
+
+```sh
+cc-panes-ctl --dev call delivery_queue --arg action=inbox
+cc-panes-ctl --dev call delivery_queue --arg action=ack --arg id="$NOTICE_ID"
+```
+
+## 绑定代码评审与合并撤销
+
+1. 在干净的关联工作树上登记 `workerKind=reviewer`，让 reviewer 用
+   `cc-panes-ctl review-tree <源工作树>` 取得完整的 head 和 tree。评审前后核对两项均未变化。
+2. 评审者在自己的会话调用 `update_task_binding`，传 `status=completed`、评审摘要和下面的
+   metadata。verdict 可取 approve 或 reject。仅评审计划时无需代码结论。
+   同一结果版本的结论不能改写，重新评审应发起新任务或新结果版本。
+
+```json
+{"codeReview":{"head":"<完整提交 ID>","tree":"<完整树 ID>","verdict":"approve"}}
+```
+
+3. 用户确认后，在本机运行以下命令。目标提交必须是已评审源提交的祖先。分叉时先在源端
+   整合并重新评审。命令复核当前 reviewer 结果版本、会话、源工作树、提交与树，
+   使用完整提交 ID 创建双亲合并提交。保存返回的 merge 值。
+
+```sh
+cc-panes-ctl review-tree "$TARGET"
+cc-panes-ctl --dev merge-reviewed "$TARGET" "$SOURCE" --reviewer "$REVIEWER_BINDING" --expected-head "$TARGET_HEAD"
+```
+
+4. 仅在工作区干净、该合并仍为 HEAD 时，可用下列命令生成反向提交。它会核对反向提交的树
+   与合并前一致。不执行 reset、强推或清理工作树。手工 Git 合并不走这套检查。
+
+```sh
+cc-panes-ctl undo-reviewed "$TARGET" --merge "$MERGE_COMMIT"
+```
+
+## 移动端终端输入
+
+Android 与 iOS 的 WebSocket input / resize 文本帧携带 `version: 1` 与唯一 `requestId`。
+相同身份、相同终端的重发必须沿用同一 ID。服务端在本进程内保留 120 秒，最多 65536 个
+请求，满时拒绝新版本帧，过期自然恢复。校验失败和重复帧不会写 PTY。旧版无字段 JSON
+与二进制输入兼容，但没有去重保障。进程重启后窗口重置。
