@@ -2761,6 +2761,43 @@ fn submit_to_session_writes_multiline_paste_then_cr() {
 }
 
 #[test]
+fn paste_text_is_bracketed_when_announced_and_never_presses_enter() {
+    let (service, _temp_dir) = terminal_service_for_test();
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    install_recording_session_with_launch_id(&service, "session-paste", writes.clone(), None);
+
+    service.paste_text("session-paste", "[ref] ").expect("raw");
+    set_recording_session_paste_ready(&service, "session-paste");
+    service
+        .paste_text("session-paste", "[ref] ")
+        .expect("bracketed");
+
+    assert_eq!(
+        writes.lock().expect("writes").as_slice(),
+        ["[ref] ", "\x1b[200~[ref] \x1b[201~"]
+    );
+}
+
+#[test]
+fn paste_text_reports_a_terminal_nobody_is_reading() {
+    let (service, _temp_dir) = terminal_service_for_test();
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    install_recording_session_with_echo(
+        &service,
+        "session-echo",
+        writes.clone(),
+        None,
+        None,
+        Some(true),
+    );
+
+    let error = service.paste_text("session-echo", "[ref] ").unwrap_err();
+
+    assert_eq!(error.code(), Some("TERMINAL_INPUT_NOT_READY"));
+    assert!(writes.lock().expect("writes").is_empty());
+}
+
+#[test]
 fn submit_to_session_writes_slash_command_then_cr() {
     let (service, _temp_dir) = terminal_service_for_test();
     let writes = Arc::new(Mutex::new(Vec::new()));

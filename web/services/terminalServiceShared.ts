@@ -11,7 +11,8 @@ export interface TerminalReplaySnapshot {
   bufferMode: "normal" | "alternate";
 }
 
-export type TerminalWriteSource = "user-keyboard" | "mcp" | "system";
+/** "paste" = 放进输入框、不回车；后端在会话等审批时会拒绝（见 terminalService.paste）。 */
+export type TerminalWriteSource = "user-keyboard" | "mcp" | "system" | "paste";
 
 export interface TerminalBackendClientInfo {
   mode: "in-process" | "daemon";

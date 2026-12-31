@@ -128,6 +128,11 @@ pub trait TerminalBackend: Send + Sync {
     fn write_reply(&self, session_id: &str, data: &str) -> AppResult<()> {
         self.write(session_id, data)
     }
+    /// 把文字放进输入框，不回车。持有 PTY 的实现按程序是否开启 bracketed paste 决定要不要
+    /// 包，读不到输入时报错。调用方一般走 `pending_approval::paste_into_session`。
+    fn paste_text(&self, session_id: &str, text: &str) -> AppResult<()> {
+        self.write(session_id, text)
+    }
     fn submit_text_to_session(&self, session_id: &str, text: &str) -> AppResult<()>;
     /// Returns whether the terminal has enabled DEC private mode 2004.
     /// Backends without a readiness bridge return false.

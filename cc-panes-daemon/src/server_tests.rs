@@ -131,6 +131,8 @@ pub(super) struct MockTerminalBackend {
     resolved_account_id: Mutex<Option<String>>,
     resolved_provider_id: Mutex<Option<String>>,
     writes: Mutex<Vec<(String, String)>>,
+    pastes: Mutex<Vec<String>>,
+    paste_refusal: Mutex<Option<AppError>>,
     submits: Mutex<Vec<(String, String)>>,
     resizes: Mutex<Vec<(String, u16, u16)>>,
     kills: Mutex<Vec<String>>,
@@ -188,6 +190,14 @@ impl TerminalBackend for MockTerminalBackend {
             .lock()
             .unwrap()
             .push((session_id.to_string(), data.to_string()));
+        Ok(())
+    }
+
+    fn paste_text(&self, _session_id: &str, text: &str) -> AppResult<()> {
+        if let Some(error) = self.paste_refusal.lock().unwrap().take() {
+            return Err(error);
+        }
+        self.pastes.lock().unwrap().push(text.to_string());
         Ok(())
     }
 
@@ -1064,6 +1074,28 @@ async fn unclaimed_session_accepts_anonymous_writes() {
 
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert_eq!(backend.writes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn paste_writes_use_the_paste_path_and_keep_the_refusal_code() {
+    let backend = Arc::new(MockTerminalBackend::default());
+    let app = router(test_config("secret", "127.0.0.1:18090", backend.clone()));
+    let paste = || {
+        let mut request = write_request("s1", None);
+        *request.body_mut() = Body::from(r#"{"data":"[ref] ","source":"paste"}"#);
+        request
+    };
+
+    let sent = app.clone().oneshot(paste()).await.expect("response");
+    assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+    assert_eq!(backend.pastes.lock().unwrap().as_slice(), ["[ref] "]);
+    assert!(backend.writes.lock().unwrap().is_empty());
+
+    *backend.paste_refusal.lock().unwrap() =
+        Some(AppError::coded("TERMINAL_INPUT_NOT_READY", "not reading"));
+    let refused = app.oneshot(paste()).await.expect("response");
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(refused).await["code"], "TERMINAL_INPUT_NOT_READY");
 }
 
 #[tokio::test]

@@ -818,7 +818,7 @@
   "terminalReference": {
     "drop": "Drop to reference this terminal in the input box",
     "unavailable": "This terminal or the target session is no longer available",
-    "shell": "[Terminal \"{{title}}\" sessionId={{sessionId}}; use ccpanes get_session_output to read it, submit_to_session to run commands]",
+    "shell": "[Terminal \"{{title}}\" tabId={{tabId}} sessionId={{sessionId}}; use ccpanes get_session_output to read it, submit_to_session to run commands; if the session is gone, find the tab again with list_panes]",
     "agent": "[Session \"{{title}}\" tabId={{tabId}} sessionId={{sessionId}}; use ccpanes get_session_output to read it, message_tab to message it]"
   },
   "sessionPointer": {

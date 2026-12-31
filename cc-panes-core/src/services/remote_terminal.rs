@@ -184,6 +184,9 @@ impl TerminalBackend for DeviceTerminalBackend {
     fn write_reply(&self, session_id: &str, data: &str) -> AppResult<()> {
         self.mutate(|backend| backend.write_session_with_source(session_id, data, Some("system")))
     }
+    fn paste_text(&self, session_id: &str, text: &str) -> AppResult<()> {
+        self.mutate(|backend| backend.write_session_with_source(session_id, text, Some("paste")))
+    }
     fn submit_text_to_session(&self, session_id: &str, text: &str) -> AppResult<()> {
         self.mutate(|backend| backend.submit_text_to_session(session_id, text))
     }
@@ -505,6 +508,9 @@ impl TerminalBackend for RoutingTerminalBackend {
     }
     fn write_reply(&self, session_id: &str, data: &str) -> AppResult<()> {
         self.route(session_id).write_reply(session_id, data)
+    }
+    fn paste_text(&self, session_id: &str, text: &str) -> AppResult<()> {
+        self.route(session_id).paste_text(session_id, text)
     }
     fn submit_text_to_session(&self, session_id: &str, text: &str) -> AppResult<()> {
         self.route(session_id)

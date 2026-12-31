@@ -147,7 +147,8 @@ pub struct ResizeRequest {
 #[serde(rename_all = "camelCase")]
 pub struct WriteRequest {
     pub data: String,
-    /// `"system"` = 前端代答的终端查询回复（CPR / DA / OSC 颜色）。缺省视为用户输入。
+    /// `"system"` = 前端代答的终端查询回复（CPR / DA / OSC 颜色）；`"paste"` = 放进输入框、
+    /// 不回车。缺省视为用户输入。
     /// 两者待遇相反：回显开着时按键**应该**回显，代答回复必须抑制。
     #[serde(default)]
     pub source: Option<String>,

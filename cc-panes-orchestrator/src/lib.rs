@@ -31,7 +31,7 @@ pub mod mcp;
 pub mod mcp_hub_handler;
 pub mod mesh_routes;
 pub mod notification;
-pub mod pending_approval;
+pub use cc_panes_core::services::pending_approval;
 pub mod remote_access;
 pub mod rest_rate_limit;
 pub mod service;

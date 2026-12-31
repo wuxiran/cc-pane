@@ -131,6 +131,8 @@
   "SETTINGS_LOAD_FAILED": "Failed to load settings",
   "SETTINGS_SAVE_FAILED": "Failed to save settings",
   "TERMINAL_NOT_FOUND": "Terminal session not found",
+  "TERMINAL_AWAITING_ANSWER": "That session is waiting for your answer, so nothing was inserted. Answer it first, then try again",
+  "TERMINAL_INPUT_NOT_READY": "That terminal is not reading input yet, so nothing was inserted",
   "LAUNCH_TIMEOUT": "Terminal launch timed out. The pending process was cancelled; retry when ready.",
   "LAUNCH_CANCELLED": "Terminal launch was cancelled before it became ready.",
   "TERMINAL_PATH_INVALID": "This terminal path is invalid",
