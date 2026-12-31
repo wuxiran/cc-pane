@@ -591,6 +591,7 @@
   "unzoomPane": "Restore Pane Size",
   "closePane": "Close This Pane",
   "doubleClickFullscreenHint": "Double-click to toggle fullscreen",
+  "tabLastPrompt": "Last sent: {{prompt}}",
   "autoFitLayout": "Auto-fit layout",
   "resizeLayoutList": "Resize layout list",
   "resizeLayoutListHeight": "Resize layout list height",

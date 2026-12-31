@@ -1,9 +1,12 @@
 import i18n from "@/i18n";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DndContext } from "@dnd-kit/core";
 import { useQuickCommandsStore } from "@/stores";
+import { useSessionPromptStore } from "@/stores/useSessionPromptStore";
+import type { AgentChatSessionState } from "@/stores/useAgentChatStore";
+import { lastUserText } from "./useTabLastPrompt";
 import TabBar from "./TabBar";
 import type { QuickCommand, Tab } from "@/types";
 
@@ -456,5 +459,50 @@ describe("TabBar", () => {
     view.rerender(tabBarElement({ tabs, activeId: "tab-3" }));
 
     expect(scrollCalls).toContain("tab-3");
+  });
+});
+
+describe("标签小标题：你最后发的那句", () => {
+  afterEach(() => useSessionPromptStore.setState({ prompts: {} }));
+
+  function terminalTab(): Tab {
+    const tab = makeTab("tab-p", "Alpha");
+    return {
+      ...tab,
+      sessionId: "s-active",
+      cliTool: "claude",
+      terminalRootPane: { type: "leaf", id: "terminal-pane-tab-p", sessionId: "s-active" },
+    };
+  }
+
+  it("shows the latest prompt on one line and follows new ones", () => {
+    useSessionPromptStore.setState({ prompts: { "s-active": "修一下\n登录页", other: "别的会话" } });
+    renderTabBar({ tabs: [terminalTab()] });
+    expect(screen.getByText("Alpha")).toBeInTheDocument();
+    expect(screen.getByTestId("tab-last-prompt")).toHaveTextContent("修一下 登录页");
+    act(() => useSessionPromptStore.getState().setPrompt("s-active", "继续检查 CI", true));
+    expect(screen.getByTestId("tab-last-prompt")).toHaveTextContent("继续检查 CI");
+  });
+
+  it("stays a single line without a prompt or when it equals the title", () => {
+    const { unmount } = renderTabBar({ tabs: [terminalTab()] });
+    expect(screen.queryByTestId("tab-last-prompt")).not.toBeInTheDocument();
+    unmount();
+    useSessionPromptStore.setState({ prompts: { "s-active": "Alpha" } });
+    renderTabBar({ tabs: [terminalTab()] });
+    expect(screen.queryByTestId("tab-last-prompt")).not.toBeInTheDocument();
+  });
+
+  it("takes the user's own last message in a chat", () => {
+    const chat = {
+      items: [
+        { type: "user", id: "1", at: 1, text: "第一句" },
+        { type: "user", id: "2", at: 2, text: "第二句" },
+        { type: "assistant", id: "3", at: 3, text: "好的" },
+        { type: "user", id: "4", at: 4, text: "别的对话交来的", origin: "chat" },
+      ],
+    } as unknown as AgentChatSessionState;
+    expect(lastUserText(chat)).toBe("第二句");
+    expect(lastUserText(undefined)).toBeNull();
   });
 });
