@@ -116,76 +116,6 @@ private struct HomeSessionIcon: View {
     }
 }
 
-/// 团队的 leader 行：皇冠、「LEADER」标签、淡紫底，一眼和 worker 分开。
-struct HomeLeaderRow: View {
-    let team: HomeTeam
-    var computer: String?
-    var schedules = 0
-
-    static var background: some View { DK.card.overlay(Color.purple.opacity(0.10)) }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            icon
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(team.title).font(.body.weight(.bold)).lineLimit(1)
-                    TabScheduleMark(count: schedules)
-                    Spacer(minLength: 4)
-                    if let leader = team.leader { StateWord(state: leader.state) }
-                }
-                HStack(spacing: 6) {
-                    Text(team.leader == nil ? "已结束" : "LEADER")
-                        .font(.system(size: 10, weight: .heavy))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(team.leader == nil ? Color.gray : Color.purple, in: Capsule())
-                        .fixedSize()
-                    Text(team.summary)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(team.group.counts.waiting > 0 ? Color.orange : Color.secondary)
-                        .lineLimit(1)
-                }
-                if let prompt = team.leader?.lastPrompt {
-                    Text(prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                }
-                if let leader = team.leader {
-                    Text(homeMeta(leader, computer: computer)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(team.leader == nil ? "展开 worker" : "打开 leader")
-    }
-
-    @ViewBuilder private var icon: some View {
-        Group {
-            if let leader = team.leader {
-                HomeSessionIcon(session: leader, size: 38)
-            } else {
-                Image(systemName: "person.crop.circle.badge.xmark")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 38, height: 38)
-                    .background(DK.inset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            Image(systemName: "crown.fill")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 17, height: 17)
-                .background(team.leader == nil ? Color.gray : Color.purple, in: Circle())
-                .overlay(Circle().strokeBorder(DK.card, lineWidth: 1.5))
-                .offset(x: 5, y: 5)
-                .accessibilityHidden(true)
-        }
-    }
-}
-
 /// leader 下面缩进的一条 worker。
 struct HomeWorkerRow: View {
     static let indent: CGFloat = 20
@@ -297,5 +227,163 @@ struct HomeSessionActions: ViewModifier {
     private func archive() { withAnimation(.snappy) { marks.setArchived(computerId, id, !archived) } }
     private func snooze(_ option: SnoozeOption) {
         withAnimation(.snappy) { marks.snooze(computerId, id, until: option.date(from: .now)) }
+    }
+}
+
+// MARK: - 平铺行（iPhone 首页）
+
+/// 首页的一行，不带卡片和图标：状态色点 + 标题（一行）+ 右侧时间；需要你处理的右侧是橙色实底的词。
+/// 第二行灰字：所在位置 · 最近一句话。
+struct FlatSessionRow: View {
+    enum Trailing: Equatable {
+        case time(String?)
+        case pill(String)
+        case busy
+    }
+
+    var dot: Color
+    /// 非 nil 时用这个图标代替色点（团队的 leader 是皇冠）。
+    var symbol: String? = nil
+    var title: String
+    var line: String
+    var trailing: Trailing
+    var pinned = false
+    var favorite = false
+    var schedules = 0
+    var dimmed = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Group {
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: 10, weight: .bold)).foregroundStyle(dot)
+                        .frame(width: 8, height: 8)
+                } else {
+                    Circle().fill(dot).frame(width: 8, height: 8)
+                }
+            }
+            .padding(.top, 7)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(title).font(.body.weight(.medium)).lineLimit(1)
+                        .foregroundStyle(dimmed ? Color.secondary : Color.primary)
+                    if pinned {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("已置顶")
+                    }
+                    if favorite {
+                        Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow).accessibilityLabel("已收藏")
+                    }
+                    TabScheduleMark(count: schedules)
+                    Spacer(minLength: 8)
+                    switch trailing {
+                    case .time(let text):
+                        if let text { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize() }
+                    case .pill(let text):
+                        Text(text)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.black.opacity(0.85))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(.orange, in: Capsule())
+                            .fixedSize()
+                    case .busy:
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                if !line.isEmpty {
+                    Text(line).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension FlatSessionRow {
+    /// 在跑的会话。`inWorkspace` = 首页已经只看一个工作空间：位置换成用的 CLI 和环境。
+    init(_ session: HomeSession, computer: String?, schedules: Int, inWorkspace: Bool) {
+        let place: String? = inWorkspace
+            ? [session.tool.flatMap(nonEmpty).map(cliDisplayName), session.environment].compactMap { $0 }.joined(separator: " · ")
+            : session.project
+        let said = session.leaderTitle.map { "\($0) 的 worker" + (session.detail.isEmpty ? "" : " · " + session.detail) }
+            ?? session.subtitle
+        self.init(dot: session.state.color, title: session.title,
+                  line: [computer, place.flatMap(nonEmpty), nonEmpty(said)].compactMap { $0 }.joined(separator: " · "),
+                  trailing: session.state.needsYou ? .pill(session.state.label) : .time(shortRelative(session.updatedAt)),
+                  pinned: session.pinned, schedules: schedules)
+    }
+
+    /// 团队的 leader：皇冠 + 它名下 worker 的汇总。leader 已结束时标题变灰。
+    init(_ team: HomeTeam, computer: String?, schedules: Int) {
+        let leader = team.leader
+        self.init(dot: .purple, symbol: "crown.fill", title: team.title,
+                  line: [computer, team.summary].compactMap { $0 }.joined(separator: " · "),
+                  trailing: leader.map { $0.state.needsYou ? .pill($0.state.label) : .time(shortRelative($0.updatedAt)) }
+                      ?? .time("已结束"),
+                  pinned: leader?.pinned ?? false, schedules: schedules, dimmed: leader == nil)
+    }
+
+    /// 已经结束、可以接着聊的终端会话。
+    init(_ row: SessionRow, computer: String?, busy: Bool, favorite: Bool, inWorkspace: Bool) {
+        let place = inWorkspace
+            ? [cliDisplayName(row.entry.cliTool), row.environment ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            : row.place
+        self.init(dot: Color.secondary.opacity(0.5), title: row.title,
+                  line: [computer, nonEmpty(place), nonEmpty(row.subtitle)].compactMap { $0 }.joined(separator: " · "),
+                  trailing: busy ? .busy : .time(row.time > 0 ? shortRelative(dateFromMillis(row.time)) : nil),
+                  favorite: favorite, dimmed: true)
+    }
+
+    /// 已经结束的 Agent 对话。
+    init(_ entry: AcpHistoryEntry, computer: String?, busy: Bool) {
+        self.init(dot: Color.secondary.opacity(0.5), title: nonEmpty(entry.title) ?? pathBasename(entry.cwd),
+                  line: [computer, AcpEngineStyle.label(entry.engineId) + " 对话", nonEmpty(pathBasename(entry.cwd))]
+                      .compactMap { $0 }.joined(separator: " · "),
+                  trailing: busy ? .busy : .time(shortRelative(entry.updatedDate)), dimmed: true)
+    }
+}
+
+/// 平铺列表的分组标题：一行小灰字，右边是个数。
+struct FlatSectionHeader: View {
+    let title: String
+    var count: Int?
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            if let count { Text("\(count)").monospacedDigit() }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .textCase(nil)
+        .padding(.top, 6)
+    }
+}
+
+/// 右下角的「新会话」按钮。
+struct NewSessionFab<Items: View>: View {
+    @ViewBuilder var items: Items
+
+    var body: some View {
+        Menu {
+            items
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "square.and.pencil")
+                Text("新会话")
+            }
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .frame(height: 52)
+            .background(Color.accentColor, in: Capsule())
+            .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+        }
+        .accessibilityIdentifier("new-session")
     }
 }

@@ -57,6 +57,8 @@ private struct HomeTabChrome: ViewModifier {
             .toolbar {
                 if let closePage {
                     ToolbarItem(placement: .topBarLeading) { Button("完成", action: closePage) }
+                } else if router.unified {
+                    ToolbarItem(placement: .topBarLeading) { menuButton }
                 } else if opener == nil {
                     if #available(iOS 26, *) {
                         ToolbarSpacer(.fixed, placement: .topBarTrailing)
@@ -68,13 +70,28 @@ private struct HomeTabChrome: ViewModifier {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if #unavailable(iOS 26), opener == nil, let status {
+                if #unavailable(iOS 26), opener == nil, !router.unified, let status {
                     HomeStatusBar(context: status)
                         .frame(height: 44)
                         .background(.bar)
                         .overlay(alignment: .top) { Divider() }
                 }
             }
+    }
+
+    /// iPhone：左上角打开侧边栏；电脑连接不正常时角上带一个橙点。
+    private var menuButton: some View {
+        Button { router.drawerOpen = true } label: {
+            Image(systemName: "line.3.horizontal")
+                .overlay(alignment: .topTrailing) {
+                    if let level = status?.status.level, level != .online {
+                        Circle().fill(level.color).frame(width: 8, height: 8).offset(x: 5, y: -4)
+                    }
+                }
+        }
+        .accessibilityLabel("菜单")
+        .accessibilityValue(status?.status.level.label ?? "")
+        .accessibilityIdentifier("open-drawer")
     }
 
     private var avatar: some View {

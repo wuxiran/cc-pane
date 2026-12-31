@@ -21,6 +21,8 @@ struct AutomationsPhoneView: View {
             }
         }
         .navigationTitle("定时任务")
+        // 面板直接落在这一页时，系统会把大标题和小标题同时画出来、压住内容：固定用小标题
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if onlineLinks.count > 1 {
                 ToolbarItem(placement: .topBarLeading) {

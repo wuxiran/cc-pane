@@ -198,20 +198,20 @@ final class HomeShellTests: XCTestCase {
     @MainActor
     func testPhoneRouterMergesOldTabsIntoSessions() {
         let router = HomeRouter(tab: .contacts, unified: true)
-        XCTAssertEqual(router.tab, .me)
+        XCTAssertEqual(router.tab, .sessions)
         XCTAssertEqual(router.visible, .contacts)
         router.open(.terminal(TerminalRoute(sessionId: "s", title: "t", computerId: "m")))
         XCTAssertEqual(router.tab, .sessions)
         XCTAssertNil(router.page, "从通知跳转时要关掉盖着的整页")
         XCTAssertNotNil(router.take(for: .sessions))
         XCTAssertNil(router.take(for: .sessions), "只消费一次")
-        // 「我的」里盖着的旧页面正在关，不能把跳转抢走
+        // 盖着的旧页面正在关，不能把跳转抢走
         router.open(.terminal(TerminalRoute(sessionId: "s", title: "t", computerId: "m")))
         XCTAssertNil(router.take(for: .terminal))
         XCTAssertNil(router.take(for: .chat))
         XCTAssertNotNil(router.take(for: .sessions))
         router.open(.contact("m/b", detail: false))
-        XCTAssertEqual(router.tab, .me)
+        XCTAssertEqual(router.tab, .sessions)
         XCTAssertEqual(router.page, .contacts)
         XCTAssertNil(router.take(for: .sessions))
         XCTAssertNotNil(router.take(for: .contacts))

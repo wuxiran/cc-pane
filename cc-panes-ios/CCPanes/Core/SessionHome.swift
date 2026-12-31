@@ -45,6 +45,8 @@ struct HomeSession: Identifiable, Equatable, Sendable {
     var lastPrompt: String?
     var project: String?
     var tool: String?
+    /// 跑它的环境（运行配置短名）；认不出为 nil。
+    var environment: String? = nil
     var state: HomeSessionState
     var updatedAt: Date?
     var pinned = false
@@ -270,7 +272,7 @@ struct SessionHome: Equatable {
             out.append(HomeSession(
                 computerId: source.computerId, kind: .card(card), title: title, detail: row?.summary ?? "",
                 lastPrompt: LastPrompt.line(card.info.lastPrompt ?? chat?.lastPrompt, title: title), project: card.projectName, tool: card.cliTool,
-                state: state(base, card.sessionId),
+                environment: row?.environment, state: state(base, card.sessionId),
                 updatedAt: dateFromMillis(card.info.lastOutputAt ?? chat?.updatedAt ?? card.info.updatedAt),
                 pinned: book.isPinned(SessionMarkBook.key(computerId: source.computerId, sessionId: card.sessionId))))
         }

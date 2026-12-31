@@ -7,11 +7,14 @@
 ## 0.14.2 - Unreleased
 
 ### Added
-- Phone: Sessions has a row of workspace chips at the top. Tap one to see only that workspace, and tap it again or tap "All" to go back. The choice is remembered, and a workspace with sessions waiting for you or running has a small dot. The filter menu at the top left offers the same choice and shows how many sessions in each workspace are waiting or running.
-- Phone: inside a workspace, the switch button at the top right takes you straight to another workspace without going back to the list.
+- Phone: the home screen is now a flat list of sessions with a side menu, and the bottom tab bar is gone. Each row has a status dot, the title, one line of recent progress and the time, and sessions that need you are marked in orange. "New session" sits at the bottom right.
+- Phone: tap the top-left button to open the side menu. It has all sessions, schedules, contacts and your workspaces. Tap a workspace and the home list shows only its sessions and projects; the choice is remembered. Workspaces with sessions waiting for you or running are listed first, and you can show only the ones with open sessions.
+- Phone: expand a workspace in the side menu to see its open terminals and Agent Chats and tap one to go straight in. The plus button on each workspace starts a terminal or an Agent Chat there.
+- Phone: the terminal page shows the CLI and launch profile under the title, for example "Claude · work account".
 
 ### Changed
-- Phone: the workspace page has a new layout. Session rows carry the CLI icon like the home list, with a blue dot on the icon for finished-but-unread sessions and a faded icon for ended ones. "All history" is now a regular row, and the path sits above the "New session" button.
+- Phone: the gear at the bottom left of the side menu opens "Me", which now holds computers, usage limits, file transfer, desktop layouts, on-device models, schedules and settings on one page.
+- Phone: the new-session sheet has a new layout. Claude, Codex and Terminal each get a row that starts with one tap, with the launch profile picker on the right. The sheet opens over the session list instead of jumping to the workspace page first.
 
 ## 0.14.1 - 2026-12-31
 

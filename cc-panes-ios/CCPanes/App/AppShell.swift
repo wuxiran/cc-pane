@@ -78,7 +78,10 @@ struct HomeScene<Home: View>: View {
             .environment(hub)
             .environment(\.homeStatus, statusModel.context)
             .sheet(item: Binding(get: { Self.sheetPage(router.sheet) }, set: { router.sheet = $0 })) { page in
-                ComputersSheet(hub: hub, initialPage: page)
+                ComputersSheet(hub: hub, initialPage: page, openLayouts: router.unified ? {
+                    router.sheet = nil
+                    router.page = .terminal
+                } : nil)
             }
             .task { await hub.run(scene: sceneId) }
             // 离线同步：把最近活跃的终端会话下载到手机并持续跟上（关掉时退回内存预加载），点进去直接显示

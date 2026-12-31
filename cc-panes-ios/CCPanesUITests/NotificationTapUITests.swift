@@ -17,8 +17,7 @@ final class NotificationTapUITests: XCTestCase {
 
     func testTapWhileForeground() throws {
         let app = launch(alertDelay: 16) // 要晚于首次授权框的等待
-        // 先待在别的 tab（工作空间），通知点开后必须切到「会话」打开终端
-        app.tabBars.buttons["工作空间"].firstMatch.tapIfExists()
+        // 启动时落在别的页（工作空间），通知点开后必须切到「会话」打开终端
         try deliver()
         tapNotification()
         assertTerminalOpen(app)
@@ -61,7 +60,7 @@ final class NotificationTapUITests: XCTestCase {
         app.launchArguments = args + extra
         app.launch()
         allowNotificationsIfAsked()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15), "没进首页")
+        XCTAssertTrue(app.buttons["open-drawer"].firstMatch.waitForExistence(timeout: 15), "没进首页")
         return app
     }
 

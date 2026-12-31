@@ -115,10 +115,14 @@ struct WorkspaceTabView: View {
 
     private func consumeRoute() {
         guard case .project(let computerId, let workspaceId, let projectId)? = router.take(for: .workspace),
-              let ws = hub.link(computerId)?.workspaces?.workspaces.first(where: { $0.id == workspaceId }),
-              let project = ws.projects.first(where: { $0.id == projectId }) else { return }
+              let ws = hub.link(computerId)?.workspaces?.workspaces.first(where: { $0.id == workspaceId }) else { return }
         path = [.workspace(computerId: computerId, workspaceId: workspaceId)]
-        launching = LaunchTarget(computerId: computerId, workspace: ws, project: project)
+        // 没带项目 = 在工作空间本身的目录里启动
+        if projectId.isEmpty {
+            launching = LaunchTarget(computerId: computerId, workspace: ws)
+        } else if let project = ws.projects.first(where: { $0.id == projectId }) {
+            launching = LaunchTarget(computerId: computerId, workspace: ws, project: project)
+        }
     }
 
     // MARK: - Derived
@@ -296,11 +300,24 @@ struct WorkspaceTabView: View {
         if !list.isEmpty {
             Section {
                 ForEach(list) { workspace in
-                    NavigationLink(value: WorkspaceRoute.workspace(computerId: link.id, workspaceId: workspace.id)) {
-                        WorkspaceRowView(workspace: workspace, lastUsed: used[workspace.id],
-                                         phases: workspacePhases(workspace, live: live))
+                    if router.unified {
+                        // iPhone：点一个工作空间 = 回到「会话」只看它（那里有它的会话、项目和新开入口）
+                        Button {
+                            UserDefaults.standard.set(WorkspaceScope(computerId: link.id, workspaceId: workspace.id).raw,
+                                                      forKey: WorkspaceScope.storageKey)
+                            router.tab = .sessions
+                        } label: {
+                            WorkspaceRowView(workspace: workspace, lastUsed: used[workspace.id],
+                                             phases: workspacePhases(workspace, live: live))
+                        }
+                        .tint(.primary)
+                    } else {
+                        NavigationLink(value: WorkspaceRoute.workspace(computerId: link.id, workspaceId: workspace.id)) {
+                            WorkspaceRowView(workspace: workspace, lastUsed: used[workspace.id],
+                                             phases: workspacePhases(workspace, live: live))
+                        }
+                        .contextMenu { quickItems(LaunchTarget(computerId: link.id, workspace: workspace), canWrite: link.canWrite) }
                     }
-                    .contextMenu { quickItems(LaunchTarget(computerId: link.id, workspace: workspace), canWrite: link.canWrite) }
                 }
             } header: {
                 HStack {

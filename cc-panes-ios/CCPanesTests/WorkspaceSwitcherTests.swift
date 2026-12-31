@@ -79,4 +79,17 @@ final class WorkspaceSwitcherTests: XCTestCase {
         XCTAssertEqual(live, ["in"])
         XCTAssertEqual(home.recent.map(\.id), ["mac|a"])
     }
+
+    func testDrawerShowsTheFirstFewAndAlwaysTheSelectedOne() throws {
+        let json = "[" + (0..<12).map { #"{"id":"w\#($0)","name":"w\#($0)","projects":[]}"# }.joined(separator: ",") + "]"
+        let all = try JSONDecoder().decode([Workspace].self, from: Data(json.utf8)).map {
+            WorkspaceChoice(computerId: "mac", workspace: $0, summary: "")
+        }
+        XCTAssertEqual(HomeDrawer.shown(all, selected: nil, limit: 4).map(\.workspace.id), ["w0", "w1", "w2", "w3"])
+        let far = WorkspaceScope(computerId: "mac", workspaceId: "w9")
+        XCTAssertEqual(HomeDrawer.shown(all, selected: far, limit: 4).map(\.workspace.id), ["w0", "w1", "w2", "w9"])
+        let near = WorkspaceScope(computerId: "mac", workspaceId: "w1")
+        XCTAssertEqual(HomeDrawer.shown(all, selected: near, limit: 4).count, 4)
+        XCTAssertEqual(HomeDrawer.shown(Array(all.prefix(2)), selected: nil, limit: 4).count, 2)
+    }
 }

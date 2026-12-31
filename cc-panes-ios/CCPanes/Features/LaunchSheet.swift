@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 新建会话 sheet：落点头（默认工作空间，项目可选）+ 三个启动磁贴（Claude / Codex / 终端）
-/// + 落点上正在运行的会话 + 最近可恢复的启动。
+/// 新建会话 sheet：落点（名称 + 路径）、三种开法各一行（Claude / Codex / 终端，右边选运行配置）、
+/// 启动位置、落点上正在运行的会话、最近可恢复的启动。平铺列表，和首页一个样子。
 /// 与桌面一致：工作空间上启动 = 工作空间路径作 cwd；选了项目才落到项目目录。
 struct LaunchSheet: View {
     let target: LaunchTarget
@@ -35,46 +35,40 @@ struct LaunchSheet: View {
         let recent = records(target)
         NavigationStack {
             List {
-                Section {
-                    header(target).listRowBackground(Color.clear).listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 8, trailing: 4))
-                    tiles.listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets())
-                } footer: {
-                    if let error { Text(error).foregroundStyle(.red) }
-                    else if !canWrite { Text("只读模式：电脑端未允许远程写入") }
-                    else if target.request == nil { Text(LaunchUnavailableError().errorDescription ?? "") }
+                header(target).launchRow()
+                if let notice = notice(target) {
+                    Text(notice).font(.footnote).foregroundStyle(error == nil ? Color.secondary : Color.red).launchRow()
                 }
-                if !profiles.isEmpty {
-                    Section {
-                        ForEach([CliTool.claude, .codex]) { tool in
-                            LaunchProfilePicker(title: "\(tool == .claude ? "Claude" : tool.label) 配置", cli: tool.rawValue,
-                                                computerId: target.computerId, surface: .terminal, profiles: profiles)
-                        }
-                    }
+                Section {
+                    ForEach(CliTool.allCases) { tool in toolRow(tool, computerId: target.computerId) }
+                } header: {
+                    FlatSectionHeader(title: "用什么开")
                 }
                 if !target.localProjects.isEmpty {
                     Section {
-                        LaunchProjectPicker(target: target, projectId: $projectId)
-                    } footer: {
-                        Text("默认在工作空间上启动（与电脑端一致）；需要时可改到某个项目目录。")
+                        LaunchProjectPicker(target: target, projectId: $projectId).tint(.secondary).launchRow()
+                    } header: {
+                        FlatSectionHeader(title: "在哪里开")
                     }
                 }
                 if !live.isEmpty {
                     Section {
-                        ForEach(live) { card in runningRow(card) }
+                        ForEach(live) { card in runningRow(card).launchRow() }
                     } header: {
-                        SectionLabel(title: "正在运行", systemImage: "bolt.horizontal", trailing: "\(live.count)")
+                        FlatSectionHeader(title: "正在运行", count: live.count)
                     }
                 }
                 if !recent.isEmpty {
                     Section {
-                        ForEach(Array(recent.enumerated()), id: \.offset) { _, record in recordRow(record) }
+                        ForEach(Array(recent.enumerated()), id: \.offset) { _, record in recordRow(record).launchRow() }
                     } header: {
-                        SectionLabel(title: "最近启动 · 点按恢复", systemImage: "clock.arrow.circlepath")
+                        FlatSectionHeader(title: "最近启动 · 点一下接着聊")
                     }
                 }
             }
-            .listSectionSpacing(16)
+            .listStyle(.plain)
+            .listSectionSpacing(0)
+            .environment(\.defaultMinListHeaderHeight, 0)
             .navigationTitle("新建会话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -93,50 +87,52 @@ struct LaunchSheet: View {
         .presentationDragIndicator(.visible)
     }
 
+    /// 落点：名称一行，下面是它的路径。
     private func header(_ target: LaunchTarget) -> some View {
-        HStack(spacing: 12) {
-            if target.project != nil {
-                ProjectMonogram(name: target.title, size: 44)
-            } else {
-                Image(systemName: "square.stack.3d.up")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 44, height: 44)
-                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(target.title).font(.title3.weight(.bold)).lineLimit(1)
-                Text(launchSubtitle(target))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            }
+        VStack(alignment: .leading, spacing: 3) {
+            Text(target.title).font(.title2.weight(.bold)).lineLimit(1)
+            Text(launchSubtitle(target))
+                .font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
         }
+        .padding(.top, 4)
     }
 
-    private var tiles: some View {
-        HStack(spacing: 10) {
-            ForEach(CliTool.allCases) { tool in
-                Button {
-                    run(tool, resumeId: nil)
-                } label: {
-                    VStack(spacing: 8) {
-                        if busy == tool.rawValue {
-                            ProgressView().frame(width: 40, height: 40)
-                        } else {
-                            CLIGlyph(tool: tool == .none ? nil : tool.rawValue, size: 40)
-                        }
-                        Text(tool == .claude ? "Claude" : tool.label)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
+    /// 出错 / 不能启动的原因；一切正常为 nil。
+    private func notice(_ target: LaunchTarget) -> String? {
+        if let error { return error }
+        if !canWrite { return "只读模式：电脑端未允许远程写入" }
+        return target.request == nil ? LaunchUnavailableError().errorDescription : nil
+    }
+
+    /// 一种开法占一行：点左边直接启动，右边选这个 CLI 用哪份运行配置（没有可选的就不显示）。
+    private func toolRow(_ tool: CliTool, computerId: String) -> some View {
+        HStack(spacing: 8) {
+            Button { run(tool, resumeId: nil) } label: {
+                HStack(spacing: 12) {
+                    if busy == tool.rawValue {
+                        ProgressView().frame(width: 32, height: 32)
+                    } else {
+                        CLIGlyph(tool: tool == .none ? nil : tool.rawValue, size: 32)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(DK.card, in: RoundedRectangle(cornerRadius: DK.cardRadius, style: .continuous))
+                    Text(tool == .claude ? "Claude" : tool.label).font(.body.weight(.medium))
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(PressableCardStyle())
-                .disabled(!launchable)
-                .opacity(launchable ? 1 : 0.5)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!launchable)
+            .opacity(launchable ? 1 : 0.5)
+            .accessibilityIdentifier("launch-\(tool.rawValue)")
+            if tool != .none, !profiles.isEmpty {
+                LaunchProfilePicker(title: "\(tool == .claude ? "Claude" : tool.label) 配置", cli: tool.rawValue,
+                                    computerId: computerId, surface: .terminal, profiles: profiles)
+                    .labelsHidden()
+                    .tint(.secondary)
+                    .fixedSize()
             }
         }
+        .launchRow()
     }
 
     private func runningRow(_ card: MirrorCard) -> some View {
@@ -144,7 +140,7 @@ struct LaunchSheet: View {
             HStack(spacing: 12) {
                 CLIGlyph(tool: card.cliTool, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(card.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(card.displayTitle).font(.body.weight(.medium)).lineLimit(1)
                     if let preview = previews[card.sessionId] {
                         Text(preview).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -164,11 +160,11 @@ struct LaunchSheet: View {
             HStack(spacing: 12) {
                 CLIGlyph(tool: tool.rawValue, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(recordTitle(record)).font(.subheadline).lineLimit(2).foregroundStyle(.primary)
+                    Text(recordTitle(record)).font(.body).lineLimit(1).foregroundStyle(.primary)
                     Text(recordMeta(record)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                Image(systemName: "arrow.uturn.forward.circle").foregroundStyle(Color.accentColor)
+                Image(systemName: "arrow.uturn.forward").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             }
         }
         .disabled(!launchable)
@@ -200,5 +196,12 @@ struct LaunchSheet: View {
             }
             busy = nil
         }
+    }
+}
+
+private extension View {
+    func launchRow() -> some View {
+        listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 3, leading: 20, bottom: 3, trailing: 20))
     }
 }

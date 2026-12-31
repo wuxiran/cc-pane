@@ -7,6 +7,8 @@ struct ComputersSheet: View {
     let hub: ConnectionHub
     var embedded = false
     var header: AnyView?
+    /// iPhone：这张面板就是「我的」，平铺样式；非 nil 时多一行「桌面布局」（关掉面板再打开那一页）。
+    var openLayouts: (() -> Void)?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var path: [ComputersRoute]
@@ -17,10 +19,12 @@ struct ComputersSheet: View {
     @State private var scanned: PairingQRPayload?
     @State private var detent: PresentationDetent
 
-    init(hub: ConnectionHub, initialPage: ComputerSheetPage, embedded: Bool = false, header: AnyView? = nil) {
+    init(hub: ConnectionHub, initialPage: ComputerSheetPage, embedded: Bool = false, header: AnyView? = nil,
+         openLayouts: (() -> Void)? = nil) {
         self.hub = hub
         self.embedded = embedded
         self.header = header
+        self.openLayouts = openLayouts
         let initialPath: [ComputersRoute] = switch initialPage {
         case .settings: [.settings]
         case .localModels: [.localModels]
@@ -29,13 +33,55 @@ struct ComputersSheet: View {
         case .computers: []
         }
         _path = State(initialValue: initialPath)
-        _detent = State(initialValue: initialPage == .computers ? .medium : .large)
+        _detent = State(initialValue: initialPage == .computers && openLayouts == nil ? .medium : .large)
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            Form {
-                if let header { header }
+            Group {
+                if let openLayouts { mine(openLayouts) } else { form }
+            }
+            .navigationTitle(openLayouts != nil ? "我的" : embedded ? "设备" : "电脑")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !embedded {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                    }
+                }
+            }
+            .navigationDestination(for: ComputersRoute.self) { route in
+                switch route {
+                case .settings: SettingsView(hub: hub)
+                case .automations: AutomationsPhoneView(hub: hub)
+                case .localModels:
+                    LocalProvidersView(targets: hub.importTargets,
+                                       startImport: UserDefaults.standard.string(forKey: "localImportCode") != nil)
+                case .computer(let id): ComputerDetailView(computerId: id, hub: hub)
+                case .transfers: TransfersView(hub: hub)
+                case .quota: QuotaView(hub: hub)
+                }
+            }
+            .refreshable { await hub.refreshAll() }
+        }
+        .presentationDetents(openLayouts != nil ? [.large] : [.medium, .large], selection: $detent)
+        .onChange(of: path) { _, path in if !path.isEmpty { detent = .large } }
+        .sheet(isPresented: $pairing) { PairSheet() }
+        .sheet(isPresented: $scanning, onDismiss: {
+            scanned = pendingScan
+            pendingScan = nil
+        }) {
+            PairingScannerSheet { pendingScan = $0 }
+        }
+        .sheet(item: $scanned) { payload in
+            PairSheet(initialAddress: payload.address, initialCode: payload.code)
+        }
+    }
+
+    /// iPad 侧栏和旧入口用的分组表单。
+    private var form: some View {
+        Form {
+            if let header { header }
                 Section {
                     ForEach(model.computers) { computer in row(computer) }
                     Button { scanning = true } label: { Label("扫码添加电脑", systemImage: "qrcode.viewfinder") }
@@ -75,41 +121,55 @@ struct ComputersSheet: View {
                         NavigationLink(value: ComputersRoute.settings) { Label("设置", systemImage: "gearshape") }
                     }
                 }
+        }
+    }
+
+    /// iPhone「我的」：和首页一样的平铺列表。电脑在上，下面是额度、传输文件、桌面布局、本机模型、定时任务、设置。
+    private func mine(_ openLayouts: @escaping () -> Void) -> some View {
+        List {
+            Section {
+                ForEach(model.computers) { computer in row(computer).mineRow() }
+                Button { scanning = true } label: { MineLabel(title: "扫码添加电脑", symbol: "qrcode.viewfinder") }
+                    .buttonStyle(.plain).mineRow()
+                Button { pairing = true } label: { MineLabel(title: "配对新电脑", symbol: "plus.circle") }
+                    .buttonStyle(.plain).mineRow()
+            } header: {
+                FlatSectionHeader(title: "电脑")
             }
-            .navigationTitle(embedded ? "设备" : "电脑")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !embedded {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { dismiss() }
+            Section {
+                let quota = QuotaStore.shared.all(hub.links.map(\.id)).first
+                push(.quota, id: "mine-quota") {
+                    MineLabel(title: "额度", symbol: "gauge.with.dots.needle.50percent") {
+                        if let quota { QuotaInline(snapshot: quota.snapshot).fixedSize() }
                     }
                 }
-            }
-            .navigationDestination(for: ComputersRoute.self) { route in
-                switch route {
-                case .settings: SettingsView(hub: hub)
-                case .automations: AutomationsPhoneView(hub: hub)
-                case .localModels:
-                    LocalProvidersView(targets: hub.importTargets,
-                                       startImport: UserDefaults.standard.string(forKey: "localImportCode") != nil)
-                case .computer(let id): ComputerDetailView(computerId: id, hub: hub)
-                case .transfers: TransfersView(hub: hub)
+                let unseen = TransferCenter.shared.unseenCount
+                push(.transfers, id: "mine-transfers") {
+                    MineLabel(title: "传输文件", symbol: "arrow.up.arrow.down.circle") {
+                        if unseen > 0 { Text("\(unseen) 个新文件") }
+                    }
                 }
+                Button(action: openLayouts) { MineLabel(title: "桌面布局", symbol: "rectangle.split.2x2") }
+                    .buttonStyle(.plain).mineRow().accessibilityIdentifier("mine-layouts")
+                push(.localModels, id: "mine-local") {
+                    MineLabel(title: "本机模型", symbol: BuildTarget.deviceSymbolLarge) { Text(localSummary) }
+                }
+                push(.automations, id: "mine-automations") { MineLabel(title: "定时任务", symbol: "calendar.badge.clock") }
+                push(.settings, id: "mine-settings") { MineLabel(title: "设置", symbol: "gearshape") }
+            } header: {
+                FlatSectionHeader(title: "更多")
             }
-            .refreshable { await hub.refreshAll() }
         }
-        .presentationDetents([.medium, .large], selection: $detent)
-        .onChange(of: path) { _, path in if !path.isEmpty { detent = .large } }
-        .sheet(isPresented: $pairing) { PairSheet() }
-        .sheet(isPresented: $scanning, onDismiss: {
-            scanned = pendingScan
-            pendingScan = nil
-        }) {
-            PairingScannerSheet { pendingScan = $0 }
-        }
-        .sheet(item: $scanned) { payload in
-            PairSheet(initialAddress: payload.address, initialCode: payload.code)
-        }
+        .listStyle(.plain)
+        .listSectionSpacing(0)
+        .environment(\.defaultMinListHeaderHeight, 0)
+    }
+
+    private func push<Label: View>(_ route: ComputersRoute, id: String, @ViewBuilder label: () -> Label) -> some View {
+        Button { path.append(route) } label: { label() }
+            .buttonStyle(.plain)
+            .mineRow()
+            .accessibilityIdentifier(id)
     }
 
     private var localSummary: String {
@@ -145,6 +205,7 @@ enum ComputersRoute: Hashable {
     case automations
     case localModels
     case transfers
+    case quota
     case computer(String)
 }
 
@@ -493,5 +554,37 @@ struct NotificationSettingsSection: View {
             Text("「关注的会话」= 最近 24 小时在手机上打开过的、收藏的对话、编排 master；编排 worker 不单独提醒，等你处理时合成一条报在它的 master 上。单个会话可在终端右上角 ⋯「提醒我」单独开关。2 分钟内最多一条，多出来的合成「N 个会话有更新」；很久没输出的旧会话不提醒。App 在前台或刚切到后台时由手机自己发提醒；完全在后台时需要电脑端的远程推送（同一套规则）。")
         }
         .task { await notifier.refreshAuthorization() }
+    }
+}
+
+/// 「我的」里的一行：图标 + 名称 + 右侧小灰字 + 箭头。
+private struct MineLabel<Trailing: View>: View {
+    let title: String
+    let symbol: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 17)).foregroundStyle(.secondary).frame(width: 26)
+            Text(title).font(.body)
+            Spacer(minLength: 8)
+            trailing.font(.footnote).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+extension MineLabel where Trailing == EmptyView {
+    init(title: String, symbol: String) {
+        self.init(title: title, symbol: symbol) { EmptyView() }
+    }
+}
+
+private extension View {
+    func mineRow() -> some View {
+        listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 2, trailing: 20))
     }
 }
