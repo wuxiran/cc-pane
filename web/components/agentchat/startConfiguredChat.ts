@@ -1,6 +1,7 @@
 import { agentChatService, type AcpRemoteLaunch } from "@/services/agentChatService";
 import i18n from "@/i18n";
 import { submitReservedPrompt } from "./submitReservedPrompt";
+import { noteChatResumed } from "@/lib/tabLifecycle/tabScheduleLifecycle";
 import { useAgentChatStore } from "@/stores/useAgentChatStore";
 import type { AcpChatSnapshot, AcpContentBlock, AgentChatAttachment } from "@/types/agentChat";
 import { buildPromptBlocks } from "./chatPrompt";
@@ -134,6 +135,7 @@ export async function startConfiguredChat(options: StartConfiguredChatOptions): 
         : await agentChatService.start(chatId, engineId, launchCwd, options.resumeAcpSessionId, autoApprove);
     if (!ownsSetup()) return null;
     store.setSnapshot(chatId, snapshot);
+    if (options.resumeAcpSessionId) noteChatResumed(options.resumeAcpSessionId, chatId);
     // 「Codex」原生 App Server 起不来、后端自动改走 ACP 桥：一行提示，不打断启动。
     if (snapshot.transportFallback) store.pushNotice(chatId, i18n.t("agentChatCodexAcpFallback", { ns: "panes" }));
     if (!options.remote) options.onCwdAdopted?.(launchCwd);

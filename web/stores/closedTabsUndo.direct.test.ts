@@ -49,6 +49,8 @@ const SNAPSHOT_FIELDS = [
   "machineName",
   "pinned",
   "starred",
+  "tabId",
+  "terminalLeafIds",
   "parentTabId",
   "forkReviewId",
   "launchExtras",

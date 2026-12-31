@@ -1,0 +1,49 @@
+{
+  "menu": "定时任务…",
+  "menuCount": "定时任务…（{{count}}）",
+  "title": "定时任务 · {{title}}",
+  "description": "到点自动把一句话发进这个标签。标签关闭时停下，重新打开后恢复。",
+  "descriptionShell": "到点自动在这个标签里执行一条命令。标签关闭时停下，重新打开后恢复。",
+  "add": "添加定时",
+  "back": "返回列表",
+  "create": "添加",
+  "limit": "一个标签最多 {{max}} 条定时",
+  "none": "还没有定时任务。",
+  "queued": "排队中，标签空闲后发送",
+  "runRequested": "即将执行",
+  "name": "名称（可选）",
+  "namePlaceholder": "不填就显示内容",
+  "pane": "发到哪一格",
+  "paneOption": "第 {{index}} 格 · {{kind}}",
+  "paneMissing": "指定的那一格已关闭，到点不会发送",
+  "shell": "命令行",
+  "prompt": "发送的内容",
+  "promptPlaceholder": "例如：继续检查 CI，有失败就修",
+  "command": "要执行的命令",
+  "commandPlaceholder": "例如：git fetch --all",
+  "toasts": {
+    "saved": "定时已保存",
+    "requested": "已安排，几秒内执行"
+  },
+  "runStatus": {
+    "pending": "执行中",
+    "sent": "已发送",
+    "queued": "排队中",
+    "skipped_busy": "标签在忙，跳过",
+    "missed": "错过",
+    "failed": "失败"
+  },
+  "indicator": "{{count}} 个定时任务 · 下次 {{time}}",
+  "indicatorNoTime": "{{count}} 个定时任务",
+  "closeTitle": "{{count}} 个定时任务会停下：",
+  "closeHint": "关闭标签后这些定时停止触发，重新打开这个标签会恢复。",
+  "layoutHint": "删除布局后这些定时停止触发，而且不能用「恢复已关闭标签」找回。",
+  "closeDescription": "这个标签上还有定时任务。",
+  "errors": {
+    "tabNotOpen": "标签没有打开",
+    "terminalNotRunning": "终端会话没有在运行",
+    "chatNotRunning": "对话没有在运行，请先打开它",
+    "chatSetupFailed": "对话启动配置失败",
+    "paneClosed": "指定的那一格已关闭"
+  }
+}

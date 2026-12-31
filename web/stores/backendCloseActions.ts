@@ -6,6 +6,7 @@
 // 保留其余格子，removeTabsInternal 的整 tab 口径覆盖不了。
 import { current } from "immer";
 import { commitResourceDestroy, sweepOwnerState } from "@/lib/tabLifecycle/destroyPipeline";
+import { noteTabsClosed } from "@/lib/tabLifecycle/tabScheduleLifecycle";
 import type { Tab } from "@/types";
 import type { CloseTabBySessionIdResult, PanesDraft } from "./panesStoreTypes";
 import { assignTreeAndConvergeActive, closeTabInTree, collectPanels } from "@/lib/paneTree";
@@ -26,6 +27,7 @@ export function createBackendCloseActions(
     // 独有的语义，removeTabsInternal 的整 tab 口径覆盖不了，故保留自有实现。
     let closed = 0;
     const doomedTabs: Tab[] = [];
+    const remainingIds = new Set<string>();
     set((state) => {
       // 不用 eachLayoutTree：它跳过星标布局，而星标布局里的标签同样是真实 PTY 镜像，
       // 后端 kill 后必须一并关掉，否则星标布局里的标签永远关不掉。
@@ -66,12 +68,18 @@ export function createBackendCloseActions(
           break;
         }
       }
+      if (doomedTabs.length === 0) return;
+      for (const layout of state.layouts) {
+        const tree = layout.id === state.currentLayoutId ? state.rootPane : layout.rootPane;
+        if (tree) for (const panel of collectPanels(tree)) for (const tab of panel.tabs) remainingIds.add(tab.id);
+      }
     });
     // 附属清理走登记表的 onClosed（清 status 条目 / contextUsage / 关弹窗），
     // 但**不 kill**——PTY 已死。tab 快照在树操作前抓好，摘完就取不到了。
     if (doomedTabs.length > 0) {
       void commitResourceDestroy(doomedTabs, "backend-close", {});
       sweepOwnerState(doomedTabs.map((tab) => tab.id));
+      noteTabsClosed(doomedTabs.map((tab) => tab.id).filter((id) => !remainingIds.has(id)));
     }
     return { closed };
   },
