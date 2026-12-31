@@ -63,6 +63,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "Kiro CLI (curl -fsSL https://cli.kiro.dev/install | bash; kiro-cli login)",
         env: &[],
         registry_id: Some("kiro"),
+        executable_env: None,
     }),
 };
 

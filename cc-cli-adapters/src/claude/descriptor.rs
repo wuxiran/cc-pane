@@ -115,5 +115,6 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "npm (npx) + logged-in Claude Code",
         env: &[],
         registry_id: Some("claude-acp"),
+        executable_env: Some("CLAUDE_CODE_EXECUTABLE"),
     }),
 };

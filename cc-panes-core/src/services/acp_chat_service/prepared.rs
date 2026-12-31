@@ -6,7 +6,7 @@ use crate::{
     events::NoopEmitter,
     models::{orchestrator_settings::BackgroundSettings, settings::AppSettings},
     services::{
-        acp_engine::{ccpanes_mcp_servers, claude_executable_env, CLAUDE_ACP_PACKAGE},
+        acp_engine::{ccpanes_mcp_servers, cli_executable_env, CLAUDE_ACP_PACKAGE},
         dsh_service::{resolve_dsh_command, DshCommand},
         DshService,
     },
@@ -59,7 +59,7 @@ impl PreparedEngine {
                         settings
                             .cli_launchers
                             .command_for("claude")
-                            .and_then(claude_executable_env),
+                            .and_then(|command| cli_executable_env(id, command)),
                     );
                     adapter
                 })

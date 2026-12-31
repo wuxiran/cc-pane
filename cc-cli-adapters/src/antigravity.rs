@@ -489,6 +489,7 @@ pub(crate) const DESCRIPTOR: CliDescriptor = CliDescriptor {
         requirement: "Antigravity CLI (native ACP, signed in)",
         env: &[],
         registry_id: Some("antigravity-acp"),
+        executable_env: None,
     }),
 };
 
