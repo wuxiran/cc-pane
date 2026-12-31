@@ -477,3 +477,48 @@ fn local_desktop_tool_bodies_never_touch_orchestration_tables() {
         }
     }
 }
+
+#[tokio::test]
+async fn registered_read_only_leader_is_checked_before_ui_forwarding() {
+    let mut app = app();
+    let host = Arc::new(RecordingUiTools::default());
+    app.state.ui_tools = host.clone();
+    app.state
+        .launch_history_service
+        .add_with_pty_session(
+            "readonly-launch",
+            "p",
+            "/p",
+            "leader-pty",
+            "claude",
+            "local",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    app.state.task_binding_service.register_plan_leader(serde_json::from_value(json!({
+        "sessionId":"leader-pty","projectPath":"/p","planPath":"/p/plan.md","metadata":{"readOnly":true}
+    })).unwrap()).unwrap();
+    let router = rest_router(app.state.clone());
+    let path = "/mcp-full?launchId=readonly-launch";
+    let session = mcp_session(&router, path).await;
+    let response = mcp_call(
+        &router,
+        path,
+        &session,
+        "create_bot",
+        json!({"name":"n","engineId":"claude"}),
+    )
+    .await;
+    assert_eq!(response["result"]["isError"], true);
+    assert!(result_text(&response).contains("只读 leader"));
+    assert!(host.calls().is_empty());
+}
