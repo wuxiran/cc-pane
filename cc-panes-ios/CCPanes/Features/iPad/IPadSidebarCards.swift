@@ -112,7 +112,7 @@ struct ProjectAvatarView: View {
     }
 }
 
-/// 会话卡（两行）：项目头像 · 项目名 … 置顶 · ×N · 状态 · 相对时间 / 会话标题 … 用过的引擎。
+/// 会话卡：项目头像 · 项目名 … 置顶 · ×N · 状态 · 相对时间 / 会话标题 … 用过的引擎 / 你最后说的话（有才显示）。
 struct SidebarSessionCard: View {
     let row: SidebarRow
     var status: SidebarStatusGlyph?
@@ -151,6 +151,9 @@ struct SidebarSessionCard: View {
                     }
                 }
             }
+            if let prompt = row.lastPrompt {
+                Text(prompt).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -164,7 +167,7 @@ struct SidebarSessionCard: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: SidebarStyle.rowRadius, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([row.title, row.projectName, status?.label ?? "",
+        .accessibilityLabel([row.title, row.lastPrompt ?? "", row.projectName, status?.label ?? "",
                              schedules > 0 ? "\(schedules) 条定时任务" : ""].filter { !$0.isEmpty }
             .joined(separator: " · "))
         .accessibilityAddTraits(active ? .isSelected : [])

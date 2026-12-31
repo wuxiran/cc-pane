@@ -821,7 +821,7 @@ private fun Footer(text: String) {
     )
 }
 
-/** 一条会话：状态点 + 标题 + 状态词；第二行最近进展；第三行位置 · CLI · 时间。还在跑的长按出菜单（定时任务）。 */
+/** 一条会话：状态点 + 标题 + 状态词；第二行你最后说的话（没有就是最近进展）；第三行位置 · CLI · 时间。还在跑的长按出菜单（定时任务）。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionRowView(
@@ -869,9 +869,9 @@ private fun SessionRowView(
                 Text(WorkspaceHome.statusText(row), color = phase?.color ?: DK.colors.secondary, style = IosText.footnote)
             }
         }
-        if (row.summary.isNotEmpty()) {
+        if (row.subtitle.isNotEmpty()) {
             Text(
-                row.summary, color = DK.colors.secondary, style = IosText.footnote, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                row.subtitle, color = DK.colors.secondary, style = IosText.footnote, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 16.dp),
             )
         }

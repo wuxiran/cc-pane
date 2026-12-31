@@ -1,4 +1,6 @@
 use crate::repository::{HistoryRepository, LaunchRecord, SessionStartedUpsertResult};
+use crate::services::cli_sessions::last_prompt::{is_app_message, truncate_prompt};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const MAX_MODEL_ID_CHARS: usize = 256;
@@ -387,8 +389,26 @@ impl LaunchHistoryService {
         pty_session_id: &str,
         last_prompt: &str,
     ) -> Result<Option<i64>, String> {
+        // worker 上报等由 CC-Panes 代发的消息不覆盖用户最后说的话。
+        if is_app_message(last_prompt) {
+            return Ok(None);
+        }
         self.repo
             .update_last_prompt_by_pty_session_id(pty_session_id, last_prompt)
+    }
+
+    /// 一批会话各自「用户最后说的话」，一次查完；没有记录的不在表里。
+    pub fn last_prompts_by_pty_session_ids(
+        &self,
+        pty_session_ids: &[String],
+    ) -> Result<HashMap<String, String>, String> {
+        let rows = self.repo.last_prompts_by_pty_session_ids(pty_session_ids)?;
+        Ok(rows
+            .into_iter()
+            // 旧版本可能已经把代发的消息存进来了。
+            .filter(|(_, prompt)| !prompt.trim().is_empty() && !is_app_message(prompt))
+            .map(|(id, prompt)| (id, truncate_prompt(prompt.trim())))
+            .collect())
     }
 
     /// 更新已有会话记录的时间戳，返回记录 ID（不存在则返回 None）

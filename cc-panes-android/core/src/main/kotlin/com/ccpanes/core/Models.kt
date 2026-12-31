@@ -40,6 +40,8 @@ data class SessionInfo(
     val currentToolName: String? = null,
     val currentToolSummary: String? = null,
     val runtimeKind: String? = null,
+    /** 用户最后发给它的一句话（旧版电脑端没有）。 */
+    val lastPrompt: String? = null,
 ) {
     val id: String get() = sessionId
     val exited: Boolean get() = exitCode != null || status == "exited"

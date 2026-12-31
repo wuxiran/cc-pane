@@ -2,6 +2,7 @@ package com.ccpanes.android.workspace
 
 import com.ccpanes.android.mirror.cliDisplayName
 import com.ccpanes.core.CliTool
+import com.ccpanes.core.LastPrompt
 import com.ccpanes.core.LaunchRecord
 import com.ccpanes.core.LocalizedStandardOrder
 import com.ccpanes.core.MirrorCard
@@ -41,6 +42,9 @@ data class SessionRow(
             val first = readableSessionLine(entry.firstPrompt)
             return if (first == title) "" else first
         }
+
+    /** 副标题：还在跑的会话优先显示你最后说的话。 */
+    val subtitle: String get() = LastPrompt.line(live?.info?.lastPrompt, title) ?: summary
 
     /** 能直接续接的 CLI（启动接口只认 claude / codex）。 */
     val resumableTool: CliTool? get() = CliTool.of(entry.cliTool)?.takeIf { it != CliTool.None }
@@ -141,7 +145,7 @@ object WorkspaceHome {
     /** query 已经过 [normalizedQuery]；空串匹配一切。 */
     fun matches(row: SessionRow, query: String): Boolean =
         query.isEmpty() || contains(row.title, query) || contains(row.entry.lastSummary, query) ||
-            contains(row.entry.firstPrompt, query) || contains(row.place, query)
+            contains(row.entry.firstPrompt, query) || contains(row.live?.info?.lastPrompt, query) || contains(row.place, query)
 
     fun matches(project: WorkspaceProject, query: String): Boolean =
         query.isEmpty() || contains(project.displayName, query) || contains(project.path, query)

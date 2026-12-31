@@ -61,6 +61,9 @@ data class MirrorCard(
 
     /** 去掉 CLI 后缀的标题。 */
     val displayTitle: String get() = cleanSessionTitle(title)
+
+    /** 副标题「你：…」（终端和 Agent 对话都放在 `info.lastPrompt`）。 */
+    val lastPromptLine: String? get() = LastPrompt.line(info.lastPrompt, displayTitle)
 }
 
 data class MirrorGroup(
@@ -240,7 +243,7 @@ private fun agentChatCard(card: SessionCard, summary: AcpChatSummary?, listed: B
     val cwd = nonEmpty(card.projectPath) ?: summary?.cwd
     return MirrorCard(
         sessionId = card.sessionId, title = title,
-        info = chatSessionInfo(chat, summary?.updatedAt),
+        info = chatSessionInfo(chat, summary?.updatedAt).copy(lastPrompt = summary?.lastPrompt),
         projectName = cwd?.let(::pathBasename), cliTool = chat.engineId,
         paneOrdinal = card.paneOrdinal, isActiveLeaf = card.isActiveLeaf,
         projectPath = cwd, chat = chat, tab = card.tab,

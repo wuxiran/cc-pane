@@ -62,8 +62,8 @@ final class SidebarTreeTests: XCTestCase {
         ]}}]}}
         """)
         let running = [
-            SessionInfo(sessionId: "s1", status: "idle", lastOutputAt: 1_000),
-            SessionInfo(sessionId: "s2", status: "waitingInput", lastOutputAt: 2_000),
+            SessionInfo(sessionId: "s1", status: "idle", lastOutputAt: 1_000, lastPrompt: "另一格"),
+            SessionInfo(sessionId: "s2", status: "waitingInput", lastOutputAt: 2_000, lastPrompt: "接着\n改"),
             SessionInfo(sessionId: "s3", status: "thinking", lastOutputAt: 500),
             SessionInfo(sessionId: "s4", status: "idle"),
         ]
@@ -79,6 +79,7 @@ final class SidebarTreeTests: XCTestCase {
         XCTAssertEqual(alpha.sessionCount, 2)
         XCTAssertEqual(alpha.status, .waitingInput, "取各 leaf 中最严重的")
         XCTAssertEqual(alpha.primary.targetId, "s2", "点按打开聚焦的 leaf")
+        XCTAssertEqual(alpha.lastPrompt, "你：接着 改", "跟着点按会打开的那一格")
         XCTAssertEqual(alpha.engines, ["codex", "claude"], "最近输出的引擎在右")
         XCTAssertEqual(alpha.title, "修一下重连退避", "提炼标题为空时用首条提问")
         XCTAssertEqual(alpha.resumeId, "r1")
@@ -86,6 +87,7 @@ final class SidebarTreeTests: XCTestCase {
 
         let beta = try XCTUnwrap(tree.nodes.first { $0.id == "b" }?.rows.first)
         XCTAssertEqual(beta.title, "手动名")
+        XCTAssertNil(beta.lastPrompt)
         XCTAssertTrue(beta.pinned)
         XCTAssertEqual(beta.status, .thinking)
     }

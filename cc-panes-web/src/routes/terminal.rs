@@ -626,10 +626,20 @@ pub async fn prepare_claude_relaunch(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
+/// `GET /api/sessions` 的一行：会话状态 + 用户最后说的一句话（手机列表的副标题；没有就省略）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListItem {
+    #[serde(flatten)]
+    pub status: SessionStatusInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<String>,
+}
+
 /// GET /api/sessions — list all active sessions
 pub async fn list_sessions(
     State(state): State<AppState>,
-) -> Result<Json<Vec<SessionStatusInfo>>, (StatusCode, String)> {
+) -> Result<Json<Vec<SessionListItem>>, (StatusCode, String)> {
     let statuses = state.terminal_backend.get_all_status().map_err(|e| {
         tracing::error!(error = %e, "Failed to get sessions");
         (
@@ -638,7 +648,33 @@ pub async fn list_sessions(
         )
     })?;
 
-    Ok(Json(statuses))
+    let ids: Vec<String> = statuses.iter().map(|s| s.session_id.clone()).collect();
+    let mut prompts = session_last_prompts(&state, ids).await;
+    Ok(Json(
+        statuses
+            .into_iter()
+            .map(|status| SessionListItem {
+                last_prompt: prompts.remove(&status.session_id),
+                status,
+            })
+            .collect(),
+    ))
+}
+
+/// 读不到只是少一行副标题，不影响会话列表。
+async fn session_last_prompts(state: &AppState, ids: Vec<String>) -> HashMap<String, String> {
+    let history = state.launch_history_service.clone();
+    match tokio::task::spawn_blocking(move || history.last_prompts_by_pty_session_ids(&ids)).await {
+        Ok(Ok(prompts)) => prompts,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Failed to read last prompts of sessions");
+            HashMap::new()
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Reading last prompts of sessions panicked");
+            HashMap::new()
+        }
+    }
 }
 
 #[derive(Deserialize)]

@@ -773,6 +773,8 @@ async fn steering_reaches_the_running_turn_and_never_loses_a_declined_message() 
         .collect();
     assert!(accepted.contains(&json!("id-also this")));
     assert!(!accepted.contains(&json!("id-refuse")));
+    let rows = serde_json::to_value(f.service.list_live_chats().await).unwrap();
+    assert_eq!(rows[0]["lastPrompt"], "also this", "only what was accepted");
     let trace = std::fs::read_to_string(f.cwd.join("rpc-trace.jsonl")).unwrap();
     let steers: Vec<Value> = trace
         .lines()

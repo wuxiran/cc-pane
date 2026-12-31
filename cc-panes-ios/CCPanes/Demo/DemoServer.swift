@@ -172,6 +172,7 @@ final class DemoServer: @unchecked Sendable {
             var item: [String: Any] = ["sessionId": s.id, "status": s.status,
                                        "lastOutputAt": stamp(Double(s.agoSeconds)), "updatedAt": stamp(Double(s.agoSeconds))]
             if let tool = s.toolName { item["currentToolName"] = tool }
+            if let prompt = s.lastPrompt { item["lastPrompt"] = prompt }
             return item
         }
         list += created.filter { !killed.contains($0.id) }.map { c in

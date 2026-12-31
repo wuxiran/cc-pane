@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
+use super::last_prompt::LastPrompt;
+
 /// docs/112 建议值：4000 条 / 8 MB。
 pub const DEFAULT_MAX_EVENTS: usize = 4000;
 pub const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -201,6 +203,7 @@ struct ChatLog {
     closed: bool,
     prompt_ids: VecDeque<String>,
     prompt_id_set: HashSet<String>,
+    last_prompt: LastPrompt,
 }
 
 impl ChatLog {
@@ -213,6 +216,7 @@ impl ChatLog {
             closed: false,
             prompt_ids: VecDeque::new(),
             prompt_id_set: HashSet::new(),
+            last_prompt: LastPrompt::default(),
         }
     }
 
@@ -317,6 +321,7 @@ impl AcpEventHub {
                     }
                 }
             }
+            log.last_prompt.observe(kind, payload);
             let event = log.ring.push(kind, payload.clone());
             log.updated_at = now;
             let mut became_closed = false;
@@ -373,6 +378,13 @@ impl AcpEventHub {
             last_seq: log.ring.last_seq(),
             updated_at: log.updated_at,
         })
+    }
+
+    /// 用户在这个 chat 里最后说的一句话（不受事件环裁剪影响）。
+    pub fn last_prompt(&self, chat_id: &str) -> Option<String> {
+        let log = self.get(chat_id)?;
+        let log = lock_log(&log);
+        log.last_prompt.text().map(str::to_string)
     }
 
     /// 当前在读这个 chat 实时流的订阅者数（WS 连接）。

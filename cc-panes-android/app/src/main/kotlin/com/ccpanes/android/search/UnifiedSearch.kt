@@ -115,7 +115,7 @@ object UnifiedSearch {
         for (computer in corpus.computers) {
             val tag = computer.tag
             for (chat in computer.chats) {
-                score(tokens, chat.displayTitle, listOf(chat.cwd, chat.engineId, tag.name))
+                score(tokens, chat.displayTitle, listOf(chat.cwd, chat.engineId, chat.lastPrompt, tag.name))
                     ?.let { chatHits += it to Hit.Chat(chat, tag) }
             }
             val live = computer.chats.mapNotNull { it.acpSessionId }.toSet()
@@ -138,7 +138,7 @@ object UnifiedSearch {
                     if (card.isAgentChat && card.sessionId in liveChatIds) continue
                     score(
                         tokens, card.displayTitle,
-                        listOf(card.projectName, card.cliTool, card.projectPath, group.title, tag.name),
+                        listOf(card.projectName, card.cliTool, card.projectPath, card.info.lastPrompt, group.title, tag.name),
                     )?.let { terminalHits += it to Hit.Terminal(card, group.title, tag) }
                 }
             }

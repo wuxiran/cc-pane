@@ -55,7 +55,7 @@ iPhone / 其他电脑 ──REST/WS──▶ cc-panes-web (/api/acp/*, /ws/acp/{
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/acp/engines` | `[{id,label,available,requirement}]` |
-| GET | `/api/acp/chats` | `[{chatId,engineId,cwd,title?,acpSessionId?,status,lastSeq,origin,pendingPermissions,pendingQuestions,botId?,updatedAt}]`；`pendingPermissions` 只数审批、`pendingQuestions` 只数待回答的提问，两者不重叠；`status` = snapshot phase（starting/ready/generating/exited/failed）；`origin` ∈ desktop/mobile/bot |
+| GET | `/api/acp/chats` | `[{chatId,engineId,cwd,title?,acpSessionId?,status,lastSeq,origin,pendingPermissions,pendingQuestions,botId?,updatedAt,lastPrompt?}]`；`lastPrompt` = 用户最后说的一句话（最多 200 字，不知道就省略；`GET /api/sessions` 的每行也有）；`pendingPermissions` 只数审批、`pendingQuestions` 只数待回答的提问，两者不重叠；`status` = snapshot phase（starting/ready/generating/exited/failed）；`origin` ∈ desktop/mobile/bot |
 | GET | `/api/acp/history` | 同 `list_acp_chat_history` |
 | POST | `/api/acp/chats` | `{engineId,cwd,resumeAcpSessionId?,autoApproveKinds?,launchProfileId?}`（`launchProfileId`：运行配置，只在桌面端开着时可用；空串 = 明确用系统默认，缺省 = 续接沿用原配置） → `{snapshot,lastSeq}`；chatId = `mobile-<uuid>`；cwd 必须是已存在目录 |
 | GET | `/api/acp/chats/{id}` | `{snapshot,lastSeq}`（**嵌套形状**） |

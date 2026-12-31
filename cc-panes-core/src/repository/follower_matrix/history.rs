@@ -158,6 +158,11 @@ fn exercise(side: &Side) -> Vec<String> {
         repo.touch_by_session_id("resume-plain").unwrap() == Some(plain)
     ));
 
+    log.push(format!(
+        "last_prompts {:?}",
+        repo.last_prompts_by_pty_session_ids(&["pty-a".to_string(), "ghost".to_string()])
+            .unwrap()
+    ));
     let record = repo.find_by_pty_session_id("pty-a").unwrap().unwrap();
     assert_eq!(
         record.last_prompt.as_deref(),

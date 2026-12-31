@@ -5,6 +5,7 @@ use chrono::Utc;
 use rusqlite::OptionalExtension;
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::error;
 
@@ -1031,6 +1032,36 @@ impl HistoryRepository {
                     e.to_string()
                 })?;
             Ok(Some(id))
+        })
+    }
+
+    /// 一批 PTY 会话的 last_prompt，一条 SQL 查完；没有的不返回。同一 PTY 有多条记录时取最近启动的。
+    pub fn last_prompts_by_pty_session_ids(
+        &self,
+        pty_session_ids: &[String],
+    ) -> Result<HashMap<String, String>, String> {
+        if pty_session_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = vec!["?"; pty_session_ids.len()].join(",");
+        self.db.read(|conn| {
+            let query = || {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT pty_session_id, last_prompt
+                     FROM launch_history
+                     WHERE pty_session_id IN ({placeholders}) AND last_prompt IS NOT NULL
+                     ORDER BY launched_at ASC"
+                ))?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(pty_session_ids), |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?;
+                rows.collect::<rusqlite::Result<HashMap<String, String>>>()
+            };
+            query().map_err(|e| {
+                error!(table = "launch_history", err = %e, "SQL last_prompts_by_pty_session_ids failed");
+                e.to_string()
+            })
         })
     }
 

@@ -202,4 +202,14 @@ class WorkspaceHomeTests {
     }
 
     // endregion
+
+    @Test
+    fun liveRowShowsAndFindsWhatYouSaidLast() {
+        val item = entry("r", "/w/a", title = "标题", summary = "改了三个文件")
+        val live = MirrorCard("pty", "pty", SessionInfo("pty", "active", lastPrompt = "登录\n加限流"))
+        val row = SessionRow("c", item, item.displayTitle, live)
+        assertEquals("你：登录 加限流", row.subtitle)
+        assertTrue(WorkspaceHome.matches(row, "限流"))
+        assertEquals("改了三个文件", row(item).subtitle, "已结束或旧版电脑端：照旧显示最近进展")
+    }
 }

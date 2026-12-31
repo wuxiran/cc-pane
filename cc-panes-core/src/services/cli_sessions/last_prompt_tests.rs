@@ -11,6 +11,20 @@ fn should_skip_prompt_filters_interrupted_plan_and_short_text() {
 }
 
 #[test]
+fn app_messages_are_told_apart_from_the_user() {
+    for text in [
+        "[worker-report] id=1 status=completed",
+        "  [worker-alert] id=1",
+        "[leader-directive] go on",
+        "[来自 api-server] 接口好了",
+        "[CC-Panes 通知] 未送达",
+    ] {
+        assert!(is_app_message(text), "{text}");
+    }
+    assert!(!is_app_message("看一下 [worker-report] 是什么"));
+}
+
+#[test]
 fn truncate_prompt_counts_chars_not_bytes() {
     let long_ascii = "a".repeat(250);
     assert_eq!(truncate_prompt(&long_ascii).chars().count(), 200);

@@ -27,6 +27,8 @@ struct AcpChatSummary: Decodable, Identifiable, Sendable, Hashable {
     var pendingQuestions: Int?
     /// Bot 对话（`chatId = bot-{id}`）对应的 Bot id。
     var botId: String?
+    /// 用户最后发的一句话（旧版电脑端没有）。
+    var lastPrompt: String?
 
     var id: String { chatId }
     var isMobile: Bool { origin == "mobile" }
@@ -37,6 +39,8 @@ struct AcpChatSummary: Decodable, Identifiable, Sendable, Hashable {
         if let title, !title.isEmpty { return title }
         return cwd.map(pathBasename) ?? chatId
     }
+    /// 副标题「你：…」。
+    var lastPromptLine: String? { LastPrompt.line(lastPrompt, title: displayTitle) }
 }
 
 /// GET /api/acp/history 元素（list_acp_chat_history）。时间为 Unix 毫秒。

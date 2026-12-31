@@ -7,6 +7,7 @@
 ## 0.14.1 - Unreleased
 
 ### Added
+- Tabs show the last message you sent in that session in small text under the title, for terminals and Agent chats.
 - If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
 - Notifications can be muted: notification cards and the notification panel both have a Mute button, from 15 minutes to 2 hours or any number of minutes you enter. While muted there are no popups or sounds, and alerts still go to the history. It is the same switch as the tray's pause menu.
 - Schedules on a terminal tab or an Agent Chat: right-click the tab and choose "Schedules…" to send its agent a message at set times, or to run a command if it is a plain shell. Run them at an interval, daily, weekly, monthly, once or by cron; choose whether to skip or queue when the tab is busy; pause them or run them now. Tabs with schedules show a clock, and hovering over it shows the next run. Closing such a tab lists its schedules first. They stop when the tab closes and resume if you reopen it. CC-Panes has to be running for them to fire.
@@ -30,6 +31,7 @@
 - On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
 - The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
 - Phone: the home screen is now one Sessions list with terminals, Agent Chats and history, grouped into needs you, teams, finished, active and recent. A session that dispatches work (the leader) has a crown and a fixed place under Teams with its workers folded beneath it, and the crown button in a worker's terminal takes you back to the leader. Contacts and settings moved to Me, and desktop layouts became a filter.
+- Phone: session lists show the last message you sent to each session under its title, and search finds it. Titles stay as they are. Works for Claude, Codex and Grok terminals and for Agent Chats; other sessions keep their previous subtitle. Requires this version on the computer.
 - Phone: "All history" now lists Agent Chats along with terminal sessions, and its filter can show only one or the other. Open sessions have the same swipe and long-press actions as the Sessions page, plus Favorite; swipe left on an ended session to resume it.
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 

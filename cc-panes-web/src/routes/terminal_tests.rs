@@ -1344,6 +1344,28 @@ fn seed_launch(state: &AppState, launch_id: &str) {
         .expect("seed launch history");
 }
 
+#[tokio::test]
+async fn session_list_carries_the_last_prompt_when_known() {
+    let state = test_state(Arc::new(MockTerminalBackend::default()));
+    let Json(rows) = list_sessions(State(state.clone())).await.expect("list");
+    let wire = serde_json::to_value(&rows).unwrap();
+    assert_eq!(wire[0]["sessionId"], "session-1");
+    assert_eq!(wire[0]["status"], "idle");
+    assert!(wire[0].get("lastPrompt").is_none(), "omitted when unknown");
+
+    seed_launch(&state, "launch-1");
+    let history = &state.launch_history_service;
+    history
+        .bind_pty_session("launch-1", "session-1", "claude", None, None, None)
+        .expect("bind");
+    history
+        .update_last_prompt_by_pty_session_id("session-1", "修登录")
+        .expect("store");
+    let Json(rows) = list_sessions(State(state)).await.expect("list");
+    let wire = serde_json::to_value(&rows).unwrap();
+    assert_eq!(wire[0]["lastPrompt"], "修登录");
+}
+
 fn resume_request(launch_id: &str, force_new: bool) -> CreateSessionRequest {
     CreateSessionRequest {
         core: PartialCreateSessionRequest {

@@ -203,4 +203,21 @@ class UnifiedSearchTests {
             hit.destination,
         )
     }
+
+    @Test
+    fun testSearchFindsTheLastPrompt() {
+        val terminal = card("s1", "api").let { it.copy(info = it.info.copy(lastPrompt = "登录加限流")) }
+        val corpus = UnifiedSearch.Corpus(
+            computers = listOf(
+                UnifiedSearch.Computer(
+                    tag = mac, chats = listOf(chat("c1", "对话").copy(lastPrompt = "修登录")),
+                    mirror = listOf(layout("布局1", terminal)),
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(UnifiedSearch.Kind.Chats, UnifiedSearch.Kind.Terminals),
+            UnifiedSearch.results("登录", corpus).map { it.kind },
+        )
+    }
 }
