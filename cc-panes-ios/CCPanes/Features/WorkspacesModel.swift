@@ -10,6 +10,8 @@ final class WorkspacesModel {
     /// 会话索引（标题 / 最近进展 / 最后活动时间）：工作区首页「继续」与「全部历史」的数据。
     /// 旧版电脑端没有这个接口时保持为空，页面只是不显示这两块。
     private(set) var index: [SessionIndexEntry] = []
+    /// 电脑上的运行配置：会话行标出它是用哪份配置（哪个环境）跑的。
+    private(set) var profiles: [LaunchProfileOption] = []
     private(set) var loaded = false
     private(set) var error: String?
     /// 最近一轮拉取的结果（连接健康度信号）。
@@ -38,6 +40,7 @@ final class WorkspacesModel {
         async let list = api.workspaces()
         async let records = api.launchHistory(limit: 100)
         async let entries = api.sessionIndex(limit: 200)
+        async let options = api.launchProfiles()
         do {
             workspaces = Self.sorted(try await list)
             error = nil
@@ -48,6 +51,7 @@ final class WorkspacesModel {
         }
         history = (try? await records) ?? history
         index = (try? await entries) ?? index
+        profiles = (try? await options) ?? profiles
         loaded = true
     }
 

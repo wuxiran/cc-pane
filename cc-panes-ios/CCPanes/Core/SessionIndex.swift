@@ -13,6 +13,8 @@ struct SessionIndexEntry: Decodable, Sendable, Equatable {
     var mtimeMs: Int64
     /// 对话记录文件在电脑上的位置。
     var filePath: String? = nil
+    /// 对话存在哪个登录账号的目录里；默认登录为 nil。
+    var providerAccountName: String? = nil
 
     /// Claude 的子任务记录（`agent-…`）不是会话，续接必然失败，不列给用户。
     var isResumable: Bool { !(cliTool.lowercased() == "claude" && sessionId.hasPrefix("agent-")) }
@@ -33,7 +35,7 @@ struct SessionIndexEntry: Decodable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionId, cliTool, cwd, projectName, workspaceName, firstPrompt, title, lastSummary, mtimeMs, filePath
+        case sessionId, cliTool, cwd, projectName, workspaceName, firstPrompt, title, lastSummary, mtimeMs, filePath, providerAccountName
     }
 
     init(from decoder: Decoder) throws {
@@ -48,6 +50,7 @@ struct SessionIndexEntry: Decodable, Sendable, Equatable {
         lastSummary = (try? c.decodeIfPresent(String.self, forKey: .lastSummary)) ?? ""
         mtimeMs = ((try? c.decodeIfPresent(Int64.self, forKey: .mtimeMs)) ?? nil) ?? 0
         filePath = try? c.decodeIfPresent(String.self, forKey: .filePath)
+        providerAccountName = try? c.decodeIfPresent(String.self, forKey: .providerAccountName)
     }
 
     /// 会话标题：CLI 自带标题 > 首条输入第一行 > 最近进展第一行；都读不出为空串。
