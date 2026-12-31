@@ -504,7 +504,8 @@ impl RemoteProcess {
     }
 
     /// 先礼后兵；退出码 0 = 已经没有了。sshd 会给每条命令单独的会话，进程组就是这条命令；
-    /// 万一组长是 sshd 自己，只结束命令本身。
+    /// 万一组长是 sshd 自己，只结束命令本身。信号写成 `kill -TERM "$t"`：BusyBox 不认
+    /// `-s SIG --`（照样报错返回非零，于是还活着也被当成没有了），dash 不认 `-s SIG -组号`。
     fn kill_script(&self, windows: bool) -> String {
         let pid = self.pid;
         if windows {
@@ -520,9 +521,9 @@ $global:LASTEXITCODE=[int][bool](Get-Process -Id {pid} -EA SilentlyContinue)"
             None => format!("t={pid}; pkill -TERM -P {pid} 2>/dev/null"),
         };
         format!(
-            "{target}\nkill -s TERM -- \"$t\" 2>/dev/null\ni=0\n\
-while kill -s 0 -- \"$t\" 2>/dev/null; do\n\
-i=$((i+1)); [ $i -eq 20 ] && kill -s KILL -- \"$t\" 2>/dev/null; [ $i -ge 30 ] && exit 1\n\
+            "{target}\nkill -TERM \"$t\" 2>/dev/null\ni=0\n\
+while kill -0 \"$t\" 2>/dev/null; do\n\
+i=$((i+1)); [ $i -eq 20 ] && kill -KILL \"$t\" 2>/dev/null; [ $i -ge 30 ] && exit 1\n\
 sleep 0.1 2>/dev/null || sleep 1\ndone\nexit 0"
         )
     }
