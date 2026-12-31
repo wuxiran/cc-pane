@@ -11,6 +11,7 @@ import {
   defaultWorktreeBranch,
   isDraftLocalEnvironment,
   resolveDraftProjectPath,
+  resolveDraftLocalCwd,
   worktreeNameFromBranch,
   YOLO_INHERENT_CLI_TOOLS,
 } from "./launcherModel";
@@ -23,6 +24,35 @@ const workspace: Workspace = {
   path: "D:/repos/demo",
   projects: [{ id: "proj-1", path: "D:/repos/demo/app" }],
 };
+
+describe("resolveDraftLocalCwd", () => {
+  const deps = { workspaces: [workspace], machines: [] };
+  it("uses launch cwd, then workspace cwd, then the recent project path", () => {
+    for (const [options, expected] of [
+      [{ path: "/project", workspacePath: "/workspace", launchCwd: "/worktree" }, "/worktree"],
+      [{ path: "/project", workspacePath: "/workspace" }, "/workspace"],
+      [{ path: "/project" }, "/project"],
+    ] as const) {
+      const draft = createDefaultDraft({ source: { kind: "recent", label: "recent", options } });
+      expect(resolveDraftLocalCwd(draft, deps)).toBe(expected);
+    }
+  });
+  it("uses workspace launch semantics and trims manual paths", () => {
+    expect(resolveDraftLocalCwd(createDefaultDraft({
+      source: { kind: "workspace", workspaceId: workspace.id, projectId: "proj-1" },
+    }), deps)).toBe(workspace.path);
+    expect(resolveDraftLocalCwd(createDefaultDraft({ source: { kind: "manual", path: " /repo " } }), deps)).toBe("/repo");
+  });
+  it("omits unset, missing and remote sources", () => {
+    expect(resolveDraftLocalCwd(createDefaultDraft(), deps)).toBeUndefined();
+    expect(resolveDraftLocalCwd(createDefaultDraft({
+      source: { kind: "workspace", workspaceId: "missing", projectId: "missing" },
+    }), deps)).toBeUndefined();
+    expect(resolveDraftLocalCwd(createDefaultDraft({ source: {
+      kind: "recent", label: "remote", options: { path: "/repo", wsl: { remotePath: "/repo" } },
+    } }), deps)).toBeUndefined();
+  });
+});
 
 describe("buildAdapterOptions", () => {
   it("全部缺省时返回 undefined（后端跟随 profile）", () => {

@@ -11,7 +11,7 @@ import type { AgentChatRowIndex } from "./agentChatRows";
 import { engineSequence } from "./sessionCardModel";
 import { severityRank } from "@/lib/statusPresentation";
 import { resolveTerminalContextSelection } from "@/hooks/useFollowActiveTerminalContext";
-import type { Tab, Workspace } from "@/types";
+import type { Tab, TerminalRestoreBlockedReason, Workspace } from "@/types";
 import type { OscProgressBadge, TerminalStatusInfo, TerminalStatusType } from "@/types";
 
 export { severityRank } from "@/lib/statusPresentation";
@@ -191,6 +191,7 @@ export interface TerminalRowWithWorkspace extends WorkspaceTerminalRow {
   sessionIds?: string[];
   /** 派发它的 master 标签（launch 时前端记下的 parentTabId）；没有为 null */
   parentTabId?: string | null;
+  restoreIssue?: { terminalPaneId: string; reason: TerminalRestoreBlockedReason };
 }
 
 /**
@@ -242,7 +243,12 @@ export function collectTerminalRows(
       if (tab.contentType !== "terminal") continue;
       // 全量口径：恢复中（savedSessionId 尚未 attach）的会话也算活 PTY，进列表且计入 ×N
       const sessionIds = collectTerminalSessionIdsWithSaved(tab);
-      if (sessionIds.length === 0) continue;
+      const blockedLeaf = collectTerminalLeaves(tab.terminalRootPane)
+        .find((leaf) => !leaf.sessionId && leaf.restoreBlockedReason);
+      const restoreIssue = blockedLeaf?.restoreBlockedReason
+        ? { terminalPaneId: blockedLeaf.id, reason: blockedLeaf.restoreBlockedReason }
+        : undefined;
+      if (sessionIds.length === 0 && !restoreIssue) continue;
       const workspaceId = resolveWorkspaceId(tab, workspaces);
       const { status, toolName, oscProgress, sessionId } = worstStatus(sessionIds, statusMap);
       const { label, ...naming } = lookupSessionLabel(tab, firstPrompts);
@@ -265,6 +271,7 @@ export function collectTerminalRows(
         projectPath: tab.projectPath?.trim() || null,
         sessionIds,
         parentTabId: tab.parentTabId ?? null,
+        ...(restoreIssue ? { restoreIssue } : {}),
       });
     }
   });
@@ -286,6 +293,7 @@ export function deriveWorkspaceTerminals(
     projectPath: _path,
     sessionIds: _sessions,
     parentTabId: _parent,
+    restoreIssue: _restoreIssue,
     ...row
   } of collectTerminalRows(
     state, workspaces, statusMap, firstPrompts, agentChats,

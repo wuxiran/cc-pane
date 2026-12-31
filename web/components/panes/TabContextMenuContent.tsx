@@ -44,6 +44,7 @@ import TabQuickCommandsMenu from "./TabQuickCommandsMenu";
 import { handleError } from "@/utils/errorHandler";
 import CodexMenuItems from "@/components/agentchat/CodexMenuItems";
 import TabScheduleMenuItem from "@/components/tabSchedules/TabScheduleMenuItem";
+import CompletionMenuItem from "./CompletionMenuItem";
 import { useTabPurityProvider } from "./tabPurity";
 import { findLeaseReadOnlySessionId, requestLeaseReclaim } from "@/hooks/leaseReclaim";
 
@@ -165,6 +166,7 @@ export default function TabContextMenuContent({
         <ContextMenuItem onClick={() => onTogglePin(tab.id)}>
           <Pin /> {tab.pinned ? t("unpinTab") : t("pinTab")}
         </ContextMenuItem>
+        <CompletionMenuItem tabId={tab.id} />
         {forkSource && !forkSource.ssh && (
           <ContextMenuItem onClick={() => setForkOpen(true)}><GitFork /> {t("forkChat")}</ContextMenuItem>
         )}

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalRowWithWorkspace } from "./workspaceTerminals";
 import type { TaskBinding } from "@/types";
 
@@ -39,7 +39,7 @@ vi.mock("@/hooks/useFocusTab", () => ({
 import TaskBoardView from "./TaskBoardView";
 import { useTabAttentionStore } from "@/stores/useTabAttentionStore";
 import { useStatusSinceStore } from "@/stores/useStatusSinceStore";
-import { useDialogStore, useWorkspacesStore } from "@/stores";
+import { useDialogStore, usePanesStore, useWorkspacesStore } from "@/stores";
 
 function row(
   tabId: string,
@@ -70,6 +70,8 @@ function row(
 }
 
 describe("TaskBoardView", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   beforeEach(() => {
     rows.length = 0;
     bindings.length = 0;
@@ -82,6 +84,38 @@ describe("TaskBoardView", () => {
   it("无任务时显示空态", () => {
     render(<TaskBoardView active />);
     expect(screen.getByText("sidebar:taskBoard.empty")).toBeInTheDocument();
+  });
+
+  it("显示恢复受阻原因，点击后选中受阻分屏", () => {
+    rows.push(row("blocked", null, { restoreIssue: {
+      terminalPaneId: "blocked-leaf", reason: "claim-conflict",
+    } }));
+    focusTab.mockReturnValue(true);
+    const activate = vi.spyOn(usePanesStore.getState(), "setActiveTerminalPane").mockImplementation(() => {});
+    render(<TaskBoardView active />);
+
+    expect(screen.getByText("sidebar:taskBoard.kind.blocked")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /title-blocked/ })).toHaveAttribute(
+      "title", expect.stringContaining("panes:restoreBlocked.claim-conflict"),
+    );
+    expect(screen.queryByRole("button", { name: "taskBoard.markViewedFor" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /title-blocked/ }));
+
+    expect(focusTab).toHaveBeenCalledWith("blocked");
+    expect(activate).toHaveBeenCalledWith("blocked", "blocked-leaf");
+  });
+
+  it("标签已消失时不会错误选中分屏", () => {
+    rows.push(row("blocked", null, { restoreIssue: {
+      terminalPaneId: "blocked-leaf", reason: "claim-conflict",
+    } }));
+    focusTab.mockReturnValue(false);
+    const activate = vi.spyOn(usePanesStore.getState(), "setActiveTerminalPane").mockImplementation(() => {});
+    render(<TaskBoardView active />);
+
+    fireEvent.click(screen.getByRole("button", { name: /title-blocked/ }));
+
+    expect(activate).not.toHaveBeenCalled();
   });
 
   it("按三段分组，已结束默认折叠，点击卡片聚焦标签", () => {
@@ -115,6 +149,46 @@ describe("TaskBoardView", () => {
     render(<TaskBoardView active />);
     expect(screen.getByText("sidebar:taskBoard.kind.done")).toBeInTheDocument();
     expect(screen.queryByText("sidebar:taskBoard.settled")).toBeNull();
+  });
+
+  it("点击完成卡片只聚焦会话，显式确认后才移到已结束", () => {
+    rows.push(row("fin", "idle"));
+    useTabAttentionStore.setState({ entries: { fin: { reason: "completed", at: 100 } } });
+    render(<TaskBoardView active />);
+
+    fireEvent.click(screen.getByRole("button", { name: /title-fin/ }));
+    expect(focusTab).toHaveBeenCalledWith("fin");
+    expect(useTabAttentionStore.getState().hasAttention("fin")).toBe(true);
+
+    const acknowledge = screen.getByRole("button", { name: "taskBoard.markViewedFor" });
+    expect(acknowledge.closest("[data-session-card]")).toBeNull();
+    fireEvent.click(acknowledge);
+
+    expect(focusTab).toHaveBeenCalledTimes(1);
+    expect(useTabAttentionStore.getState().hasAttention("fin")).toBe(false);
+    expect(screen.queryByText("sidebar:taskBoard.kind.done")).toBeNull();
+    expect(screen.getByText("sidebar:taskBoard.settled")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /taskBoard\.settled/ }));
+    expect(screen.getByText("title-fin")).toBeInTheDocument();
+  });
+
+  it("确认一个完成项不会清除其他会话的待查看标记", () => {
+    rows.push(row("first", "idle"), row("second", "exited"));
+    useTabAttentionStore.setState({ entries: {
+      first: { reason: "completed", at: 100 },
+      second: { reason: "completed", at: 200 },
+    } });
+    render(<TaskBoardView active />);
+    fireEvent.click(screen.getAllByRole("button", { name: "taskBoard.markViewedFor" })[0]);
+    expect(useTabAttentionStore.getState().hasAttention("first")).toBe(false);
+    expect(useTabAttentionStore.getState().hasAttention("second")).toBe(true);
+  });
+
+  it("出错、等待输入和重新运行的会话没有完成确认按钮", () => {
+    rows.push(row("error", "error"), row("waiting", "waitingInput"), row("run", "thinking"));
+    useTabAttentionStore.setState({ entries: { run: { reason: "completed", at: 100 } } });
+    render(<TaskBoardView active />);
+    expect(screen.queryByRole("button", { name: "taskBoard.markViewedFor" })).toBeNull();
   });
 
   it("worker 折叠在 master 下，等你处理的 worker 把 master 留在等你处理并展开", () => {

@@ -70,7 +70,7 @@ type Parent =
   | { type: "ended"; key: string; title: string | null }
   | { type: "direct" };
 
-const NEEDS_YOU: ReadonlySet<TaskKind> = new Set(["error", "waiting", "done"]);
+const NEEDS_YOU: ReadonlySet<TaskKind> = new Set(["blocked", "error", "waiting", "done"]);
 
 type Section = keyof NestedTaskBoard;
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   collectLayoutAgentChatTabs,
   collectLayoutResumeIds,
+  collectTerminalRows,
   deriveWorkspaceTerminals,
   severityRank,
 } from "./workspaceTerminals";
@@ -62,6 +63,57 @@ describe("deriveWorkspaceTerminals", () => {
     const layouts = [layout("l1", panel([remote]))];
     const grouped = deriveWorkspaceTerminals(slice(layouts, "l1"), [wsAlpha], new Map());
     expect(grouped.get(wsAlpha.id) ?? []).toHaveLength(0);
+  });
+
+  it("没有活会话的恢复阻断标签仍出现在任务数据中", () => {
+    const tab = makeTab({
+      sessionId: null,
+      terminalRootPane: {
+        type: "leaf", id: "blocked-leaf", sessionId: null, restoreBlockedReason: "claim-conflict",
+      },
+    });
+    const state = slice([layout("l1", panel([tab]))], "l1");
+
+    const rows = collectTerminalRows(state, [wsAlpha], new Map());
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      tabId: tab.id,
+      sessionCount: 0,
+      restoreIssue: { terminalPaneId: "blocked-leaf", reason: "claim-conflict" },
+    });
+  });
+
+  it("运行中的分屏不掩盖另一个分屏的恢复阻断", () => {
+    const tab = makeTab({
+      sessionId: "live",
+      terminalRootPane: {
+        type: "split", id: "split", direction: "horizontal", sizes: [50, 50], children: [
+          { type: "leaf", id: "live-leaf", sessionId: "live" },
+          { type: "leaf", id: "blocked-leaf", sessionId: null, restoreBlockedReason: "identity-mismatch" },
+        ],
+      },
+    });
+    const state = slice([layout("l1", panel([tab]))], "l1");
+    const rows = collectTerminalRows(state, [wsAlpha], new Map([
+      ["live", { ...status("thinking"), sessionId: "live" }],
+    ]));
+
+    expect(rows[0]).toMatchObject({
+      status: "thinking",
+      restoreIssue: { terminalPaneId: "blocked-leaf", reason: "identity-mismatch" },
+    });
+  });
+
+  it("已经挂回活会话的分屏不再被旧阻断字段标记", () => {
+    const tab = makeTab({
+      terminalRootPane: {
+        type: "leaf", id: "live-leaf", sessionId: "live", restoreBlockedReason: "claim-conflict",
+      },
+    });
+    const rows = collectTerminalRows(slice([layout("l1", panel([tab]))], "l1"), [wsAlpha], new Map());
+
+    expect(rows[0]?.restoreIssue).toBeUndefined();
   });
 
   it("groups running terminals by workspaceName", () => {
