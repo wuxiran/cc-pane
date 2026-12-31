@@ -7,6 +7,7 @@
 ## 0.14.1 - Unreleased
 
 ### Added
+- Tabs show the last message you sent in that session in small text under the title, for terminals and Agent chats. At the densest tab size it appears only in the tooltip.
 - If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
 - Notifications can be muted: notification cards and the notification panel both have a Mute button, from 15 minutes to 2 hours or any number of minutes you enter. While muted there are no popups or sounds, and alerts still go to the history. It is the same switch as the tray's pause menu.
 - When a CLI has more than one launch profile, its Start button on the new tab page and in empty panes shows which one it uses, and the "⋯" on the button changes it. The choice is remembered and leaves the global default alone.

@@ -13,13 +13,10 @@ import { useNotificationStore } from "@/stores/useNotificationStore";
 import { waitingDetail } from "@/lib/notificationText";
 import type { PaneNode } from "@/types";
 import { pickLayoutBubble, type BubbleTone, type LayoutBubble } from "./layoutPromptBubble";
-import { fetchSessionPrompt, useSessionPromptBridge } from "./useSessionPromptBridge";
+import { ensureSessionPrompt, useSessionPromptBridge } from "./useSessionPromptBridge";
 
 /** 布局条只提醒还在进行的事。 */
 const BUBBLE_TONES: ReadonlySet<BubbleTone> = new Set(["waiting", "running"]);
-
-/** 每个会话只补读一次转录（之后靠新一轮开始时的刷新）。 */
-const requested = new Set<string>();
 
 const TONE_COLOR: Record<BubbleTone, string> = {
   running: "var(--app-accent)",
@@ -232,12 +229,7 @@ export default function LayoutPromptBubbles({
   const missing = bubbles.filter((b) => !b.bubble.prompt).map((b) => b.bubble.sessionId).join("|");
   useEffect(() => {
     if (!missing) return;
-    for (const sessionId of missing.split("|")) {
-      if (!requested.has(sessionId)) {
-        requested.add(sessionId);
-        void fetchSessionPrompt(sessionId);
-      }
-    }
+    for (const sessionId of missing.split("|")) ensureSessionPrompt(sessionId);
   }, [missing]);
 
   if (typeof document === "undefined" || !inPanes || bubbles.length === 0) return null;

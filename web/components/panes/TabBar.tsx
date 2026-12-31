@@ -12,6 +12,7 @@ import { computeTabNumbers } from "@/lib/tabNumbering";
 import type { Tab, TerminalStatusType } from "@/types";
 import type { TFunction } from "i18next";
 import { DENSITY, type Density } from "./tabBarDensity";
+import { useTabLastPrompt } from "./useTabLastPrompt";
 import NewTabMenu, { type NewTabActions } from "./NewTabMenu";
 import { PaneHeaderContextMenuWrapper } from "./PaneHeaderContextMenu";
 import PaneSplitButtons from "./PaneSplitButtons";
@@ -178,6 +179,8 @@ function SortableTab({
     opacity: isDragging ? 0.4 : undefined,
   };
   const isEditing = editingTabId === tab.id;
+  const lastPrompt = useTabLastPrompt(tab);
+  const promptText = lastPrompt && !isEditing ? d.promptText : null;
 
   const tabNode = (
     <div
@@ -201,8 +204,11 @@ function SortableTab({
 
       {/* 标签主体 */}
       <div
-        title={`${tab.title} · ${t("doubleClickFullscreenHint")}`}
-        className={`relative flex shrink-0 items-center gap-1.5 ${d.tabHeight} ${d.tabPadding} ${d.tabMaxW} ${d.tabMinW}
+        title={[
+          `${tab.title} · ${t("doubleClickFullscreenHint")}`,
+          lastPrompt && t("tabLastPrompt", { prompt: lastPrompt }),
+        ].filter(Boolean).join("\n")}
+        className={`relative flex shrink-0 items-center gap-1.5 ${d.tabHeight} ${d.tabPadding} ${d.tabMaxW} ${promptText ? d.promptMinW : d.tabMinW}
           ${isEditing ? "cursor-text" : "cursor-default"} select-none transition-colors ${d.fontSize} font-medium
           ${active
             ? `${d.tabRadius} z-20`
@@ -284,20 +290,31 @@ function SortableTab({
             }}
           />
         ) : (
-          <span
-            className="min-w-0 flex-1 truncate"
-            onPointerDown={(e) => {
-              if (e.detail > 1) {
+          <span className="flex min-w-0 flex-1 flex-col justify-center">
+            <span
+              className={`min-w-0 truncate ${promptText ? "leading-[16px]" : ""}`}
+              onPointerDown={(e) => {
+                if (e.detail > 1) {
+                  e.stopPropagation();
+                }
+              }}
+              onDoubleClickCapture={(e) => {
+                e.preventDefault();
                 e.stopPropagation();
-              }
-            }}
-            onDoubleClickCapture={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              startRename(tab);
-            }}
-          >
-            {tab.title}
+                startRename(tab);
+              }}
+            >
+              {tab.title}
+            </span>
+            {/* w-0 min-w-full：小标题不参与撑宽，否则一句长话会把标签顶到最大宽度 */}
+            {promptText && (
+              <span
+                data-testid="tab-last-prompt"
+                className={`w-0 min-w-full truncate font-normal opacity-65 ${promptText}`}
+              >
+                {lastPrompt}
+              </span>
+            )}
           </span>
         )}
         {/* 红点 = 后台注意（切过去灭）；琥珀点 = 正在吃资源（条件消失才灭，点开资源管理器） */}

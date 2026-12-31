@@ -32,6 +32,15 @@ export async function fetchSessionPrompt(sessionId: string, turnStartedAt?: numb
   }
 }
 
+/** 已经补读过的会话：气泡和标签小标题都要用，同一个会话只读一次。 */
+const requested = new Set<string>();
+
+export function ensureSessionPrompt(sessionId: string): void {
+  if (requested.has(sessionId)) return;
+  requested.add(sessionId);
+  void fetchSessionPrompt(sessionId);
+}
+
 function isRunning(info: TerminalStatusInfo | undefined): boolean {
   return Boolean(info && RUNNING_BUBBLE_STATUSES.has(info.status));
 }
