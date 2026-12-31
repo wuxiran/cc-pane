@@ -269,12 +269,15 @@ final class TranscriptPager {
 
 enum TranscriptRender {
     static let toolLineLimit = 100
+    /// Claude Code 压缩上下文后，以「用户消息」写进记录的英文摘要的开头。不是用户说的话，也不铺开全文。
+    static let compactSummaryPrefix = "This session is being continued from a previous conversation that ran out of context"
 
     static func text(_ message: TranscriptMessage) -> NSAttributedString? {
         let body = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch message.role {
         case "user":
             guard !body.isEmpty else { return nil }
+            if body.hasPrefix(compactSummaryPrefix) { return note("────── 上下文已压缩 ──────") }
             return NSAttributedString(string: "› " + body, attributes: [
                 .font: UIFont.systemFont(ofSize: 15, weight: .semibold),
                 .foregroundColor: UIColor(red: 0.45, green: 0.8, blue: 1, alpha: 1),
@@ -298,8 +301,12 @@ enum TranscriptRender {
         }
     }
 
-    static var divider: NSAttributedString { NSAttributedString(string: "────── 以下是终端当前画面 ──────", attributes: [
-        .font: UIFont.systemFont(ofSize: 12),
-        .foregroundColor: UIColor(white: 0.45, alpha: 1),
-    ]) }
+    static var divider: NSAttributedString { note("────── 以下是终端当前画面 ──────") }
+
+    private static func note(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: 12),
+            .foregroundColor: UIColor(white: 0.45, alpha: 1),
+        ])
+    }
 }
