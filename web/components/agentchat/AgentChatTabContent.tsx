@@ -29,6 +29,7 @@ import ChatComposer from "./ChatComposer";
 import ChatSessionHeader from "./ChatSessionHeader";
 import ChatTurnView from "./ChatTurnView";
 import ChatTimelineNavigation from "./ChatTimelineNavigation";
+import ChatFind from "./ChatFind";
 import ChatWelcome from "./ChatWelcome";
 import "./agentChatAppearance.css";
 import ChatSessionControls from "./ChatSessionControls";
@@ -36,7 +37,8 @@ import { groupChatItems, type ChatTurn } from "./chatTurns";
 import { useChatTurnWindow } from "./useChatTurnWindow";
 import EnginePicker from "./EnginePicker";
 import CodexMenuItems from "./CodexMenuItems";
-import ChatSelectionHandoff from "./ChatSelectionHandoff";
+import ChatSelectionToolbar from "./ChatSelectionToolbar";
+import SideChatBar from "./SideChatBar";
 import { lastAssistantReply } from "./codexHandoffPrompt";
 import { useTranscriptSelection } from "./useTranscriptSelection";
 import { codexHandoffWorkspace } from "@/lib/codexIntegration";
@@ -44,6 +46,7 @@ import { isTauriRuntime } from "@/services/runtime";
 import SessionWorkspaceMenu from "./SessionWorkspaceMenu";
 import RemoteTargetChip from "./RemoteTargetChip";
 import { remoteLaunchOf } from "./remoteTarget";
+import ChatLimitBanner from "./ChatLimitBanner";
 import ChatPermissionQueue from "./ChatPermissionQueue";
 import ChatQuestionQueue from "./ChatQuestionQueue";
 import { startConfiguredChat } from "./startConfiguredChat";
@@ -55,7 +58,6 @@ import { useBotChatBootstrap } from "@/components/bots/useBotChatBootstrap";
 const ChatForkDialog = lazyWithRetry(() => import("@/components/chatfork/ChatForkDialog"), "ChatForkDialog");
 const ForkReviewDialog = lazyWithRetry(() => import("@/components/chatfork/ForkReviewDialog"), "ForkReviewDialog");
 const CodexHandoffDialog = lazyWithRetry(() => import("./CodexHandoffDialog"), "CodexHandoffDialog");
-
 
 /**
  * compact：右侧面板里的窄版。只留对话本体和输入框——会话顶栏、时间线导航、
@@ -92,9 +94,9 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
     [tab.id],
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  // 选中 transcript 文字 → 浮出「交给 Codex 桌面」；「…」菜单入口同样带上选区。
+  // 选中 transcript 文字 → 浮出引用 / 侧边对话 / 交给 Codex；「…」菜单入口同样带上选区。
   const selectionHandoffCwd = !remote && isTauriRuntime() ? codexHandoffWorkspace(tab, effectiveCwd) : null;
-  const transcriptSelection = useTranscriptSelection(scrollRef, Boolean(selectionHandoffCwd));
+  const transcriptSelection = useTranscriptSelection(scrollRef);
   // 工具卡全局展开/折叠信号（seq 递增触发，各卡自行响应）。
   const [toolFold, setToolFold] = useState<{ seq: number; expanded: boolean }>({
     seq: 0,
@@ -361,6 +363,7 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
           onExport={copyMarkdown}
         />
       ) : null}
+      <SideChatBar chatId={tab.id} />
       <div className="relative flex-1 overflow-hidden">
         {!compact && <ChatTimelineNavigation
           key={timelineKey}
@@ -371,6 +374,7 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
           onReveal={revealTimelineTurn}
           onNavigate={leaveLatest}
         />}
+        <ChatFind turns={turns} scrollRef={scrollRef} onReveal={revealTimelineTurn} onNavigate={leaveLatest} />
         <div
           ref={scrollRef}
           onScroll={handleScroll}
@@ -423,12 +427,10 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
             ) : null}
           </div>
         </div>
-        <ChatSelectionHandoff
-          anchor={transcriptSelection.anchor}
-          onHandoff={(selection) => {
-            transcriptSelection.dismiss();
-            if (selectionHandoffCwd) setHandoff({ cwd: selectionHandoffCwd, selection, lastReply: lastAssistantReply(items ?? []) });
-          }}
+        <ChatSelectionToolbar
+          chatId={tab.id} cwd={effectiveCwd} compact={compact} canCompose={!ended}
+          anchor={transcriptSelection.anchor} onDismiss={transcriptSelection.dismiss}
+          onHandoff={selectionHandoffCwd ? (selection) => setHandoff({ cwd: selectionHandoffCwd, selection, lastReply: lastAssistantReply(items ?? []) }) : undefined}
         />
         {!atBottom ? (
           <button
@@ -443,17 +445,13 @@ function AgentChatLiveView({ tab, compact }: { tab: Tab; compact: boolean }) {
       </div>
 
       {showChanges ? (
-        <ChatChangesPanel
-          items={items ?? []}
-          cwd={effectiveCwd}
-          onOpenFile={(path) => openLocation(path)}
-        />
+        <ChatChangesPanel items={items ?? []} cwd={effectiveCwd} onOpenFile={(path) => openLocation(path)} />
       ) : null}
 
       <ChatPermissionQueue chatId={tab.id} />
       {handoff && <Suspense fallback={null}><CodexHandoffDialog cwd={handoff.cwd} chatId={tab.id} selection={handoff.selection} lastReply={handoff.lastReply} onClose={() => setHandoff(null)} /></Suspense>}
       <ChatQuestionQueue chatId={tab.id} />
-
+      <ChatLimitBanner chatId={tab.id} />
       {ended ? (
         <div className="agent-chat-ended px-3 pb-3 pt-1">
           {setupRecovery ? (

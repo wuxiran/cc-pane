@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use cc_cli_adapters::{CcPaneEvent, HookInfo};
+use cc_cli_adapters::{CcPaneEvent, CompactPhase, HookInfo};
 use tracing::{debug, info, warn};
 
 use crate::services::terminal_service::SessionStatus;
@@ -74,6 +74,8 @@ pub struct SessionStateEntry {
     pub current_tool_use_id: Option<String>,
     /// 当前轮序号（每个 TurnEnd 自增；用于通知 dedupe_key）
     pub turn_seq: u64,
+    /// 进入 Compacting 之前的状态，压缩完回到这里。
+    before_compact: Option<SessionStatus>,
     /// 上一轮结束时的回复原文；新一轮开始即清空
     pub last_message: Option<String>,
     /// task_binding_id（hook 上报时附带）
@@ -96,6 +98,7 @@ impl SessionStateEntry {
             updated_at: current_epoch_millis(),
             current_tool_use_id: None,
             turn_seq: 0,
+            before_compact: None,
             last_message: None,
             task_binding_id: None,
             automatic_submit_observed: true,
@@ -119,6 +122,7 @@ pub struct EventDetail {
     pub tool_use_id: Option<String>,
     pub tool_summary: Option<String>,
     pub error_type: Option<String>,
+    pub compact: Option<CompactPhase>,
     preserve_error: bool,
     interrupted: bool,
 }
@@ -130,6 +134,7 @@ impl From<&HookInfo> for EventDetail {
             tool_use_id: info.tool_use_id.clone(),
             tool_summary: info.tool_summary.clone(),
             error_type: info.error_type.clone(),
+            compact: info.compact,
             ..Self::default()
         }
     }
@@ -150,6 +155,7 @@ impl From<&serde_json::Value> for EventDetail {
             tool_use_id: text("tool_use_id"),
             tool_summary: text("tool_summary"),
             error_type: text("error_type"),
+            compact: None,
             preserve_error: flag(PRESERVE_ERROR_KEY),
             interrupted: flag(INTERRUPTED_KEY),
         }
@@ -173,7 +179,7 @@ pub struct StateTransition {
     pub error_type: Option<String>,
     /// TurnEnd 时这一轮最后的回复原文（见 [`SessionStateMachine::note_last_reply`]）
     pub last_message: Option<String>,
-    /// 这一轮被用户打断（[`INTERRUPTED_KEY`]）：照常回到 Idle，但不发「完成」通知。
+    /// 回到 Idle 但不发「完成」通知：这一轮被用户打断（[`INTERRUPTED_KEY`]），或只是压缩完上下文。
     pub interrupted: bool,
 }
 
@@ -371,6 +377,16 @@ impl SessionStateMachine {
         // 状态转移表（§4.2）
         let (next, tool_use_id_change, tool_name_change) = match event {
             _ if preserve_error => (from, None, None),
+            // 压缩完接着之前的状态：本来空闲就回到空闲。压缩开始那条可能没到或晚到，
+            // 这时状态没变过，保持原样。
+            CcPaneEvent::SessionResume if detail.compact == Some(CompactPhase::Finished) => {
+                let before = entry.before_compact.take();
+                let next = match from {
+                    SessionStatus::Compacting => before.unwrap_or(SessionStatus::Idle),
+                    other => other,
+                };
+                (next, None, None)
+            }
             CcPaneEvent::SessionInit | CcPaneEvent::SessionResume => {
                 (SessionStatus::Initializing, None, None)
             }
@@ -400,7 +416,21 @@ impl SessionStateMachine {
                 entry.current_tool_summary = None;
                 (SessionStatus::Idle, None, None)
             }
+            // 没在干活时的自动压缩（Claude 的 idleCompaction）是后台整理，之后也没有任何事件
+            // 来收尾：标成忙碌就会一直停在那里。只有用户自己敲的压缩命令才显示。
+            CcPaneEvent::BeforeCompact
+                if !from.is_busy() && detail.compact != Some(CompactPhase::ManualStart) =>
+            {
+                (from, None, None)
+            }
             CcPaneEvent::BeforeCompact => {
+                if from != SessionStatus::Compacting {
+                    // 工具状态不留：压缩发生在两次请求之间，工具已经跑完
+                    entry.before_compact = Some(match from {
+                        busy if busy.is_busy() => SessionStatus::Thinking,
+                        other => other,
+                    });
+                }
                 entry.current_tool_name = None;
                 entry.current_tool_summary = None;
                 (SessionStatus::Compacting, None, None)
@@ -454,7 +484,8 @@ impl SessionStateMachine {
             trigger_event,
             error_type,
             last_message,
-            interrupted: detail.interrupted,
+            // 压缩完回到空闲不是「任务完成」
+            interrupted: detail.interrupted || detail.compact == Some(CompactPhase::Finished),
         };
 
         // status 变化时广播；ToolBefore 即使仍是 ToolRunning 也广播，

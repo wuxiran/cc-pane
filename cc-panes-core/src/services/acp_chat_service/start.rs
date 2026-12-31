@@ -171,6 +171,7 @@ impl AcpChatService {
             pending: Mutex::new(HashMap::new()),
             next_request_id: AtomicU64::new(1),
             steering: std::sync::atomic::AtomicBool::new(false),
+            rate_limit: std::sync::Mutex::default(),
             pending_permissions: PendingPermissions::default(),
             pending_elicitations: elicitation::PendingElicitations::default(),
             stderr_tail: Mutex::new(VecDeque::new()),
@@ -312,5 +313,7 @@ fn starting_snapshot(chat_id_trimmed: &str, spec: &AcpLaunchSpec) -> AcpChatSnap
         error: None,
         launch_profile_id: spec.launch_profile_id.clone(),
         transport_fallback: spec.transport_fallback.clone(),
+        goal: None,
+        goal_actions: Vec::new(),
     }
 }

@@ -7,6 +7,8 @@ protocol AcpService: Sendable {
     func chats() async throws -> [AcpChatSummary]
     func history() async throws -> [AcpHistoryEntry]
     func create(engineId: String, cwd: String, resumeAcpSessionId: String?) async throws -> AcpChatSnapshot
+    /// 指定运行配置新建（nil = 不指定）。
+    func create(engineId: String, cwd: String, launchProfileId: String?) async throws -> AcpChatSnapshot
     /// 当前快照 + lastSeq（契约：`{snapshot,lastSeq}` 嵌套形状；不改动正文，仅用于头部信息）。
     func detail(chatId: String) async throws -> (AcpChatSnapshot, Int?)
     /// promptId：客户端生成，服务端写进 `user_prompt` 事件，用来按 id 抵消本地回显。
@@ -30,6 +32,11 @@ protocol AcpService: Sendable {
 }
 
 extension AcpService {
+    /// 默认实现：不支持运行配置的服务。
+    func create(engineId: String, cwd: String, launchProfileId: String?) async throws -> AcpChatSnapshot {
+        try await create(engineId: engineId, cwd: cwd, resumeAcpSessionId: nil)
+    }
+
     /// 默认实现：不支持图片的服务（Bot 通讯录转发）只接纯文本，带图明确报错而不是丢图。
     func prompt(chatId: String, text: String, images: [PromptImage], promptId: String) async throws {
         guard images.isEmpty else { throw AcpError.other("这个对话不支持发送图片") }

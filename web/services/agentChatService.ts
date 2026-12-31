@@ -6,6 +6,7 @@ import type {
   AcpChatEvent,
   AcpChatHistoryEntry,
   AcpChatSnapshot,
+  AcpContentBlock,
   AcpEngineInfo,
   AcpElicitationResponse,
   AgentChatItem,
@@ -151,6 +152,28 @@ export function steerAcpChat(chatId: string, blocks: unknown[]): Promise<AcpStee
   return call("steer_acp_chat", { chatId, blocks });
 }
 
+export type AcpGoalAction = { action: "set"; objective: string } | { action: "clear" | "pause" | "resume" };
+/** applied 已生效但没开新回合；started 已开始一轮；unsupported 引擎不支持，什么都没发。 */
+export type AcpGoalOutcome = "applied" | "started" | "unsupported";
+
+export function goalAcpChat(chatId: string, goal: AcpGoalAction): Promise<AcpGoalOutcome> {
+  return call("goal_acp_chat", { chatId, goal });
+}
+
+/** 退回到某条用户消息之前。blocks 里的图片可以不带数据；hasPrevious 时最前面多带一条它的前一条。 */
+export interface AcpRewindRequest {
+  messages: AcpContentBlock[][];
+  hasPrevious: boolean;
+  /** false = 只检查能不能退。 */
+  apply: boolean;
+}
+/** ready 能准确退回（仅检查）；rewound 已退回；unsupported 引擎做不到或对不上回合，会话没有改动。 */
+export type AcpRewindOutcome = "ready" | "rewound" | "unsupported";
+
+export function rewindAcpChat(chatId: string, request: AcpRewindRequest): Promise<AcpRewindOutcome> {
+  return call("rewind_acp_chat", { chatId, request });
+}
+
 export function cancelAcpChat(chatId: string): Promise<void> {
   return call("cancel_acp_chat", { chatId });
 }
@@ -208,10 +231,13 @@ export const agentChatService = {
   installRegistryAgent: installAcpRegistryAgent,
   uninstallRegistryAgent: uninstallAcpRegistryAgent,
   start: startAcpChat,
-  fork: (sourceChatId: string, chatId: string, cwd: string): Promise<AcpChatSnapshot> =>
-    call("fork_acp_chat", { sourceChatId, chatId, cwd }),
+  /** allowGenerating：源会话还在生成也分叉（侧边对话）；引擎不支持时报 ACP_FORK_BUSY。 */
+  fork: (sourceChatId: string, chatId: string, cwd: string, allowGenerating = false): Promise<AcpChatSnapshot> =>
+    call("fork_acp_chat", { sourceChatId, chatId, cwd, allowGenerating }),
   prompt: promptAcpChat,
   steer: steerAcpChat,
+  goal: goalAcpChat,
+  rewind: rewindAcpChat,
   cancel: cancelAcpChat,
   setMode: setAcpChatMode,
   setModel: setAcpChatModel,

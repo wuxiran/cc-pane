@@ -32,7 +32,7 @@ mod fx;
 mod gemini;
 mod grok;
 mod hook_turn;
-pub use hook_turn::HookInfo;
+pub use hook_turn::{CompactPhase, HookInfo};
 pub mod injection_profile;
 mod jcode;
 mod kimi;

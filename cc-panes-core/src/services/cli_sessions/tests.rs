@@ -262,3 +262,38 @@ fn codex_thread_names_last_write_wins() {
     assert_eq!(names.get("a").map(String::as_str), Some("起草委托书"));
     assert!(!names.contains_key("b"));
 }
+
+/// 自定义启动程序换掉的配置目录只有 hook 知道；切换账号会留下几份，读最近写过的那份。
+#[test]
+fn transcripts_are_found_in_learned_roots_and_the_newest_copy_wins() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "11111111-2222-3333-4444-555555555555";
+    let write = |root: &str, age_secs: u64| {
+        let dir = home.path().join(root).join("-work-app");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        std::fs::write(&path, "{}\n").unwrap();
+        let time = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        path
+    };
+    let learned = |cli: &str, root: &str| {
+        let dir = home.path().join(root).to_string_lossy().into_owned();
+        (cli.to_string(), dir)
+    };
+    let locate = |roots: Vec<(String, String)>| {
+        let ctx = RootContext::for_home(home.path()).with_learned_roots(roots);
+        let reader = store("claude").unwrap().transcript_reader().unwrap();
+        reader.locate(&ctx, id, None)
+    };
+    let a = write("accounts/a/projects", 60);
+    assert_eq!(locate(vec![]), None);
+    assert_eq!(locate(vec![learned("codex", "accounts/a/projects")]), None);
+    let roots = vec![learned("claude", "accounts/a/projects")];
+    assert_eq!(locate(roots.clone()), Some(a.clone()));
+    let default = write(".claude/projects", 600);
+    assert_eq!(locate(roots.clone()), Some(a));
+    write(".claude/projects", 0);
+    assert_eq!(locate(roots), Some(default));
+}

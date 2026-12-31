@@ -66,7 +66,7 @@ impl AcpBridgeHost for AcpBridgeState {
                 body.auto_approve_kinds,
                 None,
                 None,
-                None,
+                body.launch_profile_id,
             )
             .await
         })

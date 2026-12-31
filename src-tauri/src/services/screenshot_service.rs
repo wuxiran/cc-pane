@@ -49,6 +49,8 @@ fn find_monitor_at_point(monitors: &[xcap::Monitor], x: i32, y: i32) -> Option<u
     })
 }
 
+const PASTED_TEXT_PREFIX: &str = "pasted_";
+
 pub struct ScreenshotService;
 
 impl Default for ScreenshotService {
@@ -78,6 +80,27 @@ impl ScreenshotService {
     ) -> AppResult<ScreenshotResult> {
         let image = attachment::decode_attachment(encoded)?;
         Self::save_image_to_dir(&image, &Self::screenshots_dir(), retention_days)
+    }
+
+    pub(crate) fn save_text_attachment(text: &str, retention_days: u32) -> AppResult<String> {
+        Self::save_text_to_dir(text, &Self::screenshots_dir(), retention_days)
+    }
+
+    fn save_text_to_dir(text: &str, save_dir: &Path, retention_days: u32) -> AppResult<String> {
+        std::fs::create_dir_all(save_dir)
+            .map_err(|e| format!("Failed to create screenshots dir: {}", e))?;
+        let path = save_dir.join(format!(
+            "{PASTED_TEXT_PREFIX}{}_{}.txt",
+            chrono::Local::now().format("%Y%m%d_%H%M%S"),
+            uuid::Uuid::new_v4().simple()
+        ));
+        if let Err(error) = std::fs::write(&path, text) {
+            // 写到一半（如磁盘满）的残件不留下，前端会改为内联粘贴
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("Failed to save pasted text: {}", error).into());
+        }
+        Self::schedule_cleanup(save_dir, retention_days);
+        Ok(path.to_string_lossy().to_string())
     }
 
     /// 截图保存目录：~/.cc-panes/screenshots/
@@ -217,6 +240,18 @@ impl ScreenshotService {
         Self::save_image_to_dir(&cropped, &Self::screenshots_dir(), retention_days)
     }
 
+    /// 只清理本服务写出的文件：PNG 截图和粘贴的长文本
+    fn is_managed_file(path: &Path) -> bool {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("png") => true,
+            Some("txt") => path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(PASTED_TEXT_PREFIX)),
+            _ => false,
+        }
+    }
+
     /// 清理超过 retention_days 天的旧截图
     fn cleanup_screenshots_before(dir: &Path, cutoff: SystemTime) -> AppResult<()> {
         let entries =
@@ -224,7 +259,7 @@ impl ScreenshotService {
 
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("png") {
+            if !Self::is_managed_file(&path) {
                 continue;
             }
             if let Ok(meta) = path.metadata() {

@@ -2,30 +2,22 @@ import { useEffect, useMemo, useRef } from "react";
 import { toastErr } from "@/lib/feedback";
 import i18n from "@/i18n";
 import MarkdownPreview from "@/components/editor/MarkdownPreview";
+import { SANDBOX_FRAME_PERMISSIONS, sandboxFrameCsp, sandboxFrameThemeCss } from "@/lib/sandboxFrame";
 import { aiPanelService } from "@/services/aiPanelService";
 import type { AiPanel } from "@/types/aiPanel";
 
 export const AI_PANEL_BRIDGE_MESSAGE = "cc-panes:ai-panel-action";
 export const AI_PANEL_PAYLOAD_MAX_BYTES = 4 * 1024;
 const ACTION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const THEME_TOKENS = [
-  "--app-content",
-  "--app-panel-bg",
-  "--app-text-primary",
-  "--app-text-secondary",
-  "--app-text-tertiary",
-  "--app-border",
-  "--app-accent",
-  "--app-status-success",
-  "--app-status-warning",
-  "--app-status-danger",
-] as const;
 
 let nextBridgeSequence = 1;
 
-function bridgeScript(bridgeId: string): string {
-  return `(() => {
-  const bridgeId = ${JSON.stringify(bridgeId)};
+/**
+ * iframe 继承主窗口 CSP，正式版只放行 tauri.conf.json 里列出的脚本哈希，所以内容必须固定，
+ * bridgeId 从 `<html>` 上读。改动后要同步 AI_PANEL_BRIDGE_HASH 与 tauri.conf.json（测试会校验）。
+ */
+export const AI_PANEL_BRIDGE = `(() => {
+  const bridgeId = document.documentElement.dataset.bridgeId;
   const actionPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   const maxPayloadBytes = 4096;
   document.addEventListener("click", (event) => {
@@ -53,27 +45,21 @@ function bridgeScript(bridgeId: string): string {
     }, "*");
   });
 })();`;
-}
 
-function themeCss(): string {
-  const styles = getComputedStyle(document.documentElement);
-  return THEME_TOKENS
-    .map((token) => `${token}:${styles.getPropertyValue(token).trim()};`)
-    .join("");
-}
+export const AI_PANEL_BRIDGE_HASH = "'sha256-gySTWjqpE1GxsBSXvK8+z21RiYWPoi7Tu4lNIvQF3/c='";
 
 export function buildAiPanelSrcDoc(content: string, bridgeId: string): string {
   return `<!doctype html>
-<html>
+<html data-bridge-id="${bridgeId}">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="${sandboxFrameCsp("'unsafe-inline'")}">
 <meta name="color-scheme" content="light dark">
 <style>
-:root{${themeCss()}color:var(--app-text-primary);background:var(--app-content);font-family:Inter,system-ui,sans-serif}
+:root{${sandboxFrameThemeCss()}color:var(--app-text-primary);background:var(--app-content);font-family:Inter,system-ui,sans-serif}
 *{box-sizing:border-box}html,body{min-height:100%;margin:0}body{padding:16px}button,input,select,textarea{font:inherit}
 </style>
-<script>${bridgeScript(bridgeId)}</script>
+<script>${AI_PANEL_BRIDGE}</script>
 </head>
 <body>${content}</body>
 </html>`;
@@ -127,7 +113,7 @@ export default function AiPanelFrame({ panel }: { panel: AiPanel }) {
     <iframe
       ref={iframeRef}
       title={panel.title}
-      sandbox="allow-scripts"
+      sandbox={SANDBOX_FRAME_PERMISSIONS}
       srcDoc={srcDoc}
       className="h-full w-full border-0 bg-[var(--app-content)]"
     />

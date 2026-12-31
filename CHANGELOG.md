@@ -12,9 +12,16 @@
 - When a CLI has more than one launch profile, its Start button on the new tab page and in empty panes shows which one it uses, and the "⋯" on the button changes it. The choice is remembered and leaves the global default alone.
 - Open a project on another computer with the Claude on this one. In the Spaces sidebar, switch to the device, then choose "Open with Claude on this computer" from a project's + or right-click menu and pick a launch profile, or a provider and account. Claude keeps this computer's login; file changes and commands happen on the other computer over SSH, which does not need Claude installed. If CC-Panes is not running there, type the folder instead. Requires a saved SSH host for that computer.
 - Drag a terminal tab onto an Agent Chat or a running CLI to put a reference to that terminal in its input box. Nothing is sent until you do. Add what you want done, and the agent can read that terminal or run commands in it.
+- Phone: choose which launch profile to use when you start a terminal session or an Agent Chat, for example another Claude command or account. The choice is remembered per computer, and resumed sessions keep the profile they started with.
 - Phone: you now get an alert when an Agent Chat stops for an approval or a question, and tapping it opens that chat.
 - Right-click a Claude terminal tab and choose "Switch launch profile" to move the same conversation to another launcher or account. It reopens in place and resumes where it was.
 - Agent Chat accepts messages while the agent is working. Enter queues a message for the next turn; ⌘↵ (Ctrl+Enter on Windows) sends it into the current one. Queued messages are listed above the input box, where you can edit, remove or send them right away. Codex takes the message without stopping; Claude drops the command it is running and carries on in the same turn; for other engines the current turn is stopped and your message is sent next. If you stop the agent or a turn fails, the queue pauses until you resume it.
+- Edit an earlier Agent Chat message and continue from there. Codex rolls the conversation back to just before it; other engines restart the session with the earlier conversation attached. When a checkpoint covers them, files can be restored too; by default file changes are kept.
+- Agent Chat supports `/goal <what to achieve>`: the agent keeps working across turns until the goal is met. The goal and its progress are shown above the input box, and you can clear it at any time; Codex can also pause and resume. Works with Codex and Claude.
+- Select text in Agent Chat to quote it in the input box or ask about it in a side chat. `/side <question>` (or `/btw`) opens a separate chat with the current context, leaves the main chat untouched, and lets you quote the answer back.
+- See visuals right in Agent Chat replies. `html-preview` (HTML/SVG) and Mermaid blocks render inline once complete. HTML/SVG previews have a code toggle, copy and expand, and ordinary HTML/SVG code gets a Preview button. Previews are isolated: their scripts don't run and nothing loads from the web.
+- When an Agent Chat turn stops at a usage limit, a banner shows when it resets (if known). "Resume at reset" continues automatically at that time; the app must stay open. Works with Claude and Codex.
+- Agent Chat adds find in conversation (⌘F / Ctrl+F), reading replies aloud with offline system voices, and a draft stash (⌘S / Ctrl+S). Pasted text of 32 KiB or more becomes a file attachment; ⌘⇧V / Ctrl+Shift+V pastes it inline.
 
 ### Changed
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
@@ -24,9 +31,14 @@
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed
+- A Claude session that compacts its context while idle no longer shows as running for up to 10 minutes afterwards, on the phone and on the desktop. After a manual `/compact`, the session goes back to idle.
+- The phone can load earlier messages of sessions started by a custom launcher that keeps Claude's data in its own directory. No extra directories need to be set. If an account switch left several copies of a conversation, the newest one is read.
 - "Start on boot" in settings had no effect. It now opens CC-Panes when you log in, and is called "Open at login". If you had turned it on before, it takes effect after you run this version once; turn it off in General settings if you don't want it.
 - Frequent launches in empty panes now show the launch profile name and launch with that profile, instead of silently switching back to the default.
+- AI panels in installed builds show their styles and respond to their buttons again. The app's own security policy was blocking both.
 - Phone: reading back in a chat no longer jumps to the bottom when new text arrives, unsent text and attachments are kept when you leave or the app is closed, chats with history no longer sometimes open blank, and one slow computer no longer holds up the others.
+- Phone: "In progress" on the session home lists only sessions that are working, with the rest under "Idle"; workers stay under their leader after the desktop restarts; the tab bar no longer collapses while scrolling.
+- Phone: scrolling up in a terminal now shows messages that arrived while the page was open. The history was only fetched when the page opened, so part of the conversation was missing.
 - Phone: the session list no longer fills up with internal subagent records, which could not be started. The desktop session list is cleaned up too.
 - Agent Chat, automations and bots with Claude now use the Claude command set in Settings, like terminals do. Before, they ran the stock Claude and could fail with "Authentication required".
 

@@ -3,7 +3,7 @@ use std::sync::Mutex as SyncMutex;
 
 const FAKE_SERVER: &str = r#"
 import json,sys,os,time
-thread='native-thread'; active=None; waiting=None; background=False
+thread='native-thread'; active=None; waiting=None; background=False; limit_read=None; goal=None; goal_turns=0
 trace=os.path.join(os.getcwd(),'rpc-trace.jsonl')
 def send(v): print(json.dumps(v),flush=True)
 def result(i,v): send({'id':i,'result':v})
@@ -11,6 +11,22 @@ def event(m,p): send({'method':m,'params':p,'pid':os.getpid()})
 def complete(status='completed'):
  global active
  event('turn/completed',{'threadId':thread,'turn':{'id':active,'status':status,'items':[],'error':None}});active=None
+ if status=='completed' or (goal and goal['objective']=='stubborn'):goal_turn()
+# Like the real server: an active goal starts turns nobody asked for.
+def goal_updated():event('thread/goal/updated',{'threadId':thread,'turnId':active,'goal':goal})
+def goal_turn():
+ global active,goal_turns
+ if active or not goal or goal['status']!='active':return
+ goal_turns+=1;active='goal-%d'%goal_turns
+ event('turn/started',{'threadId':thread,'turn':{'id':active}})
+ event('item/agentMessage/delta',{'threadId':thread,'turnId':active,'itemId':active,'delta':'[%s]'%active})
+ if goal['objective']=='approve':
+  global waiting
+  waiting='goal-approval'
+  send({'id':waiting,'method':'item/commandExecution/requestApproval','params':{'threadId':thread,'turnId':active,'itemId':'cmd','command':'echo','availableDecisions':['accept','decline']}})
+ if goal['objective']=='finish':
+  if goal_turns==2:goal['status']='complete';goal_updated()
+  complete()
 for line in sys.stdin:
  v=json.loads(line);m=v.get('method');p=v.get('params',{});i=v.get('id')
  if m:
@@ -29,13 +45,33 @@ for line in sys.stdin:
   if p.get('threadId')=='missing':send({'id':i,'error':{'code':-32602,'message':'missing thread'}});continue
   thread='fork-child' if m=='thread/fork' else p.get('threadId','native-thread')
   turns=[] if m=='thread/start' else [{'id':'old-turn','status':'completed','items':[{'type':'userMessage','id':'u','content':[{'type':'text','text':'Earlier question'}]},{'type':'agentMessage','id':'a','text':'Earlier answer'}]}]
+  if m=='thread/resume':goal_turn()
   result(i,{'thread':{'id':thread,'status':{'type':'idle'},'historyMode':'legacy','turns':turns},'cwd':os.getcwd(),'model':'fixture-model','reasoningEffort':'high'})
  elif m=='model/list':result(i,{'data':[{'id':'fixture-model','model':'fixture-model','displayName':'Fixture','hidden':False,'defaultReasoningEffort':'high','supportedReasoningEfforts':[{'reasoningEffort':'high','description':'High'}]}],'nextCursor':None})
+ elif m=='thread/settings/update':result(i,{})
+ elif m=='thread/goal/get':
+  if goal is None and p['threadId']=='with-goal':goal={'objective':'hold','status':'active','tokensUsed':7,'timeUsedSeconds':3,'tokenBudget':None}
+  result(i,{'goal':goal})
+ elif m=='thread/goal/clear':
+  goal=None;result(i,{'cleared':True});event('thread/goal/cleared',{'threadId':thread})
+ elif m=='thread/goal/set':
+  if p.get('objective')=='refuse':send({'id':i,'error':{'code':-32600,'message':'goal too long'}});continue
+  if goal and goal['objective']=='stubborn' and p['status']=='paused':continue
+  if p.get('objective'):goal={'objective':p['objective'],'status':'active','tokensUsed':0,'timeUsedSeconds':0,'tokenBudget':None}
+  goal['status']=p['status'];goal_updated();result(i,{'goal':goal});goal_turn()
+ elif m=='turn/start' and active:
+  result(i,{'turn':{'id':active,'status':'inProgress','items':[]}})
  elif m=='turn/start':
   active='turn-1';text=p['input'][0].get('text','')
   result(i,{'turn':{'id':active,'status':'inProgress','items':[]}})
   event('turn/started',{'threadId':thread,'turn':{'id':active}})
-  if text=='permission':
+  if text.startswith('limit:'):
+   _,info,source=text.split(':')
+   bucket={'limitId':'codex','primary':{'usedPercent':100,'resetsAt':4000000000},'secondary':{'usedPercent':40,'resetsAt':4100000000}}
+   if source=='read':limit_read=bucket
+   if source=='push':event('account/rateLimits/updated',{'rateLimits':bucket})
+   event('turn/completed',{'threadId':thread,'turn':{'id':active,'status':'failed','items':[],'error':{'message':'Turn refused','codexErrorInfo':info}}});active=None
+  elif text=='permission':
    waiting='approval-1'
    send({'id':waiting,'method':'item/commandExecution/requestApproval','params':{'threadId':thread,'turnId':active,'itemId':'cmd','command':'echo example','availableDecisions':['accept','decline','cancel']}})
   elif text=='question':
@@ -64,21 +100,25 @@ for line in sys.stdin:
   if text=='refuse' or p.get('expectedTurnId')!=active:send({'id':i,'error':{'code':-32600,'message':'not steerable'}});continue
   result(i,{'turnId':active})
   event('item/agentMessage/delta',{'threadId':thread,'turnId':active,'itemId':'message','delta':'steered: '+text})
+ elif m=='account/rateLimits/read':
+  if limit_read is None:send({'id':i,'error':{'code':-32600,'message':'unavailable'}});continue
+  assert p['threadId']==thread
+  result(i,{'rateLimits':limit_read})
  elif m=='turn/interrupt':result(i,{});complete('interrupted')
  elif m=='thread/backgroundTerminals/list':result(i,{'data':[{'id':'background'}] if background else [],'nextCursor':None})
  else:send({'id':i,'error':{'code':-32601,'message':'unsupported '+m}})
 with open(trace,'a') as f:f.write(json.dumps({'method':'process-exited','pid':os.getpid()})+'\n')
 "#;
 
-struct Fixture {
-    _temp: tempfile::TempDir,
-    cwd: PathBuf,
-    service: Arc<AcpChatService>,
+pub(super) struct Fixture {
+    pub(super) _temp: tempfile::TempDir,
+    pub(super) cwd: PathBuf,
+    pub(super) service: Arc<AcpChatService>,
     events: Arc<SyncMutex<Vec<AcpChatEvent>>>,
-    spec: AcpLaunchSpec,
+    pub(super) spec: AcpLaunchSpec,
 }
 impl Fixture {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path().join("repo");
         std::fs::create_dir(&cwd).unwrap();
@@ -140,7 +180,11 @@ impl Fixture {
             spec,
         }
     }
-    async fn start(&self, chat: &str, spec: AcpLaunchSpec) -> AppResult<AcpChatSnapshot> {
+    pub(super) async fn start(
+        &self,
+        chat: &str,
+        spec: AcpLaunchSpec,
+    ) -> AppResult<AcpChatSnapshot> {
         let events = self.events.clone();
         self.service
             .start_native_with(
@@ -740,3 +784,37 @@ async fn steering_reaches_the_running_turn_and_never_loses_a_declined_message() 
     f.service.cancel("chat").await.unwrap();
     assert_eq!(f.event("turn_ended").await["stopReason"], "cancelled");
 }
+
+#[tokio::test]
+async fn native_usage_limit_is_reported_with_the_reset_time_of_the_same_server() {
+    for (prompt, expected) in [
+        (
+            "limit:usageLimitExceeded:read",
+            json!({"resetsAt":4_000_000_000_000_i64}),
+        ),
+        (
+            "limit:usageLimitExceeded:push",
+            json!({"resetsAt":4_000_000_000_000_i64}),
+        ),
+        ("limit:usageLimitExceeded:none", json!({"resetsAt":null})),
+        ("limit:rateLimitExceeded:read", Value::Null),
+        ("limit:serverOverloaded:read", Value::Null),
+        ("limit:unauthorized:read", Value::Null),
+        ("limit:organizationSpendLimitExceeded:read", Value::Null),
+    ] {
+        let f = Fixture::new().await;
+        f.start("chat", f.spec.clone()).await.unwrap();
+        f.service
+            .prompt("chat", vec![json!({"type":"text","text":prompt})])
+            .await
+            .unwrap();
+        let ended = f.event("turn_ended").await;
+        assert_eq!(ended["stopReason"], "error", "{prompt}");
+        assert_eq!(ended["error"], "Turn refused", "{prompt}");
+        assert_eq!(ended["usageLimit"], expected, "{prompt}");
+        f.service.cleanup_all().await;
+    }
+}
+
+#[path = "goal_tests.rs"]
+mod goal_tests;

@@ -172,12 +172,19 @@ impl AcpChatService {
 
 /// 跑一个完整回合：request → 相位复位 → turn_ended 事件。返回 stopReason，
 /// 协议层拒绝时返回 Err（进程退出的终态由 read loop 负责）。
-async fn run_turn(
+pub(super) async fn run_turn(
     session: &Arc<AcpChatSession>,
     response: turn::TurnResponse,
 ) -> AppResult<String> {
+    let mut limit = None;
     let result = match response {
-        Ok(receiver) => AcpChatSession::receive_response("session/prompt", receiver).await,
+        Ok(receiver) => {
+            let received = receiver.await;
+            if let Ok(Err(error)) = &received {
+                limit = session.rate_limits().classify(error);
+            }
+            AcpChatSession::decode_response("session/prompt", received)
+        }
         Err(error) => Err(error),
     };
     // Completion cannot overwrite a newly admitted turn or overtake cancel.
@@ -189,7 +196,8 @@ async fn run_turn(
     match result {
         Ok(response) => Ok(complete_turn(session, engine_id, &response).await),
         Err(error) => {
-            fail_turn(session, engine_id, &error).await;
+            let limit = limit.filter(|_| !session.run_cancel_requested());
+            fail_turn(session, engine_id, &error, limit).await;
             Err(error)
         }
     }
@@ -218,19 +226,22 @@ async fn complete_turn(session: &AcpChatSession, engine_id: String, response: &V
 }
 
 /// Caller holds turn_control.
-async fn fail_turn(session: &AcpChatSession, engine_id: String, error: &AppError) {
+async fn fail_turn(
+    session: &AcpChatSession,
+    engine_id: String,
+    error: &AppError,
+    limit: Option<Value>,
+) {
     // Process-exit already emitted a terminal state; only a
     // protocol-level rejection needs surfacing here.
-    session.record_event(
-        "turn_ended",
-        &json!({"stopReason": "error", "error": error.to_string()}),
+    let ended = usage_limit::attach(
+        json!({"stopReason": "error", "error": error.to_string()}),
+        limit,
     );
+    session.record_event("turn_ended", &ended);
     session.finish_recorded_turn("failed").await;
     session.set_phase(AcpChatPhase::Ready).await;
-    session.emit(
-        "turn_ended",
-        json!({"stopReason": "error", "error": error.to_string()}),
-    );
+    session.emit("turn_ended", ended);
     session.emit_state().await;
     notify_turn_end(session, engine_id, error.to_string(), true);
 }

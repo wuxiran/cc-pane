@@ -15,12 +15,15 @@ use crate::utils::{AppError, AppResult};
 use cc_cli_adapters::resolve_executable;
 use cc_panes_core::models::DiffResult;
 use cc_panes_core::repository::HistoryFileRepository;
-use cc_panes_core::services::SteerOutcome;
+use cc_panes_core::services::{
+    GoalAction, GoalOutcome, RewindOutcome, RewindRequest, SteerOutcome,
+};
 use cc_panes_core::utils::AppPaths;
 
 pub(super) mod daemon;
 pub(crate) use daemon::{AcpSubscriptions, StartupHostMode};
 mod dsh;
+mod fork_gate;
 use cc_panes_api::acp_bridge_routes::{CreateChatBody, DesktopAction};
 mod launch;
 
@@ -176,6 +179,7 @@ pub async fn start_acp_chat(
                     cwd,
                     resume_acp_session_id,
                     auto_approve_kinds,
+                    launch_profile_id,
                 },
             };
             return client
@@ -451,6 +455,54 @@ pub async fn steer_acp_chat(
     service.steer(&chat_id, blocks, user).await
 }
 
+/// 设定 / 清除 / 暂停 / 继续目标（`/goal`）；结果见 `GoalOutcome`。
+#[tauri::command]
+pub async fn goal_acp_chat(
+    app: AppHandle,
+    service: State<'_, Arc<AcpChatService>>,
+    chat_id: String,
+    goal: GoalAction,
+) -> AppResult<GoalOutcome> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        return match client.send(&chat_id, DesktopAction::Goal { goal }).await {
+            Ok(value) => {
+                serde_json::from_value(value).map_err(|error| AppError::from(error.to_string()))
+            }
+            Err(error) if error.code() == Some(daemon::ACTION_UNSUPPORTED) => {
+                Ok(GoalOutcome::Unsupported)
+            }
+            Err(error) => Err(error),
+        };
+    }
+    let user = crate::services::UserPrompt::new(None, "desktop");
+    service.goal(&chat_id, goal, user).await
+}
+
+/// 退回到某条用户消息之前；`apply: false` 只检查。结果见 `RewindOutcome`。
+#[tauri::command]
+pub async fn rewind_acp_chat(
+    app: AppHandle,
+    service: State<'_, Arc<AcpChatService>>,
+    chat_id: String,
+    request: RewindRequest,
+) -> AppResult<RewindOutcome> {
+    if let Some(client) = daemon::for_chat(&app, &service, &chat_id).await {
+        return match client
+            .send(&chat_id, DesktopAction::Rewind { request })
+            .await
+        {
+            Ok(value) => {
+                serde_json::from_value(value).map_err(|error| AppError::from(error.to_string()))
+            }
+            Err(error) if error.code() == Some(daemon::ACTION_UNSUPPORTED) => {
+                Ok(RewindOutcome::Unsupported)
+            }
+            Err(error) => Err(error),
+        };
+    }
+    service.rewind(&chat_id, request).await
+}
+
 #[tauri::command]
 pub async fn list_acp_chat_history(
     service: State<'_, Arc<AcpChatService>>,
@@ -677,6 +729,7 @@ pub async fn stop_acp_chat(
 /// Fork uses a new adapter and session/fork. Loading the parent's ID would let
 /// both tabs append to the same conversation, so there is no resume fallback.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri command 边界：参数即 invoke 载荷
 pub async fn fork_acp_chat(
     app: AppHandle,
     service: State<'_, Arc<AcpChatService>>,
@@ -685,6 +738,7 @@ pub async fn fork_acp_chat(
     source_chat_id: String,
     chat_id: String,
     cwd: String,
+    allow_generating: Option<bool>,
 ) -> AppResult<AcpChatSnapshot> {
     if source_chat_id == chat_id || service.snapshot(&chat_id).await.is_some() {
         return Err(AppError::coded(
@@ -695,11 +749,11 @@ pub async fn fork_acp_chat(
     let source = get_acp_chat(app.clone(), service.clone(), source_chat_id)
         .await?
         .ok_or_else(|| AppError::from("Source chat is unavailable"))?;
-    if !matches!(source.phase, crate::services::AcpChatPhase::Ready) {
-        return Err(AppError::from(
-            "Wait for the source chat to finish its turn before forking",
-        ));
-    }
+    fork_gate::check(
+        source.phase,
+        &source.engine_id,
+        allow_generating.unwrap_or(false),
+    )?;
     let session_id = source
         .acp_session_id
         .ok_or_else(|| AppError::from("Source conversation has no session ID"))?;

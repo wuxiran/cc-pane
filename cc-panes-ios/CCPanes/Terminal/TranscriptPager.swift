@@ -74,6 +74,9 @@ final class TranscriptPager {
     /// 自动加载（打开页面 / 会话信息补齐时）只发一次请求；失败后靠用户点「重试」。
     private var autoTried = false
     private var busy = false
+    /// 上次补取最新记录的时刻（限频）。
+    private var refreshedAt: Date?
+    static let refreshInterval: TimeInterval = 4
     private var nextId = -1
 
     init(api: APIClient, store: TranscriptStore = .shared, ptySessionId: String? = nil) {
@@ -152,6 +155,33 @@ final class TranscriptPager {
         }
     }
 
+    /// 页面开着时补上新出的对话。全屏程序的终端只有当前一屏，打开页面之后滚出屏幕的内容只在记录里有，
+    /// 不补就会在「终端当前画面」上方缺一段。用户往上翻时调用，几秒内只取一次；失败不改状态，下次再翻时重试。
+    func refreshLatest(now: Date = .now) async {
+        guard started, !busy, case .ready(let cli, let resumeId) = resolveTarget() else { return }
+        guard TranscriptStore.key(cli: cli, resumeId: resumeId) == key else {
+            // 同一个终端里换了对话（/clear 等）：按新对话重来
+            cache = TranscriptCache(messages: [], before: nil, hasEarlier: false)
+            started = false
+            autoTried = false
+            onReplace?([])
+            await start()
+            return
+        }
+        if let last = refreshedAt, now.timeIntervalSince(last) < Self.refreshInterval { return }
+        busy = true
+        refreshedAt = now
+        defer { busy = false }
+        guard let page = try? await api.agentTranscript(cliTool: cli, resumeId: resumeId, cwd: meta.cwd,
+                                                        limit: Self.pageSize, before: nil),
+              page.errorCode == nil, let key,
+              cache.mergeLatest(page.messages, pageHasEarlier: page.hasEarlier == true,
+                                pageBefore: page.nextBeforeMessageId) else { return }
+        store.save(key, cache)
+        onReplace?(render(cache.messages, divider: true))
+        status = cacheStatus
+    }
+
     /// 往前翻：从缓存最早一条接着往前取一页。
     func loadEarlier() async {
         if !started { await start(userInitiated: true); return }
@@ -208,7 +238,7 @@ final class TranscriptPager {
 
     static func failure(_ code: String, _ message: String?) -> Status {
         switch code {
-        case "notFound": .failed("电脑上还没有这个会话的对话记录（新会话发出第一条消息后才有）")
+        case "notFound": .failed("电脑上没找到这个会话的对话记录（刚开的会话要等发出第一条消息）")
         case "unsupportedCli": .unavailable("这个会话没有对话记录可加载")
         default: .failed(message.flatMap { $0.isEmpty ? nil : $0 } ?? "对话记录读取失败")
         }

@@ -19,9 +19,13 @@ import { buildPromptBlocks } from "./chatPrompt";
 import { submitReservedPrompt } from "./submitReservedPrompt";
 import { sendQueuedNow, shouldQueue } from "./chatQueue";
 import ChatQueueList from "./ChatQueueList";
+import ChatGoalBar from "./ChatGoalBar";
+import { interceptGoalCommand, useGoalCommands } from "./chatGoal";
 import { useChatQueueStore } from "@/stores/useChatQueueStore";
 import { useComposerAttachments } from "./useComposerAttachments";
-import { readClipboardText } from "@/components/panes/terminalClipboard";
+import { useComposerPaste } from "./useComposerPaste";
+import { useDraftStash } from "./useDraftStash";
+import DraftStashButton from "./DraftStashButton";
 import ChatVoiceButton from "./ChatVoiceButton";
 import ContextUsageRing from "./ContextUsageRing";
 import ChatAddMenu from "./ChatAddMenu";
@@ -31,6 +35,8 @@ import { selectMentions, useBotAskStore } from "@/stores/useBotAskStore";
 import { buildBotAskText, mentionTokens, resolveBotRoute } from "./botMentions";
 import { askBot } from "./botAskActions";
 import BotAskCards from "./BotAskCards";
+import { isSideCommand, submitSideCommand } from "./sideChat";
+import SideChatStatus from "./SideChatStatus";
 import type { OpenChatAttachment } from "./useChatFileActions";
 
 export interface ChatComposerProps {
@@ -126,6 +132,7 @@ export default function ChatComposer({
   const draft = useAgentChatDraftStore((state) => state.drafts[chatId]?.text ?? "");
   const historyIndexRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerAttachments = useComposerAttachments(chatId, imageSupported);
   const {
     attachments,
     clearAttachments,
@@ -136,9 +143,10 @@ export default function ChatComposer({
     attachFoldersFromDialog,
     attachDirectory,
     pushFileAttachment,
-    attachClipboardFiles,
-    attachClipboardImage,
-  } = useComposerAttachments(chatId, imageSupported);
+  } = composerAttachments;
+  const leaveHistory = useCallback(() => { historyIndexRef.current = null; }, []);
+  const { handlePaste, handlePasteKey } = useComposerPaste({ chatId, draftToken, textareaRef, onEdit: leaveHistory, attachments: composerAttachments });
+  const { restore: restoreStash, handleStashKey } = useDraftStash({ chatId, draftToken, textareaRef, onReplace: leaveHistory });
 
   const setDraft = useCallback(
     (value: string) => {
@@ -148,32 +156,15 @@ export default function ChatComposer({
   );
 
   // `/` 命令 · `@` 引用文件 · `$` 使用技能：统一补全（发送仍是普通文本，@ 在 buildPromptBlocks 转 resource_link）。
-  const suggestions = useComposerSuggestions({ chatId, draft, cwd, availableCommands });
+  const suggestions = useComposerSuggestions({ chatId, draft, cwd, availableCommands, extraCommands: useGoalCommands(chatId, availableCommands) });
   // `@Bot` / `@引擎`：选中补全时记下结构化提及；草稿含提及时整条交给 Bot，不发给当前会话。
   const mentions = useBotAskStore(selectMentions(chatId));
   const knownBots = useBotAskStore((state) => state.bots);
-  const botRoute = useMemo(() => resolveBotRoute(draft.trim(), mentions, knownBots), [draft, mentions, knownBots]);
+  const botRoute = useMemo(() => isSideCommand(draft) ? null : resolveBotRoute(draft.trim(), mentions, knownBots), [draft, mentions, knownBots]);
   const pickSuggestion = useCallback((item: ComposerSuggestion) => {
     setDraft(item.nextDraft);
     if (item.mention) useBotAskStore.getState().addMention(chatId, item.mention);
   }, [chatId, setDraft]);
-
-  /** 手动把文本插到光标处（接管粘贴后，默认插入行为已被 preventDefault）。 */
-  const insertTextAtCursor = useCallback(
-    (text: string) => {
-      const element = textareaRef.current;
-      const start = element?.selectionStart ?? draft.length;
-      const end = element?.selectionEnd ?? start;
-      historyIndexRef.current = null;
-      setDraft(draft.slice(0, start) + text + draft.slice(end));
-      requestAnimationFrame(() => {
-        element?.focus();
-        const caret = start + text.length;
-        element?.setSelectionRange(caret, caret);
-      });
-    },
-    [draft, setDraft],
-  );
 
   /** HTML5 拖放（web 部署兜底；桌面端由 hook 里的原生 onDragDropEvent 接管）：
    * 位图 File 没有路径，只能走内嵌/落盘。 */
@@ -188,43 +179,6 @@ export default function ChatComposer({
     },
     [pushFileAttachment],
   );
-
-  const handlePaste = useCallback(
-    (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      // 截图/复制的位图会作为 image File 出现在网页剪贴板里，优先内嵌处理。
-      const imageFiles = Array.from(event.clipboardData?.items ?? [])
-        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => file !== null);
-      if (imageFiles.length > 0) {
-        event.preventDefault();
-        for (const file of imageFiles) pushFileAttachment(file, "pasted.png");
-        return;
-      }
-      // 资源管理器复制的文件走 CF_HDROP，网页层 clipboardData 看不到——接管
-      // 粘贴问后端要文件清单；没有文件再手动插回文本（与终端粘贴同优先级）。
-      if (!isTauriRuntime()) return;
-      event.preventDefault();
-      const text = event.clipboardData?.getData("text/plain") ?? "";
-      void (async () => {
-        const attached = await attachClipboardFiles();
-        if (attached > 0) return;
-        if (text) { insertTextAtCursor(text); return; }
-        // 网页剪贴板里既没图也没字：WebKit 有时不把系统位图交给网页，问后端读一次。
-        await attachClipboardImage();
-      })();
-    },
-    [pushFileAttachment, attachClipboardFiles, attachClipboardImage, insertTextAtCursor],
-  );
-
-  /** macOS 的 Ctrl+V 不触发网页 paste（系统粘贴是 ⌘V），但终端里 Ctrl+V 贴图是习惯
-   * （Claude Code 同款）：接管成「文件 → 位图 → 文字」读系统剪贴板。 */
-  const pasteFromSystemClipboard = useCallback(async () => {
-    if (await attachClipboardFiles() > 0) return;
-    if (await attachClipboardImage()) return;
-    const text = await readClipboardText(null);
-    if (text) insertTextAtCursor(text);
-  }, [attachClipboardFiles, attachClipboardImage, insertTextAtCursor]);
 
   /** 交给 Bot：插委托卡片，草稿清空；不占用当前会话（生成中也能发）。 */
   const sendToBot = useCallback(() => {
@@ -242,12 +196,14 @@ export default function ChatComposer({
 
   /** 空闲时直接发；生成中排队，`steer` 则插进当前回合。 */
   const send = useCallback((steer = false) => {
+    if (submitSideCommand({ chatId, cwd, draftToken, draft, attachments, excluded: mentionTokens(mentions, knownBots) })) return;
     if (botRoute) {
       sendToBot();
       return;
     }
     const text = draft.trim();
     if (!text && attachments.length === 0) return;
+    if (interceptGoalCommand(chatId, draft, attachments.length > 0, setDraft)) return;
 
     const excluded = mentionTokens(mentions, knownBots);
     const blocks = buildPromptBlocks(text, attachments, cwd, excluded);
@@ -270,7 +226,8 @@ export default function ChatComposer({
     (direction: -1 | 1) => {
       const history = useAgentChatDraftStore.getState().drafts[chatId]?.sentHistory ?? [];
       if (history.length === 0) return false;
-      const current = historyIndexRef.current;
+      // 引用、语音会在外部改草稿：和历史对不上就不算在翻历史，免得一按 ↓ 冲掉。
+      const current = historyIndexRef.current !== null && history[historyIndexRef.current] === draft ? historyIndexRef.current : null;
       let next: number | null;
       if (direction === -1) {
         next = current === null ? history.length - 1 : Math.max(0, current - 1);
@@ -285,7 +242,7 @@ export default function ChatComposer({
       setDraft(next === null ? "" : history[next]);
       return true;
     },
-    [chatId, setDraft],
+    [chatId, draft, setDraft],
   );
 
   const cancel = useCallback(() => {
@@ -324,7 +281,9 @@ export default function ChatComposer({
     <div ref={hostRef} className={look.host} data-composer-look={compact ? "compact" : "pane"}>
       <div className={look.column}>
         <BotAskCards chatId={chatId} cwd={cwd} />
+        <SideChatStatus chatId={chatId} />
         {header}
+        <ChatGoalBar chatId={chatId} />
         <ChatQueueList chatId={chatId} cwd={cwd} generating={generating} />
         <ComposerSuggestionMenu
           items={suggestions.items}
@@ -370,6 +329,7 @@ export default function ChatComposer({
             }}
             onPaste={handlePaste}
             onKeyDown={(event) => {
+              if (handleStashKey(event)) return;
               // 补全菜单打开时接管 ↑↓/Tab/Enter/Esc（输入法组字中的 Enter 不算）。
               if (suggestions.items.length > 0 && !event.nativeEvent.isComposing) {
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -388,15 +348,7 @@ export default function ChatComposer({
                   return;
                 }
               }
-              if (
-                isTauriRuntime() && detectAppPlatform() === "macos"
-                && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
-                && event.key.toLowerCase() === "v"
-              ) {
-                event.preventDefault();
-                void pasteFromSystemClipboard();
-                return;
-              }
+              if (handlePasteKey(event)) return;
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 send(event.metaKey || event.ctrlKey);
@@ -446,6 +398,7 @@ export default function ChatComposer({
               {compact && toolbar ? <div className={COMPACT_LOOK.controls}>{toolbar}</div> : toolbar}
             </div>
             <div className={look.actions}>
+              <DraftStashButton draftEmpty={!hasContent} className={look.button} onRestore={restoreStash} />
               {usage ? <ContextUsageRing usage={usage} /> : null}
               {lastUserMessage && !generating ? (
                 <IconTooltipButton

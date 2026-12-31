@@ -652,3 +652,77 @@ fn parse_cc_pane_event_name_round_trips() {
     }
     assert!(parse_cc_pane_event_name("bogus").is_none());
 }
+
+fn compact(phase: CompactPhase) -> EventDetail {
+    EventDetail {
+        compact: Some(phase),
+        ..EventDetail::default()
+    }
+}
+
+/// 从给定事件之后的状态开始，压缩一次，返回（压缩中，压缩后）的状态。
+fn compact_after(before: &[CcPaneEvent], start: CompactPhase) -> (SessionStatus, SessionStatus) {
+    let sm = SessionStateMachine::new();
+    for event in before {
+        sm.on_event("s", event, None, &empty_payload());
+    }
+    let (_, during) = sm.on_event("s", &CcPaneEvent::BeforeCompact, None, compact(start));
+    let finished = compact(CompactPhase::Finished);
+    let (_, after) = sm.on_event("s", &CcPaneEvent::SessionResume, None, finished);
+    (during, after)
+}
+
+#[test]
+fn compaction_returns_to_where_the_session_was() {
+    use CompactPhase::*;
+    use SessionStatus::*;
+    let idle = [CcPaneEvent::PromptBefore, CcPaneEvent::TurnEnd];
+    let tool = [
+        CcPaneEvent::PromptBefore,
+        CcPaneEvent::ToolBefore(ToolMatcher::any()),
+    ];
+    let waiting = [CcPaneEvent::WaitingInput];
+    // 空闲时自动压缩：全程空闲
+    assert_eq!(compact_after(&idle, AutoStart), (Idle, Idle));
+    assert_eq!(
+        compact_after(&waiting, AutoStart),
+        (WaitingInput, WaitingInput)
+    );
+    assert_eq!(compact_after(&idle, ManualStart), (Compacting, Idle));
+    assert_eq!(compact_after(&tool, AutoStart), (Compacting, Thinking));
+}
+
+/// 两条 hook 异步上报可能颠倒，OSC 通道也不带触发方式：都不能让空闲会话卡在忙碌。
+#[test]
+fn idle_compaction_never_sticks_when_events_are_reordered_or_bare() {
+    let sm = SessionStateMachine::new();
+    sm.on_event("s", &CcPaneEvent::TurnEnd, None, &empty_payload());
+    let finished = compact(CompactPhase::Finished);
+    sm.on_event("s", &CcPaneEvent::SessionResume, None, finished);
+    let auto = compact(CompactPhase::AutoStart);
+    sm.on_event("s", &CcPaneEvent::BeforeCompact, None, auto);
+    sm.on_event("s", &CcPaneEvent::BeforeCompact, None, &empty_payload());
+    assert_eq!(sm.snapshot("s").unwrap().status, SessionStatus::Idle);
+}
+
+#[test]
+fn finishing_a_compaction_is_not_reported_as_a_completed_turn() {
+    let sm = SessionStateMachine::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    sm.on_event("s", &CcPaneEvent::TurnEnd, None, &empty_payload());
+    sm.subscribe(Arc::new(move |t: &StateTransition| {
+        sink.lock().unwrap().push((t.to, t.interrupted));
+    }));
+    let start = compact(CompactPhase::ManualStart);
+    sm.on_event("s", &CcPaneEvent::BeforeCompact, None, start);
+    let finished = compact(CompactPhase::Finished);
+    sm.on_event("s", &CcPaneEvent::SessionResume, None, finished);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (SessionStatus::Compacting, false),
+            (SessionStatus::Idle, true)
+        ]
+    );
+}

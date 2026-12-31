@@ -321,3 +321,16 @@ fn build_command_creates_native_fork_without_resuming_parent() {
         .any(|p| p == ["--resume", "parent-id"]));
     assert!(result.args.iter().any(|p| p == "--fork-session"));
 }
+
+#[test]
+fn decode_hook_tells_compaction_phases_apart() {
+    use crate::CompactPhase::*;
+    let phase = |payload: serde_json::Value| ClaudeAdapter::new().decode_hook(&payload).compact;
+    let hook = |event: &str, key: &str, value: &str| {
+        phase(serde_json::json!({ "hook_event_name": event, key: value }))
+    };
+    assert_eq!(hook("PreCompact", "trigger", "manual"), Some(ManualStart));
+    assert_eq!(hook("PreCompact", "trigger", "auto"), Some(AutoStart));
+    assert_eq!(hook("SessionStart", "source", "compact"), Some(Finished));
+    assert_eq!(hook("SessionStart", "source", "resume"), None);
+}

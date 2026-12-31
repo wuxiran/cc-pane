@@ -3,9 +3,10 @@ import { agentChatService } from "@/services/agentChatService";
 import { useAgentChatStore, type AgentChatSessionState } from "@/stores/useAgentChatStore";
 import { useChatQueueStore, type QueuedChatMessage } from "@/stores/useChatQueueStore";
 import { handleErrorSilent } from "@/utils/errorHandler";
+import { parseGoalCommand } from "./chatGoal";
 import { submitReservedPrompt } from "./submitReservedPrompt";
 
-const isIdle = (chat: AgentChatSessionState | undefined): boolean =>
+export const isIdle = (chat: AgentChatSessionState | undefined): boolean =>
   Boolean(chat && chat.snapshot?.phase === "ready" && !chat.pendingPrompt && !chat.setup && !chat.replay);
 
 /** 现在按 Enter 应该排队而不是直接发。队列暂停且会话空闲时，新消息直接发，不带动旧队列。 */
@@ -79,7 +80,8 @@ export async function sendQueuedNow(chatId: string, id: string): Promise<void> {
     return;
   }
   // 前一条还在提交，没有可插的回合：排到最前面。
-  if (chat?.snapshot?.phase !== "generating") {
+  // `/goal` 也不能插话，那样会变成一句普通的话。
+  if (chat?.snapshot?.phase !== "generating" || parseGoalCommand(message.prompt.text)) {
     queueStore.promote(chatId, id, "next");
     return;
   }

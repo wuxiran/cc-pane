@@ -138,6 +138,7 @@ struct AcpChatSnapshot: Sendable, Equatable {
 
     var chatId: String? { raw["chatId"]?.string }
     var engineId: String? { raw["engineId"]?.string }
+    var launchProfileId: String? { raw["launchProfileId"]?.string }
     var acpSessionId: String? { raw["acpSessionId"]?.string }
     var cwd: String? { raw["cwd"]?.string }
     var title: String? { raw["title"]?.string }

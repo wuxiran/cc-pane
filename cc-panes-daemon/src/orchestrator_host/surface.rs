@@ -396,15 +396,19 @@ fn assemble(
         };
     task_binding_service.set_emitter(seed.events.clone());
     let backend = seed.terminal_backend.clone();
+    let session_index_repo = Arc::new(cc_panes_core::repository::SessionIndexRepository::new(
+        database.clone(),
+    ));
+    cc_panes_core::services::session_index_roots::register_learned_roots_source(
+        &session_index_repo,
+    );
     let workbench = Arc::new(WorkbenchService::new(
         WorkbenchRepository::new(database.clone()),
         Arc::new(
             cc_panes_core::services::workbench::StandardWorkbenchEnvironment::new(
                 launch_history_service.clone(),
                 task_binding_service.clone(),
-                Arc::new(cc_panes_core::repository::SessionIndexRepository::new(
-                    database.clone(),
-                )),
+                session_index_repo,
                 Arc::new(move || backend.get_all_status().unwrap_or_default()),
             ),
         ),

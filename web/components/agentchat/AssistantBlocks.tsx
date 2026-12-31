@@ -10,6 +10,7 @@ import type { AssistantBlock } from "./chatTurns";
 import { isSubagentRunning } from "./chatTurns";
 import { CopyButton, ItemView, MessageCopyContextMenu } from "./ChatItems";
 import ChatMarkdown from "./ChatMarkdown";
+import { useFindExpansion } from "./chatFindExpansion";
 import ThoughtBlock from "./ThoughtBlock";
 import { ContentBlockView, StatusBadge } from "./ToolCallCard";
 import ToolCallGroup from "./ToolCallGroup";
@@ -45,6 +46,7 @@ export function SubagentBlock({
 }: Omit<AssistantBlockViewProps, "block"> & { block: SubagentBlockData }) {
   const { t } = useTranslation("panes");
   const [userChoice, setUserChoice] = useState<boolean | null>(null);
+  useFindExpansion(block.id, () => setUserChoice(true));
   const running = isSubagentRunning(block.task);
   const expanded = userChoice ?? running;
   const { call } = block.task;
@@ -159,7 +161,7 @@ export default function AssistantBlockView({
       return (
         <MessageCopyContextMenu text={block.item.text}>
           <div className="agent-chat-answer group relative min-w-0">
-            <ChatMarkdown text={block.item.text} onOpenFile={onOpenLocation} cwd={cwd} />
+            <div data-chat-find-id={block.item.id}><ChatMarkdown text={block.item.text} onOpenFile={onOpenLocation} cwd={cwd} streaming={streaming} /></div>
             {showCopyAction ? (
               <div className="agent-chat-answer-actions mt-2 flex h-6 items-center">
                 <CopyButton text={block.item.text} label={t("agentChatCopy")} />

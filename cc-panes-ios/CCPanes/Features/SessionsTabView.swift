@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// iPhone 首页「会话」：终端、Agent 对话、本机对话和历史合成一份（规则见 `SessionHome`）。
-/// 需要你 → 团队（leader 带着 worker）→ 做完未看 → 进行中 → 最近。
+/// 需要你 → 团队（leader 带着 worker）→ 做完未看 → 进行中 → 空闲 → 最近。
 struct SessionsTabView: View {
     enum Route: Hashable {
         case terminal(TerminalRoute)
@@ -144,7 +144,8 @@ struct SessionsTabView: View {
                 }
             }
             section("做完未看", "envelope.badge", home.unread, tint: .blue)
-            section("进行中", "bolt.fill", home.active)
+            section("进行中", "bolt.fill", home.active, tint: .blue)
+            section("空闲", "moon.zzz", home.idle)
             if !home.recent.isEmpty {
                 Section {
                     ForEach(home.recent) { recentRow($0) }

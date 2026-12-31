@@ -46,6 +46,8 @@ pub(crate) struct RootContext {
     provider_config_dir: Option<PathBuf>,
     accounts: Vec<LoginAccountDir>,
     extra_account_dirs: AccountDirSettings,
+    /// hook 学到的会话根：CLI id 与目录。只用于按会话 id 读记录，不进 [`session_roots`]。
+    learned_roots: Vec<(String, String)>,
 }
 
 impl RootContext {
@@ -97,6 +99,11 @@ impl RootContext {
 
     pub fn with_providers(mut self, providers: &[Provider]) -> Self {
         self.accounts = login_account_dirs(providers);
+        self
+    }
+
+    pub fn with_learned_roots(mut self, roots: Vec<(String, String)>) -> Self {
+        self.learned_roots = roots;
         self
     }
 
@@ -173,6 +180,31 @@ pub(super) fn plain(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<SessionScanR
 /// 两个路径是不是同一个目录（解析软链接；目录不存在时只比较字面路径）。
 pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// 在一个 CLI 的全部会话根里按 `find` 找记录，含 hook 学到的目录；切换账号会把记录复制到
+/// 别的目录，同一会话有几份时取最近写过的。
+pub(super) fn newest_session_file(
+    store: &dyn CliSessionStore,
+    ctx: &RootContext,
+    find: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let known = session_roots(store, ctx, RootPurpose::Lookup)
+        .into_iter()
+        .map(|root| root.dir);
+    let learned = ctx
+        .learned_roots
+        .iter()
+        .filter(|(cli_tool, _)| cli_tool == store.id())
+        .map(|(_, dir)| PathBuf::from(dir));
+    let modified = |path: &PathBuf| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    known
+        .chain(learned)
+        .filter_map(|root| find(&root))
+        .map(|path| (modified(&path), path))
+        // 时间相同取先出现的：max_by_key 取最后一个，所以反过来用 reduce
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })
+        .map(|(_, path)| path)
 }
 
 /// 取一个 CLI 的会话根。同一目录只出现一次，先出现的为准。

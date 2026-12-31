@@ -32,6 +32,8 @@ const MAP_STORE_EXEMPTIONS = {
     "in-flight transcript save chains keyed by ACP session id, not ptySessionId; each entry removes itself when its write settles",
   "useAgentChatDraftStore.ts":
     "composer draft keyed by ACP chatId (= tab id); disposed by dropAgentChatState on explicit chat close",
+  "useChatDraftStashStore.ts":
+    "one-off read of the persisted draft stash, shared by all chats; not keyed by ptySessionId",
   "useFileTreeStore.ts": "local file-tree node index, not keyed by sessionId",
   "useMcpStore.ts":
     "request generations keyed by MCP workspace/project target, not ptySessionId; invalidated by clear",

@@ -37,6 +37,8 @@ import ChatAttachmentList from "./ChatAttachmentList";
 import ChatAddMenu from "./ChatAddMenu";
 import { startConfiguredChat } from "./startConfiguredChat";
 import "@/i18n/codexIntegrationResources";
+import i18n from "@/i18n";
+import { isSideCommand } from "./sideCommand";
 import { CODEX_APP_SERVER_ENGINE, codexEngineLabel } from "@/lib/codexIntegration";
 import {
   loadAutoApproveKinds,
@@ -202,6 +204,7 @@ export default function EnginePicker({ chatId, preferredEngineId, cwd, onPickCwd
 
   const remoteChecking = remote?.probe.status === "checking";
   const launch = useCallback(() => {
+    if (isSideCommand(draft)) return setAttachNotice(i18n.t("needsMainChat", { ns: "sideChat" }));
     if (!cwd || !selectedEngine || !engines?.some((engine) => engine.id === selectedEngine && engine.available) || startingEngine !== null) return;
     if (!remote) {
       // 运行配置只对声明了 launchProfileCli 的引擎下发（其余引擎后端会拒绝）。

@@ -93,8 +93,8 @@ struct WorkspaceTabView: View {
                         onOpen: { card in
                             launching = nil
                             openCard(card, computerId: link.id)
-                        }) { chosen, tool, resumeId in
-                let request = try chosen.requireRequest()
+                        }, loadProfiles: { (try? await link.api?.launchProfiles()) ?? [] }) { chosen, tool, resumeId in
+                let request = try chosen.requireRequest(tool, resumeId: resumeId)
                 let id = try await mirror.launch(request, tool: tool, resumeId: resumeId)
                 launching = nil
                 push(TerminalRoute(sessionId: id, title: request.title, computerId: link.id))
@@ -421,7 +421,7 @@ struct WorkspaceTabView: View {
         Task {
             guard let mirror = hub.link(target.computerId)?.mirror else { return }
             do {
-                let request = try target.requireRequest()
+                let request = try target.requireRequest(tool)
                 let id = try await mirror.launch(request, tool: tool)
                 push(TerminalRoute(sessionId: id, title: request.title, computerId: target.computerId))
             } catch APIError.forbidden {
