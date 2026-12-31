@@ -13,6 +13,60 @@ const edit = (path: string, status: "completed" | "failed" = "completed"): Agent
 const opts = { fromLabel: "Claude Code · Sonnet", toLabel: "Codex" };
 
 describe("handoff summary", () => {
+  it("carries cwd, latest plan and observed command status without asserting tests passed", () => {
+    const items: AgentChatItem[] = [
+      user("Fix parser and keep changes local"),
+      { type: "plan", id: "plan", at: 2, entries: [
+        { content: "Implement parser", status: "completed" }, { content: "Validate on Windows", status: "pending" },
+      ] },
+      { type: "tool_call", id: "command", at: 3, call: {
+        toolCallId: "test", kind: "execute", title: "npm run test", status: "failed",
+        rawInput: { hidden: "private-input" }, rawOutput: "private-output",
+      } },
+    ];
+    const summary = buildHandoffSummary(items, { ...opts, cwd: "/worktrees/parser" })!;
+    expect(summary).toContain("## Working directory\n/worktrees/parser");
+    expect(summary).toContain("- [pending] Validate on Windows");
+    expect(summary).toContain("- [failed] npm run test");
+    expect(summary).toContain("Check outputs and current Git state");
+    expect(summary).not.toContain("private-input");
+    expect(summary).not.toContain("private-output");
+  });
+
+  it("hands off plan or command records even without conversational text", () => {
+    const items: AgentChatItem[] = [{ type: "plan", id: "plan", at: 1, entries: [{ content: "Test the fix", status: "pending" }] }];
+    expect(buildHandoffSummary(items, opts)).toContain("- [pending] Test the fix");
+  });
+
+  it("preserves recent user instructions when assistant output exhausts the transcript budget", () => {
+    const summary = buildHandoffSummary([
+      user("Original task"), assistant("a".repeat(10000)), user("Do not modify the lockfile or push"),
+      assistant("b".repeat(10000)),
+    ], { ...opts, maxChars: 2_000 })!;
+    expect(summary).toContain("## Latest user instructions\nDo not modify the lockfile or push");
+    expect(summary.length).toBeLessThanOrEqual(2_000);
+  });
+
+  it("bounds oversized metadata and keeps a complete context wrapper", () => {
+    const items: AgentChatItem[] = [user("Original request"), ...Array.from({ length: 60 }, (_, index) => edit(`src/${index}/${"f".repeat(4000)}`)),
+      { type: "plan", id: "plan", at: 1, entries: Array.from({ length: 60 }, () => ({ content: "p".repeat(4000) })) },
+      { type: "tool_call", id: "cmd", at: 1, call: { toolCallId: "cmd", kind: "execute", title: "c".repeat(5000) } },
+    ];
+    for (const maxChars of [1_000, 2_000, 12_000]) {
+      const summary = buildHandoffSummary(items, { ...opts, cwd: "/" + "d".repeat(5000), maxChars })!;
+      expect(summary.length).toBeLessThanOrEqual(maxChars);
+      expect(summary.startsWith("<handoff_context>\n")).toBe(true);
+      expect(summary.endsWith("\n</handoff_context>")).toBe(true);
+      expect(summary).toContain("truncated");
+    }
+  });
+
+  it("omits context when the requested budget cannot hold its wrapper and instructions", () => {
+    for (const maxChars of [0, -1, 100]) {
+      expect(buildHandoffSummary([user("task")], { ...opts, maxChars })).toBeNull();
+    }
+  });
+
   it("returns null when there is nothing to hand off", () => {
     expect(buildHandoffSummary([{ type: "notice", id: "n", at: 1, text: "x" }], opts)).toBeNull();
   });
