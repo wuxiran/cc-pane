@@ -49,6 +49,24 @@ final class WorkspaceSwitchUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeChipsSwitchWorkspaceWithOneTap() throws {
+        let app = launch()
+        let bar = app.scrollViews["workspace-chips"].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 30))
+        shot("home-chips")
+        bar.buttons["基础设施"].tap()
+        XCTAssertTrue(app.navigationBars["基础设施"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["429 时显示重试倒计时"].exists)
+        shot("home-chip-selected")
+        bar.buttons["基础设施"].tap()
+        XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 5), "再点一下当前的回到全部")
+        bar.buttons["产品主线"].tap()
+        XCTAssertTrue(app.navigationBars["产品主线"].waitForExistence(timeout: 5))
+        bar.buttons["全部"].tap()
+        XCTAssertTrue(app.navigationBars["会话"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testWorkspaceDetailSwitchesInPlace() throws {
         // 不用 -workspaceOpen：那个调试参数在列表为空时会再把工作空间推回去，测不了返回
         let app = launch(["-initialTab", "workspace"])

@@ -151,6 +151,16 @@ struct SessionsTabView: View {
 
     private func list(_ home: SessionHome) -> some View {
         List {
+            let choices = hub.workspaceChoiceGroups
+            if choices.contains(where: { $0.choices.count > 1 }) || choices.count > 1 {
+                Section {
+                    WorkspaceChipBar(groups: choices, selected: scopedWorkspace == nil ? nil : scope) {
+                        scopeRaw = $0?.raw ?? ""
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+            }
             ForEach(hub.links) { link in
                 if let issue = link.issue {
                     LinkIssueRow(name: hub.name(link.id), message: issue.message, symbol: issue.symbol)
