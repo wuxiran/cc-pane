@@ -183,14 +183,34 @@ final class LinkHealthTests: XCTestCase {
         XCTAssertTrue(link.isDue(at: .now), "降级后立即到期，下一轮重新择优")
     }
 
-    func testNetworkErrorDemotesImmediately() {
+    func testOneNetworkErrorKeepsTheLinkOnline() {
         let link = ComputerLink(id: "a")
         link.setStatusForTesting(.online)
         link.recordRefresh(.skipped)
         XCTAssertEqual(link.status, .online)
         link.recordRefresh(.network)
+        XCTAssertEqual(link.status, .online, "一次超时不算离线")
+        XCTAssertTrue(link.isDue(at: .now), "但下一轮重新择优")
+        link.recordRefresh(.ok)
+        XCTAssertEqual(link.networkFailures, 0)
+        for _ in 0..<ComputerLink.maxNetworkFailures { link.recordRefresh(.network) }
         XCTAssertEqual(link.status, .offline)
         XCTAssertTrue(link.isDue(at: .now))
+    }
+
+    func testFailedReprobeKeepsOnlineUntilItRepeats() async {
+        let computer = Computer(id: "a", name: "a", addresses: ["http://10.0.0.1:1"])
+        let vault = TokenVault(store: MemorySecretStore())
+        let link = ComputerLink(id: "a")
+        link.setStatusForTesting(.online)
+        for attempt in 1...ComputerLink.maxNetworkFailures {
+            XCTAssertEqual(link.status, .online, "第 \(attempt) 次之前")
+            XCTAssertTrue(attempt == 1 || link.isDue(at: .now), "没探通要接着试")
+            await link.connect(computer, vault: vault, probe: { _ in false }, mocks: .init()) { _, _, _ in }
+        }
+        XCTAssertEqual(link.status, .offline)
+        await link.connect(computer, vault: vault, probe: { _ in false }, mocks: .init()) { _, _, _ in }
+        XCTAssertFalse(link.isDue(at: .now), "已经离线：照常退避")
     }
 
     func testRequestReconnectMakesOnlineLinkDue() {

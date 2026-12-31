@@ -11,12 +11,15 @@ struct SessionIndexEntry: Decodable, Sendable, Equatable {
     var title: String?
     var lastSummary: String
     var mtimeMs: Int64
+    /// 对话记录文件在电脑上的位置。
+    var filePath: String? = nil
 
     /// Claude 的子任务记录（`agent-…`）不是会话，续接必然失败，不列给用户。
     var isResumable: Bool { !(cliTool.lowercased() == "claude" && sessionId.hasPrefix("agent-")) }
 
     init(sessionId: String, cliTool: String, cwd: String, projectName: String = "", workspaceName: String? = nil,
-         firstPrompt: String = "", title: String? = nil, lastSummary: String = "", mtimeMs: Int64 = 0) {
+         firstPrompt: String = "", title: String? = nil, lastSummary: String = "", mtimeMs: Int64 = 0,
+         filePath: String? = nil) {
         self.sessionId = sessionId
         self.cliTool = cliTool
         self.cwd = cwd
@@ -26,10 +29,11 @@ struct SessionIndexEntry: Decodable, Sendable, Equatable {
         self.title = title
         self.lastSummary = lastSummary
         self.mtimeMs = mtimeMs
+        self.filePath = filePath
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionId, cliTool, cwd, projectName, workspaceName, firstPrompt, title, lastSummary, mtimeMs
+        case sessionId, cliTool, cwd, projectName, workspaceName, firstPrompt, title, lastSummary, mtimeMs, filePath
     }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +47,7 @@ struct SessionIndexEntry: Decodable, Sendable, Equatable {
         title = try? c.decodeIfPresent(String.self, forKey: .title)
         lastSummary = (try? c.decodeIfPresent(String.self, forKey: .lastSummary)) ?? ""
         mtimeMs = ((try? c.decodeIfPresent(Int64.self, forKey: .mtimeMs)) ?? nil) ?? 0
+        filePath = try? c.decodeIfPresent(String.self, forKey: .filePath)
     }
 
     /// 会话标题：CLI 自带标题 > 首条输入第一行 > 最近进展第一行；都读不出为空串。

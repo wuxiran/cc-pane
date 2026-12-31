@@ -185,7 +185,7 @@ struct WorkspaceTabView: View {
         resuming = row.id
         Task {
             defer { resuming = nil }
-            do { push(try await hub.resume(row)) } catch { quickError = error.localizedDescription }
+            do { push(try await hub.resume(row)) } catch is CancellationError {} catch { quickError = error.localizedDescription }
         }
     }
 

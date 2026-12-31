@@ -54,16 +54,19 @@ enum AddressProbe {
         }
     }
 
+    /// 电脑很忙时回得慢，3 秒会误判；能通的地址先回先用，放宽不会拖慢正常连接。
+    static let timeout: TimeInterval = 6
+
     /// 免鉴权的存活探针：`GET /api/health` → `{"ok":true}`。
     @Sendable static func healthProbe(_ url: URL) async -> Bool {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForRequest = timeout
         config.waitsForConnectivity = false
         DirectRoute.configure(config, for: url)
         let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url.appending(path: "/api/health"))
-        request.timeoutInterval = 3
+        request.timeoutInterval = timeout
         guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]

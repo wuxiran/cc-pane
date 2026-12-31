@@ -37,6 +37,9 @@ final class MirrorModel {
     /// 这台电脑上全部活会话卡（镜像卡 + 藏起来的无标签会话）。判断对话是否还在跑用这份。
     var liveCards: [MirrorCard] { allLiveCards(state: state, running: running, names: names) }
 
+    /// 这个对话可能还在跑时问用户：返回要打开的终端，nil = 仍然续接。
+    @ObservationIgnored var askRunning: ([ResumePlan.Candidate]) async throws -> String? = { try await ResumeQuestion.ask($0) }
+
     init(api: APIClient, chatService: (any AcpService)? = nil,
          mock: Bool = UserDefaults.standard.bool(forKey: "mockMirror")) {
         self.api = api
@@ -119,10 +122,15 @@ final class MirrorModel {
             return existing
         }
         var profileId = request.launchProfileId
-        if profileId == nil, let resume {
+        if let resume, tool != .none {
             // 续接沿用原来那份配置：换了启动程序 / 账号可能找不到这段对话
-            let history = (try? await api.launchHistory(limit: 500)) ?? []
-            profileId = Self.originalProfile(of: resume, in: history)
+            let plan = await resumePlan(resume, tool: tool, cwd: request.cwd, profileId: profileId)
+            if !plan.maybeRunning.isEmpty, let open = try await askRunning(plan.maybeRunning) {
+                lastLaunchReusedExisting = true
+                await refresh()
+                return open
+            }
+            profileId = plan.profileId
         }
         let created = try await api.createSession(projectPath: request.cwd, workspaceName: request.workspaceName,
                                                   workspacePath: request.workspacePath, cliTool: tool,
@@ -137,10 +145,22 @@ final class MirrorModel {
         return id
     }
 
-    /// 这个对话最近一次启动用的运行配置。
-    static func originalProfile(of resumeId: String, in history: [LaunchRecord]) -> String? {
-        history.filter { $0.resumeSessionId == resumeId }
-            .max { ($0.launchedAt ?? "") < ($1.launchedAt ?? "") }?.launchProfileId.flatMap(nonEmpty)
+    /// 续接用的配置 + 可能就是这个对话的活终端。对话索引较大，两件事都不需要时不取。
+    private func resumePlan(_ resumeId: String, tool: CliTool, cwd: String,
+                            profileId: String?) async -> (profileId: String?, maybeRunning: [ResumePlan.Candidate]) {
+        let cli = tool.rawValue
+        async let liveNow = try? api.sessions()
+        let history = (try? await api.launchHistory(limit: 500)) ?? []
+        let alive = Set((await liveNow ?? running).filter { !$0.exited }.map(\.sessionId))
+        var profile = profileId ?? ResumePlan.recordedProfile(of: resumeId, in: history)
+        let unknown = !ResumePlan.unidentified(cli: cli, history: history, alive: alive).isEmpty
+        guard profile == nil || unknown else { return (profile, []) }
+        let index = (try? await api.sessionIndex()) ?? []
+        if profile == nil {
+            let existing = Set(((try? await api.launchProfiles()) ?? []).map(\.id))
+            profile = ResumePlan.inferredProfile(of: resumeId, cli: cli, history: history, index: index, profiles: existing)
+        }
+        return (profile, ResumePlan.possiblyRunning(resumeId, cli: cli, cwd: cwd, history: history, index: index, alive: alive))
     }
 
     /// 这个对话此刻在电脑上跑着的终端。新版电脑端直接问（按启动记录 + 活会话判，含无标签的）；

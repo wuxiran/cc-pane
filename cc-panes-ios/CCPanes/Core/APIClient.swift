@@ -34,6 +34,11 @@ final class APIClient: Sendable {
     /// `ccp_dev_…` 设备令牌；nil = 走 Cookie / 免登录。
     let token: String?
     private let session: URLSession
+    /// 后台批量请求（离线同步、额度）用的另一组连接：每台电脑同时最多 4 条连接，
+    /// 混在一起时下载大快照会让点开会话、检查在线状态的请求排队甚至超时。
+    private let bulkSession: URLSession
+    /// 在 `APIClient.$isBulk.withValue(true) { … }` 里发的请求走后台那组。
+    @TaskLocal static var isBulk = false
     private let onTokenRejected: (@Sendable () -> Void)?
 
     /// `protocolClasses`：测试注入 URLProtocol 桩（自建 URLSession 不吃 URLProtocol.registerClass）。
@@ -51,6 +56,9 @@ final class APIClient: Sendable {
         DirectRoute.configure(config, for: baseURL)
         if let protocolClasses { config.protocolClasses = protocolClasses }
         session = URLSession(configuration: config)
+        config.httpMaximumConnectionsPerHost = 2
+        config.networkServiceType = .background
+        bulkSession = URLSession(configuration: config)
     }
 
     // MARK: - Auth
@@ -260,7 +268,7 @@ final class APIClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await (Self.isBulk ? bulkSession : session).data(for: request)
         } catch {
             throw APIError.network(error.localizedDescription)
         }

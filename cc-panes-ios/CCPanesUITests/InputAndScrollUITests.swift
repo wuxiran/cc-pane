@@ -46,6 +46,38 @@ final class InputAndScrollUITests: XCTestCase {
 
     /// 打开有历史的对话：每次都要直接看到最后一条（曾经时不时整页空白）。
     @MainActor
+    func testSlashPanelStaysAboveInputAndFilters() throws {
+        let app = launch(["-openSession", "d-api", "-openSessionTitle", "api-server"])
+        let input = app.descendants(matching: .any)["terminal-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 30))
+        input.tap()
+        app.buttons["terminal-slash"].tap()
+        let model = app.buttons["slash-model"]
+        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        XCTAssertTrue(model.isHittable, "常用命令在最上面，不用划")
+        XCTAssertTrue(input.isHittable, "面板不能盖住输入框")
+        XCTAssertGreaterThan(model.frame.minY, app.frame.height * 0.2, "面板不能顶到屏幕上方")
+        shot("slash-panel")
+        app.buttons["terminal-slash"].tap()
+        XCTAssertTrue(model.waitForNonExistence(timeout: 5), "再点一下收起")
+
+        input.typeText("/cle")
+        let clear = app.buttons["slash-clear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        XCTAssertFalse(model.exists, "按输入筛选")
+        shot("slash-filter")
+        clear.tap()
+        let cancel = app.alerts.buttons["取消"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "清空前先问")
+        cancel.tap()
+        XCTAssertEqual(input.value as? String, "/cle", "取消后输入还在")
+        clear.tap()
+        app.alerts.buttons["执行"].tap()
+        XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
+        XCTAssertFalse((input.value as? String ?? "").contains("/cle"), "执行后清掉打了一半的命令")
+    }
+
+    @MainActor
     func testOpeningChatWithHistoryIsNeverBlank() throws {
         for round in 1...4 {
             let app = launch(["-openChat", "mock-done", "-acpMock", "YES"])

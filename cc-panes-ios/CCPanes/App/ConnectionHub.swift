@@ -48,12 +48,16 @@ final class ComputerLink: Identifiable {
     private(set) var nextAttempt = Date.distantPast
     /// 在线期间连续刷新失败（非网络错）的次数；到 `maxRefreshFailures` 即降级重连。
     private(set) var refreshFailures = 0
+    /// 在线期间连续网络失败（请求超时 / 探测不通）的次数；到 `maxNetworkFailures` 才判离线。
+    private(set) var networkFailures = 0
     /// 在线连接被要求重新择优（refreshAll 遇到 linkFailing）。
     private(set) var reconnectRequested = false
     @ObservationIgnored private var connecting = false
 
     /// 在线时连续几轮刷新失败就判离线、重新择优地址。
     nonisolated static let maxRefreshFailures = 3
+    /// 一次超时说明不了什么（电脑忙、刚回前台、换网那一下）：连续这么多次才显示离线，之前只悄悄重新择优。
+    nonisolated static let maxNetworkFailures = 3
 
     init(id: String) { self.id = id }
 
@@ -67,8 +71,10 @@ final class ComputerLink: Identifiable {
         mirror?.state.groups.contains { $0.cards.contains { $0.chat?.chatId == chatId } } == true
     }
 
-    /// 已连上但最近一轮镜像拉取失败（网络抖动 / 电脑休眠）。
-    var linkFailing: Bool { status == .online && mirror?.lastRefreshFailed == true }
+    /// 已连上但镜像连着几轮没拉到（网络抖动 / 电脑休眠）；只失败一次不算。
+    var linkFailing: Bool {
+        status == .online && mirror?.lastRefreshFailed == true && refreshFailures + networkFailures >= 2
+    }
 
     /// 退避：2s、4s、8s… 封顶 60s。
     nonisolated static func backoff(failures: Int) -> TimeInterval {
@@ -79,19 +85,19 @@ final class ComputerLink: Identifiable {
                  mocks: ConnectionHub.Mocks, onInfo: @escaping @MainActor (String, URL, DeviceInfo?) -> Void) async {
         guard !connecting else { return }
         connecting = true
-        defer {
-            connecting = false
-            reconnectRequested = false
-        }
+        defer { connecting = false }
+        reconnectRequested = false
         if status != .online { status = .connecting }
         guard let url = await AddressProbe.pickBest(computer.addresses, probe: probe) else {
-            fail(.offline)
+            networkFailed()
             return
         }
         let token = computer.tokenAccount.flatMap(vault.token(for:))
         if computer.isPaired && token == nil { return fail(.unauthorized) }
         let id = self.id
-        let client = APIClient(baseURL: url, token: token) { [weak self] in
+        // 地址没变就沿用原来的客户端：已经建好的连接可以接着用
+        let current = api.flatMap { $0.baseURL == url && $0.token == token ? $0 : nil }
+        let client = current ?? APIClient(baseURL: url, token: token) { [weak self] in
             Task { @MainActor in self?.fail(.unauthorized) }
         }
         do {
@@ -101,7 +107,7 @@ final class ComputerLink: Identifiable {
             self.auth = auth
             via = AddressBook.kind(of: url)
             // 同一地址已在用就沿用模型（保留滚动 / 预览）；地址变了（局域网 ↔ Tailscale）才重建。
-            if api?.baseURL != url || api?.token != token {
+            if current == nil {
                 api = client
                 let chats = ChatListModel(service: mocks.acp && mocks.ownerId == id
                                           ? MockAcpService.shared : AcpEnvironment.live(api: client))
@@ -114,17 +120,23 @@ final class ComputerLink: Identifiable {
             status = .online
             failures = 0
             refreshFailures = 0
-            reconnectRequested = false
+            networkFailures = 0
             nextAttempt = .distantFuture
-            info = try? await client.deviceInfo()
-            onInfo(id, url, info)
         } catch {
-            fail(.offline)
+            if RefreshOutcome.of(error) == .network { networkFailed() } else { fail(.offline) }
+            return
+        }
+        // 机器名、版本不影响使用：不让列表等它
+        Task {
+            let found = try? await client.deviceInfo()
+            guard self.api === client else { return }
+            if let found { info = found }
+            onInfo(id, url, found)
         }
     }
 
     /// 按 tab 刷新该电脑的数据。
-    /// 刷新后按结果判健康度：网络错立即降级，其他失败连续 `maxRefreshFailures` 轮降级。
+    /// 刷新后按结果判健康度：网络错连续 `maxNetworkFailures` 次、其他失败连续 `maxRefreshFailures` 轮才降级。
     func refresh(_ parts: Set<ConnectionHub.Part>) async {
         guard status == .online else { return }
         // 自己节流、不等它跑完，结果也不计入连接健康度
@@ -147,8 +159,10 @@ final class ComputerLink: Identifiable {
         guard status == .online else { return } // 令牌失效等已在别处改了状态
         switch outcome {
         case .skipped: return
-        case .ok: refreshFailures = 0
-        case .network: demote()
+        case .ok:
+            refreshFailures = 0
+            networkFailures = 0
+        case .network: networkFailed()
         case .failed:
             refreshFailures += 1
             if refreshFailures >= Self.maxRefreshFailures { demote() }
@@ -173,8 +187,16 @@ final class ComputerLink: Identifiable {
     func setStatusForTesting(_ next: Status) { status = next }
     #endif
 
+    /// 一次网络失败。在线时先保留画面、下一轮重新择优，连着失败才判离线；本来就没连上的照常退避。
+    private func networkFailed() {
+        guard status == .online else { return fail(.offline) }
+        networkFailures += 1
+        if networkFailures >= Self.maxNetworkFailures { demote() } else { requestReconnect() }
+    }
+
     private func demote() {
         refreshFailures = 0
+        networkFailures = 0
         status = .offline
         markDue()
     }
@@ -293,7 +315,8 @@ final class ConnectionHub {
         }
         while !Task.isCancelled {
             if loopOwner == nil { loopOwner = scene }
-            if loopOwner == scene { beginCycle() }
+            // 后台会被系统挂起，发到一半的请求回来全是失败；回前台时 `refreshAll` 立即补一轮
+            if loopOwner == scene, UIApplication.shared.applicationState != .background { beginCycle() }
             try? await Task.sleep(for: .seconds(5))
         }
     }

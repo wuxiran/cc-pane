@@ -531,7 +531,9 @@ fn inherit_resume_profile(state: &AppState, request: &mut CoreCreateSessionReque
     match state
         .launch_history_service
         .launch_profile_for_resume(cli_tool.as_id(), resume_id)
-    {
+        .map(|found| {
+            found.or_else(|| profile_of_transcript_root(state, cli_tool.as_id(), resume_id))
+        }) {
         Ok(Some(profile)) if state.launch_profile_service.get_profile(&profile).is_some() => {
             request.launch_profile_id = Some(profile);
         }
@@ -540,6 +542,44 @@ fn inherit_resume_profile(state: &AppState, request: &mut CoreCreateSessionReque
             tracing::warn!(resume_id, %error, "failed to look up the profile of a resumed conversation");
         }
     }
+}
+
+/// 启动记录里没有这个对话的配置时按转录所在的数据目录推断：每个客户端各有自己的目录，
+/// 用同一目录里最近一次启动的那份（已删掉的配置跳过）。
+fn profile_of_transcript_root(state: &AppState, cli_tool: &str, resume_id: &str) -> Option<String> {
+    let index = &state.session_index_service;
+    let own = index.lookup_sessions(&[resume_id.to_string()]).ok()?;
+    let root = transcript_root(&own.first()?.file_path)?;
+    let records = state.launch_history_service.list(500).ok()?;
+    let candidates: Vec<(String, String)> = records
+        .into_iter()
+        .filter(|record| record.cli_tool == cli_tool)
+        .filter_map(|record| Some((record.resume_session_id?, record.launch_profile_id?)))
+        .filter(|(_, profile)| state.launch_profile_service.get_profile(profile).is_some())
+        .collect();
+    // 查索引一次有条数上限，分批查；记录按启动时间从新到旧，先对上的就是最近的
+    candidates.chunks(50).find_map(|batch| {
+        let ids: Vec<String> = batch.iter().map(|(resume, _)| resume.clone()).collect();
+        let same_root: std::collections::HashSet<String> = index
+            .lookup_sessions(&ids)
+            .ok()?
+            .into_iter()
+            .filter(|entry| transcript_root(&entry.file_path).as_ref() == Some(&root))
+            .map(|entry| entry.session_id)
+            .collect();
+        batch
+            .iter()
+            .find(|(resume, _)| same_root.contains(resume))
+            .map(|(_, profile)| profile.clone())
+    })
+}
+
+/// 转录路径里 `/projects/` 之前的那段 = 客户端的数据目录。
+fn transcript_root(file_path: &str) -> Option<String> {
+    let path = file_path.replace('\\', "/");
+    path.find("/projects/")
+        .filter(|at| *at > 0)
+        .map(|at| path[..at].to_string())
 }
 
 /// 这个对话已有 PTY 在跑 → 返回它（不新建）。调用方先登记的、还没绑 PTY 的启动记录顺手删掉，

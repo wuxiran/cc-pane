@@ -24,7 +24,7 @@ struct ReflowTerminalView: View {
     @State private var downloaded: URL?
     @State private var downloading: String?
     /// 输入框内容（「编辑」排队消息时放回这里）。
-    @State private var draft = ""
+    @State private var composer = ComposerText()
     /// 电脑端上报的会话状态（`/api/sessions`）与取到的时间：屏幕看不出忙闲时用它。
     @State private var remoteStatus: String?
     @State private var remoteStatusAt: Date?
@@ -55,10 +55,11 @@ struct ReflowTerminalView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if session.canWrite {
-                ReflowInputBar(enabled: session.canWrite, online: session.isInteractive,
+            // 会话已退出：再发什么都没人收，不显示输入栏
+            if session.canWrite, !hasExited {
+                ReflowInputBar(enabled: session.canWrite, online: session.isInteractive, lost: session.phase == .reconnecting,
                                busy: hold != nil || !queue.isEmpty, cliTool: cliTool,
-                               text: $draft, attachments: attachments) { bytes in
+                               composer: composer, draftKey: draftKey, attachments: attachments) { bytes in
                     session.send(bytes)
                 } key: { bytes, label in
                     pressKey(bytes, label: label)
@@ -110,7 +111,6 @@ struct ReflowTerminalView: View {
             }
         }
         .onAppear { restoreDraft() }
-        .onChange(of: draft) { _, text in ComposerDraftStore.shared.setText(draftKey, text) }
         .onChange(of: attachments) { old, _ in rememberAttachments(old: old) }
         .onAppear {
             menu = buffer.menu
@@ -149,13 +149,14 @@ struct ReflowTerminalView: View {
     }
 
     private var queue: SendQueue { queues.queue(session.sessionId) }
+    private var hasExited: Bool { if case .exited = session.phase { true } else { false } }
     private var draftKey: String { ComposerDraftStore.terminalKey(session.sessionId) }
 
     /// 上次没发出去的文字和附件放回来；没传完的附件接着传。
     private func restoreDraft() {
         let store = ComposerDraftStore.shared
         let saved = store.draft(draftKey)
-        if draft.isEmpty { draft = saved.text }
+        if composer.text.isEmpty { composer.text = saved.text }
         guard attachments.isEmpty else { return }
         attachments = saved.items.compactMap { item in
             let icon = item.fileName.map { FileAttachment.icon(for: URL(fileURLWithPath: $0)) }
@@ -236,7 +237,7 @@ struct ReflowTerminalView: View {
     private func edit(_ id: UUID) {
         guard let message = queues.update(session.sessionId, { $0.takeForEdit(id) }) else { return }
         if message.isKey { return }
-        draft = draft.isEmpty ? message.text : draft + " " + message.text
+        composer.text = composer.text.isEmpty ? message.text : composer.text + " " + message.text
         for path in message.paths {
             let name = (path as NSString).lastPathComponent
             attachments.append(PendingAttachment(thumbnail: FileAttachment.icon(for: URL(fileURLWithPath: path)),
@@ -891,11 +892,14 @@ private struct ReflowInputBar: View {
     let enabled: Bool
     /// 已连上（断网时仍可输入，发出的内容进队列）。
     let online: Bool
+    /// 连上过又断了（第一次连接、刚回前台不算断）。
+    let lost: Bool
     /// CLI 忙或队列里还有：发送会进队列（发送键换成「排队」图标）。
     let busy: Bool
     /// 会话的 CLI（「更多」面板把对应的快捷键组排在最前）。
     let cliTool: String?
-    @Binding var text: String
+    @Bindable var composer: ComposerText
+    let draftKey: String
     let attachments: [PendingAttachment]
     /// 直接写进终端（方向键 / 翻页：断网时丢弃，补发没有意义）。
     let send: (String) -> Void
@@ -914,6 +918,12 @@ private struct ReflowInputBar: View {
     /// 「/」面板的命令表（按会话的 CLI）。
     let commands: () -> [SlashCommands.Command]
     let runCommand: (String) -> Void
+    private var text: String {
+        get { composer.text }
+        nonmutating set { composer.text = newValue }
+    }
+    /// 剪贴板里有没有图片。查一次要跨进程，不能每敲一个字就查：只在出现、回到前台、剪贴板变化时更新。
+    @State private var canPasteImage = false
     @FocusState private var focused: Bool
     @State private var pickingPhotos = false
     @State private var pickingFiles = false
@@ -929,6 +939,12 @@ private struct ReflowInputBar: View {
     /// 锁定的粘滞修饰键：下一个按键栏 / 面板里的键或键盘上敲的字符带上它。
     @State private var sticky: StickyModifier?
     @State private var pins = TerminalKeyPins.shared
+    /// 点「/」打开的命令面板（输入框里打 `/` 也会出现）。
+    @State private var browsingCommands = false
+    /// 打着 `/…` 时手动收起了面板；命令打完或删掉后复位。
+    @State private var commandsDismissed = false
+    /// 等确认的命令。
+    @State private var confirming: SlashCommands.Command?
     /// 正在由菜单插入换行（不是按回车）。
     @State private var insertingNewline = false
 
@@ -958,6 +974,9 @@ private struct ReflowInputBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
+            if !shownCommands.isEmpty {
+                SlashCommandPanel(commands: shownCommands) { pick($0) }
+            }
             if !attachments.isEmpty { attachmentStrip }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -1003,7 +1022,7 @@ private struct ReflowInputBar: View {
                 attachMenu
                 commandMenu
                 HStack(alignment: .bottom, spacing: 4) {
-                    TextField(voice.isActive ? voicePlaceholder : placeholder, text: $text, axis: .vertical)
+                    TextField(voice.isActive ? voicePlaceholder : placeholder, text: $composer.text, axis: .vertical)
                         .lineLimit(1...8)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -1058,7 +1077,25 @@ private struct ReflowInputBar: View {
             CameraPicker { image in attach([image]) }
                 .ignoresSafeArea()
         }
-        .onChange(of: text) { old, new in textChanged(old: old, new: new) }
+        .onAppear { canPasteImage = UIPasteboard.general.hasImages }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            canPasteImage = UIPasteboard.general.hasImages
+        }
+        .onChange(of: text) { old, new in
+            ComposerDraftStore.shared.setText(draftKey, new)
+            textChanged(old: old, new: new)
+            if SlashCommands.query(in: new) == nil { commandsDismissed = false }
+            // 开始打普通文字：点开的面板让位
+            if !new.isEmpty { browsingCommands = false }
+        }
+        .alert("执行 \(confirming?.name ?? "")？",
+               isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+               presenting: confirming) { command in
+            Button("执行", role: .destructive) { run(command) }
+            Button("取消", role: .cancel) {}
+        } message: { command in
+            Text(command.hint)
+        }
         // 识别中的文字实时写进输入框（接在开始录音前的内容后面）
         .onChange(of: voice.partial) { _, partial in
             if let base = voiceBase, !partial.isEmpty { text = VoiceDraft.live(partial, after: base) }
@@ -1072,7 +1109,7 @@ private struct ReflowInputBar: View {
         }
         .onDisappear { voice.cancel() }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { voice.cancel() }
+            if phase == .active { canPasteImage = UIPasteboard.general.hasImages } else { voice.cancel() }
         }
         .alert("语音输入不可用", isPresented: Binding(get: { voice.alert != nil }, set: { if !$0 { voice.alert = nil } }),
                presenting: voice.alert) { info in
@@ -1123,20 +1160,38 @@ private struct ReflowInputBar: View {
         }
     }
 
-    /// 「/」：当前 CLI 的常用斜杠命令，点一下直接执行（`/model` 之类会弹选项菜单，再在上方按钮里选）。
+    /// 「/」：打开 / 收起命令面板。面板贴在输入栏上方，不盖住终端和输入框。
     private var commandMenu: some View {
-        Menu {
-            ForEach(commands()) { command in
-                Button { runCommand(command.name) } label: {
-                    Text(command.name)
-                    Text(command.hint)
-                }
-            }
+        Button {
+            let open = !shownCommands.isEmpty
+            browsingCommands = !open
+            commandsDismissed = open && SlashCommands.query(in: text) != nil
         } label: {
-            Image(systemName: "slash.circle.fill").font(.system(size: 28))
+            Image(systemName: shownCommands.isEmpty ? "slash.circle.fill" : "xmark.circle.fill")
+                .font(.system(size: 28))
                 .frame(width: 32, height: 32)
         }
-        .accessibilityLabel("斜杠命令")
+        .accessibilityLabel(shownCommands.isEmpty ? "斜杠命令" : "收起斜杠命令")
+        .accessibilityIdentifier("terminal-slash")
+    }
+
+    /// 面板里此刻的命令；空 = 不显示。
+    private var shownCommands: [SlashCommands.Command] {
+        if let query = SlashCommands.query(in: text), !commandsDismissed {
+            return SlashCommands.matches(query, in: commands())
+        }
+        return browsingCommands ? commands() : []
+    }
+
+    private func pick(_ command: SlashCommands.Command) {
+        if command.needsConfirm { confirming = command } else { run(command) }
+    }
+
+    /// 执行命令（`/model` 之类会弹选项菜单，再在上方按钮里选）。打了一半的 `/…` 清掉，其他草稿留着。
+    private func run(_ command: SlashCommands.Command) {
+        browsingCommands = false
+        if SlashCommands.query(in: text) != nil { text = "" }
+        runCommand(command.name)
     }
 
     /// 「＋」：从相册 / 拍照 / 剪贴板发图片给终端（对应桌面在终端里粘贴、拖入图片）。
@@ -1151,7 +1206,7 @@ private struct ReflowInputBar: View {
                 let images = UIPasteboard.general.images ?? []
                 if !images.isEmpty { attach(images) }
             }
-            .disabled(!UIPasteboard.general.hasImages)
+            .disabled(!canPasteImage)
             Button("换行", systemImage: "return") {
                 insertingNewline = true
                 text += "\n"
@@ -1244,7 +1299,7 @@ private struct ReflowInputBar: View {
     private var queues: Bool { busy || !online }
 
     private var placeholder: String {
-        if !online { return "网络断了，发出的会在恢复后发送" }
+        if !online { return lost ? "连接断了，正在重连，发出的稍后发送" : "正在连接，发出的会在连上后发送" }
         if busy { return "正在忙，发出的会排队" }
         return attachments.isEmpty ? "发送到终端" : "写点说明（可不写）"
     }
@@ -1405,6 +1460,44 @@ private struct CameraPicker: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}
+
+/// 斜杠命令面板：一行一条，最多露出四行半（看得出还能往下划），常用的在最上面。
+private struct SlashCommandPanel: View {
+    let commands: [SlashCommands.Command]
+    let pick: (SlashCommands.Command) -> Void
+    private static let rowHeight: CGFloat = 44
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(commands) { command in
+                    Button { pick(command) } label: {
+                        HStack(spacing: 12) {
+                            Text(command.name)
+                                .font(.system(size: 15, weight: .medium).monospaced())
+                                .foregroundStyle(.white)
+                            Spacer(minLength: 8)
+                            Text(command.hint)
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(height: Self.rowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("slash-\(command.name.dropFirst())")
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(CGFloat(commands.count), 4.5) * Self.rowHeight)
+        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 8)
     }
 }
 
