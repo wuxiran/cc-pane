@@ -213,10 +213,14 @@ struct HomeSessionActions: ViewModifier {
     let marks: SessionMarks
     var onKill: (() -> Void)?
     var onDelete: (() -> Void)?
+    /// 非 nil 时多给一个「收藏」（历史页）。
+    var favorite: FavoriteConversation?
 
     private var computerId: String { session.computerId }
     private var id: String { session.sessionId }
     private var unread: Bool { marks.isUnread(computerId, id) }
+    /// 历史页里归档的会话仍然列着，所以要能取消。
+    private var archived: Bool { marks.book.mark(marks.key(computerId, id))?.archived == true }
 
     func body(content: Content) -> some View {
         if let onDelete {
@@ -231,14 +235,19 @@ struct HomeSessionActions: ViewModifier {
                         .tint(.blue)
                     Button(session.pinned ? "取消置顶" : "置顶", systemImage: session.pinned ? "pin.slash" : "pin", action: togglePin)
                         .tint(.orange)
+                    if let favorite { FavoriteButton(item: favorite) }
                 }
                 .swipeActions(edge: .trailing) {
                     if let onKill { Button("关闭", systemImage: "xmark", role: .destructive, action: onKill) }
-                    Button("归档", systemImage: "archivebox", action: archive).tint(.gray)
+                    archiveButton.tint(.gray)
                     Button("稍后", systemImage: "clock") { snooze(.oneHour) }.tint(.indigo)
                 }
                 .contextMenu { menu }
         }
+    }
+
+    private var archiveButton: some View {
+        Button(archived ? "取消归档" : "归档", systemImage: archived ? "tray.and.arrow.up" : "archivebox", action: archive)
     }
 
     @ViewBuilder private var menu: some View {
@@ -247,7 +256,8 @@ struct HomeSessionActions: ViewModifier {
         Menu("稍后提醒", systemImage: "clock") {
             ForEach(SnoozeOption.allCases) { option in Button(option.label) { snooze(option) } }
         }
-        Button("归档", systemImage: "archivebox", action: archive)
+        archiveButton
+        if let favorite { FavoriteButton(item: favorite) }
         if let card = session.card, session.isTerminal {
             Section {
                 if let tab = card.shareMeta.tabId {
@@ -265,7 +275,7 @@ struct HomeSessionActions: ViewModifier {
 
     private func toggleUnread() { marks.setUnread(computerId, id, !unread) }
     private func togglePin() { withAnimation(.snappy) { marks.setPinned(computerId, id, !session.pinned) } }
-    private func archive() { withAnimation(.snappy) { marks.setArchived(computerId, id, true) } }
+    private func archive() { withAnimation(.snappy) { marks.setArchived(computerId, id, !archived) } }
     private func snooze(_ option: SnoozeOption) {
         withAnimation(.snappy) { marks.snooze(computerId, id, until: option.date(from: .now)) }
     }
