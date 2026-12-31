@@ -223,6 +223,7 @@ struct HomeSessionActions: ViewModifier {
     let session: HomeSession
     let marks: SessionMarks
     var onKill: (() -> Void)?
+    var onSwitch: (() -> Void)?
     var onDelete: (() -> Void)?
     /// 打开定时任务；nil = 这台电脑不支持 / 不是标签里的会话。
     var onSchedule: (() -> Void)?
@@ -269,6 +270,9 @@ struct HomeSessionActions: ViewModifier {
         Button(unread ? "标记已读" : "标记未读", systemImage: unread ? "envelope.open" : "envelope.badge", action: toggleUnread)
         Menu("稍后提醒", systemImage: "clock") {
             ForEach(SnoozeOption.allCases) { option in Button(option.label) { snooze(option) } }
+        }
+        if let onSwitch {
+            Button("切换配置（账号 / 供应商）", systemImage: "arrow.left.arrow.right", action: onSwitch)
         }
         TabScheduleMenuItem(count: schedules, action: onSchedule)
         archiveButton

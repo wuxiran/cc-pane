@@ -77,6 +77,41 @@ final class SessionHomeUITests: XCTestCase {
         }
     }
 
+    /// 首页看额度；在跑的 Claude 会话换一份配置后仍停在终端页。
+    func testQuotaAndSwitchProfile() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoMode", "YES", "-appearance", "dark"]
+        app.launch()
+        let quota = app.buttons["home-quota"].firstMatch
+        XCTAssertTrue(quota.waitForExistence(timeout: 20), "首页没有额度")
+        attach(app, "home-quota")
+        quota.tap()
+        XCTAssertTrue(app.staticTexts["额度"].waitForExistence(timeout: 5))
+        attach(app, "quota")
+        app.buttons["完成"].firstMatch.tap()
+
+        app.launchArguments += ["-openSession", "d-api"]
+        app.launch()
+        let more = app.navigationBars.buttons.matching(NSPredicate(format: "label IN {'更多', 'More', 'ellipsis.circle'}")).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 20))
+        more.tap()
+        let entry = app.buttons["切换配置（账号 / 供应商）"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "终端菜单里没有切换配置")
+        entry.tap()
+        let work = app.buttons["switch-profile-p-work"].firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 10))
+        attach(app, "switch-profile")
+        work.tap()
+        app.buttons["切换并接着聊"].firstMatch.tap()
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: work)
+        waitForExpectations(timeout: 15)
+        XCTAssertTrue(app.textViews["terminal-input"].firstMatch.waitForExistence(timeout: 10)
+            || app.textFields["terminal-input"].firstMatch.exists, "切换后没有留在终端页")
+        attach(app, "switched")
+    }
+
     /// 新建会话时能选运行配置，关掉再打开还记得。
     func testLaunchSheetRemembersProfile() throws {
         continueAfterFailure = false

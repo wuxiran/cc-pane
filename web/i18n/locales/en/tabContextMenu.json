@@ -27,5 +27,7 @@
   "switchLaunchProfileConfirmBody": "This closes the current session, then reopens it in place with \"{{name}}\" and resumes the same conversation. Any response in progress will be interrupted. Continue?",
   "switchLaunchProfileDone": "Switched to \"{{name}}\", resuming the conversation",
   "switchLaunchProfileFailed": "Couldn't switch. The original session is unchanged",
+  "switchLaunchProfileUnavailable": "This launch profile is gone or cannot run Claude",
+  "switchLaunchProfileNoTab": "No open tab on this computer has this session, or it is not a local Claude session",
   "switchLaunchProfileNoSession": "This session has no conversation to resume yet. Send a message first, then switch"
 }

@@ -166,8 +166,20 @@ enum DemoCatalog {
                                          "workspaceName": s.workspace,
                                          "launchedAt": iso(now.addingTimeInterval(-Double(s.agoSeconds) - 1_800))]
             if let resume = s.resumeId { record["resumeSessionId"] = resume }
+            if s.cliTool == "claude" { record["launchProfileId"] = "p-default" }
+            if s.cliTool == "codex" { record["launchProfileId"] = "p-codex" }
             return record
         }
+    }
+
+    /// 订阅额度（GET /api/session-cost/{id} 的 rateLimits）。
+    static func quota(_ sessionId: String, now: Date) -> [String: Any]? {
+        guard let tool = session(sessionId)?.cliTool, tool == "claude" || tool == "codex" else { return nil }
+        let stamp = { (after: Double) in Int64(now.addingTimeInterval(after).timeIntervalSince1970 * 1000) }
+        let (short, long) = tool == "claude" ? (78.0, 33.0) : (12.0, 41.0)
+        return ["source": "demo", "planType": NSNull(), "limitReachedType": NSNull(), "observedAt": stamp(-120),
+                "windows": [["slot": "primary", "usedPercent": short, "windowMinutes": 300, "resetsAt": stamp(7_800)],
+                            ["slot": "secondary", "usedPercent": long, "windowMinutes": 10_080, "resetsAt": stamp(260_000)]]]
     }
 
     static func iso(_ date: Date) -> String { date.formatted(.iso8601) }

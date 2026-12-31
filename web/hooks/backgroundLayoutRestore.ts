@@ -18,16 +18,18 @@ function restoreQueueSnapshot(): { active: number; pending: number } {
 }
 
 // 后台逐步恢复非当前布局里还没有活会话的终端。当前布局由已挂载的 TerminalView 负责。
-export async function runBackgroundLayoutRestore(): Promise<void> {
+// 给了 onlyLeafId 就只恢复那一格（不限布局，由调用方确认它没有挂载）。
+export async function runBackgroundLayoutRestore(onlyLeafId?: string): Promise<void> {
   const store = usePanesStore.getState();
   const currentLayoutId = store.currentLayoutId;
   const targets = store.getRestorableTabs().flatMap(({ tab, layoutId }) => {
-    if (layoutId === currentLayoutId || tab.contentType !== "terminal" || !tab.projectPath) {
+    if ((!onlyLeafId && layoutId === currentLayoutId) || tab.contentType !== "terminal" || !tab.projectPath) {
       return [];
     }
     return collectTerminalLeaves(tab.terminalRootPane)
       .filter((leaf) => (
-        !leaf.sessionId
+        (!onlyLeafId || leaf.id === onlyLeafId)
+        && !leaf.sessionId
         && !leaf.restoreBlockedReason
         && !hasLiveSavedSession(leaf.savedSessionId)
       ))
@@ -66,7 +68,7 @@ export async function runBackgroundLayoutRestore(): Promise<void> {
           || freshLeaf.sessionId
           || freshLeaf.restoreBlockedReason
           || hasLiveSavedSession(freshLeaf.savedSessionId)
-          || fresh.layoutId === live.currentLayoutId
+          || (!onlyLeafId && fresh.layoutId === live.currentLayoutId)
           || !live.canCreateTerminalSession(tab.id, leaf.id, expectedSavedSessionId)
         ) {
           writeTerminalRestoreLog(tab.id, leaf.id, "background.create.cancelled-before-create");
@@ -104,6 +106,10 @@ export async function runBackgroundLayoutRestore(): Promise<void> {
           launchClaude: freshLeaf.launchClaude ?? tab.launchClaude,
           cliTool: freshLeaf.cliTool ?? tab.cliTool,
           resumeId: freshLeaf.resumeId ?? tab.resumeId,
+          skipMcp: freshLeaf.launchExtras?.skipMcp,
+          appendSystemPrompt: freshLeaf.launchExtras?.appendSystemPrompt,
+          yoloMode: freshLeaf.launchExtras?.yolo,
+          adapterOptions: freshLeaf.launchExtras?.adapterOptions,
           ssh: freshLeaf.ssh ?? tab.ssh,
           wsl: freshLeaf.wsl ?? tab.wsl,
           originLayoutId: layoutId,

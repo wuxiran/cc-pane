@@ -23,6 +23,8 @@ pub mod events {
     pub const CLOSE_FILE: &str = "orchestrator-close-file";
     /// 往返查询：`close_tab`，前端按 tabId 关标签后回包。
     pub const CLOSE_TAB: &str = "orchestrator-close-tab";
+    /// 往返查询：手机给一个在跑的会话换运行配置，主窗口原位重开后回包（不是 MCP 工具）。
+    pub const SWITCH_LAUNCH_PROFILE: &str = "orchestrator-switch-launch-profile";
     /// 往返查询：`list_open_files`。
     pub const QUERY_OPEN_FILES: &str = "orchestrator-query-open-files";
     /// 往返查询：`list_panes` / `message_tab` / plan reconcile。

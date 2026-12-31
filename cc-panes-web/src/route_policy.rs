@@ -123,6 +123,7 @@ pub const ROUTE_POLICY: &[RoutePolicy] = &[
     r(POST, "/api/sessions/{id}/write", WriteAllowed),
     r(POST, "/api/sessions/{id}/submit", WriteAllowed),
     r(POST, "/api/sessions/{id}/resize", WriteAllowed),
+    r(POST, "/api/sessions/{id}/switch-profile", WriteAllowed),
     r(POST, "/api/sessions/{id}/adopt", DbWrite),
     r(POST, "/api/sessions/{id}/release", WriteAllowed),
     r(DELETE, "/api/sessions/{id}", WriteAllowed),

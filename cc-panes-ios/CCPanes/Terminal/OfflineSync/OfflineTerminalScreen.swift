@@ -15,13 +15,23 @@ struct TerminalDestination: View {
     var onTouch: (() -> Void)?
     /// 等待电脑连上时的占位（默认 = 黑底「连接中…」+ 会话标题，iPad 分屏可传自己的占位）。
     var waiting: AnyView?
+    /// 切换配置后会话 id 变了：由调用方换掉路由；没给就在本页里直接换。
+    var onReplaced: ((String) -> Void)?
     @State private var wentLive = false
+    @State private var replacement: (from: String, to: String)?
+
+    private var liveId: String { replacement?.from == sessionId ? replacement?.to ?? sessionId : sessionId }
 
     var body: some View {
+        let sessionId = liveId
         let offline = OfflineSync.shared.hasRecord(sessionId)
         if let link, let api = link.api, link.status.isOnline || wentLive || !offline {
             TerminalScreen(sessionId: sessionId, title: title, api: api, canWrite: link.canWrite, meta: meta,
-                           computerId: link.id, focusRequest: focusRequest, onFocusConsumed: onFocusConsumed, onTouch: onTouch)
+                           computerId: link.id, focusRequest: focusRequest, onFocusConsumed: onFocusConsumed, onTouch: onTouch,
+                           onReplaced: { next in
+                               if let onReplaced { onReplaced(next) } else { replacement = (self.sessionId, next) }
+                           })
+                .id(sessionId)
                 .onAppear { wentLive = true }
         } else if offline {
             OfflineTerminalScreen(sessionId: sessionId, title: title)

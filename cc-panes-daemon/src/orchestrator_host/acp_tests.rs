@@ -294,6 +294,12 @@ async fn daemon_acp_rejects_duplicate_owners_and_desktop_only_engines() {
     let response = request(port, "POST", "/acp/chats", &auth, Some(&body)).await;
     assert_eq!(response.status, 503);
     assert_eq!(response.json()["code"], "ACP_DESKTOP_REQUIRED");
+    // 换运行配置只能由桌面窗口做：窗口没开就拒绝，不碰会话。
+    let path = "/acp/sessions/s-1/switch-profile";
+    let body = json!({"launchProfileId":"work"});
+    let response = request(port, "POST", path, &auth, Some(&body)).await;
+    assert_eq!(response.status, 503);
+    assert_eq!(response.json()["code"], "WINDOW_UNAVAILABLE");
     for reserved in ["bot-123", "auto-456", "bot%2D123"] {
         let path = format!("/acp/chats/{reserved}/permission");
         assert_eq!(
