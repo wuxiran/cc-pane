@@ -164,7 +164,13 @@ struct WorkspaceTabView: View {
     }
 
     private func visibleWorkspaces(_ link: ComputerLink) -> [Workspace] {
-        (link.workspaces?.workspaces ?? []).filter { !$0.projects.isEmpty || $0.trimmedPath != nil }
+        WorkspaceHome.listable(link.workspaces?.workspaces ?? [])
+    }
+
+    /// 在工作空间里原地换到另一个：换掉导航栈顶那一层，返回仍回到列表。
+    private func switchWorkspace(to scope: WorkspaceScope) {
+        let route = WorkspaceRoute.workspace(computerId: scope.computerId, workspaceId: scope.workspaceId)
+        if case .workspace? = path.last { path[path.count - 1] = route } else { path.append(route) }
     }
 
     private func historyWorkspaces(_ computerId: String?) -> [SessionHistoryView.Scope] {
@@ -351,29 +357,46 @@ struct WorkspaceTabView: View {
         let mine = rows(link).filter { WorkspaceHome.belongs($0, to: workspace) }
         return List {
             Section {
-                Button { launching = target } label: {
-                    Label("在这个工作空间新开会话", systemImage: "plus")
+                VStack(alignment: .leading, spacing: 12) {
+                    if let path = workspace.trimmedPath {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder").font(.caption)
+                            Text(abbreviatePath(path)).lineLimit(1).truncationMode(.middle)
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    }
+                    Button { launching = target } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus")
+                            Text("新开会话")
+                        }
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .disabled(target.request == nil || !link.canWrite)
+                    .contextMenu { quickItems(target, canWrite: link.canWrite) }
+                    .accessibilityLabel("在这个工作空间新开会话")
                 }
-                .buttonStyle(.borderedProminent)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
-                .disabled(target.request == nil || !link.canWrite)
-                .contextMenu { quickItems(target, canWrite: link.canWrite) }
-            } footer: {
-                if let path = workspace.trimmedPath { Text(abbreviatePath(path)) }
             }
             if !mine.isEmpty {
                 Section {
                     ForEach(mine.prefix(Self.continueLimit)) { row in sessionButton(row, showPlace: false) }
                     if mine.count > Self.continueLimit {
-                        Button("这个工作空间的全部历史（\(mine.count)）") {
-                            path.append(.history(computerId: link.id, workspaceId: workspace.id))
+                        NavigationLink(value: WorkspaceRoute.history(computerId: link.id, workspaceId: workspace.id)) {
+                            HStack {
+                                Label("全部历史", systemImage: "clock.arrow.circlepath")
+                                Spacer()
+                                Text("\(mine.count)").foregroundStyle(.secondary).monospacedDigit()
+                            }
+                            .font(.subheadline)
                         }
-                        .font(.subheadline)
-                        .frame(maxWidth: .infinity)
                     }
                 } header: {
                     Text("这里的会话").homeSectionHeader()
@@ -398,6 +421,24 @@ struct WorkspaceTabView: View {
         .readableContentWidth()
         .navigationTitle(workspace.displayName)
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            let choices = hub.workspaceChoiceGroups
+            if choices.contains(where: { $0.choices.count > 1 }) || choices.count > 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Section("换到另一个工作空间") {
+                            WorkspaceMenuItems(groups: choices,
+                                               selected: WorkspaceScope(computerId: link.id, workspaceId: workspace.id),
+                                               pick: switchWorkspace)
+                        }
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                    }
+                    .accessibilityLabel("切换工作空间")
+                    .accessibilityIdentifier("workspace-switch")
+                }
+            }
+        }
         .refreshable { await hub.refreshAll() }
     }
 
@@ -534,7 +575,8 @@ extension View {
     }
 }
 
-/// 一条会话：状态点 + 标题 + 状态词（做完未读再加蓝点）；第二行最近进展；第三行位置 · CLI · 环境 · 时间。
+/// 一条会话：CLI 图标（做完未看的右上角带蓝点，已结束的变淡）+ 标题 + 状态词；
+/// 第二行最近进展；第三行位置 · CLI · 环境 · 时间。和首页的会话行同一个样子。
 struct SessionRowView: View {
     let row: SessionRow
     var showPlace = true
@@ -545,36 +587,55 @@ struct SessionRowView: View {
     var schedules = 0
 
     var body: some View {
-        let phase = row.phase
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                PhaseDot(phase: phase ?? .exited, size: 8)
-                Text(row.title).font(.body.weight(.semibold)).lineLimit(1)
-                if favorite {
-                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow).accessibilityLabel("已收藏")
+        HStack(alignment: .top, spacing: 12) {
+            CLIGlyph(tool: row.entry.cliTool, size: 34)
+                .opacity(row.live == nil ? 0.55 : 1)
+                .overlay(alignment: .topTrailing) {
+                    if unread {
+                        UnreadDot(size: 10)
+                            .overlay(Circle().strokeBorder(DK.card, lineWidth: 1.5))
+                            .offset(x: 3, y: -3)
+                    }
                 }
-                TabScheduleMark(count: schedules)
-                Spacer(minLength: 6)
-                if busy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    if unread { UnreadDot() }
-                    Text(WorkspaceHome.statusText(row))
-                        .font(.footnote)
-                        .foregroundStyle(phase.map(\.color) ?? Color.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(row.title).font(.body.weight(.semibold)).lineLimit(1)
+                    if favorite {
+                        Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow).accessibilityLabel("已收藏")
+                    }
+                    TabScheduleMark(count: schedules)
+                    Spacer(minLength: 6)
+                    if busy { ProgressView().controlSize(.small) } else { status }
                 }
+                if !row.subtitle.isEmpty {
+                    Text(row.subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Text(([computer ?? ""] + [WorkspaceHome.meta(row, showPlace: showPlace)]).filter { !$0.isEmpty }
+                    .joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            if !row.subtitle.isEmpty {
-                Text(row.subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 16)
-            }
-            Text(([computer ?? ""] + [WorkspaceHome.meta(row, showPlace: showPlace)]).filter { !$0.isEmpty }
-                .joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 16)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    /// 行尾状态词：等你回复用实底，其余只是有颜色的字；已结束的是灰字。
+    @ViewBuilder private var status: some View {
+        let text = WorkspaceHome.statusText(row)
+        if row.phase == .waiting {
+            Text(text)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.orange, in: Capsule())
+                .fixedSize()
+        } else {
+            Text(text).font(.footnote.weight(.medium))
+                .foregroundStyle(row.phase.map(\.color) ?? Color.secondary).fixedSize()
+        }
     }
 }
 
