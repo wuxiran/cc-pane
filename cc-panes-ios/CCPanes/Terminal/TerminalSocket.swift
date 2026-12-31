@@ -92,11 +92,7 @@ final class TerminalSocket: TerminalChannel, @unchecked Sendable {
     }
 
     private func send(_ command: [String: Any]) {
-        var payload = command
-        payload["version"] = 1
-        payload["requestId"] = UUID().uuidString
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let text = String(data: data, encoding: .utf8) else { return }
+        guard let text = try? TerminalCommandFrame.encode(command) else { return }
         task.send(.string(text)) { _ in }
     }
 
