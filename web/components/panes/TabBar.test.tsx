@@ -484,6 +484,13 @@ describe("标签小标题：你最后发的那句", () => {
     expect(screen.getByTestId("tab-last-prompt")).toHaveTextContent("继续检查 CI");
   });
 
+  it("still shows with many tabs in the densest size", () => {
+    useSessionPromptStore.setState({ prompts: { "s-active": "继续做" } });
+    const others = Array.from({ length: 8 }, (_, index) => makeTab(`tab-${index}`, `Tab ${index}`));
+    renderTabBar({ tabs: [terminalTab(), ...others] });
+    expect(screen.getByTestId("tab-last-prompt")).toHaveTextContent("继续做");
+  });
+
   it("stays a single line without a prompt or when it equals the title", () => {
     const { unmount } = renderTabBar({ tabs: [terminalTab()] });
     expect(screen.queryByTestId("tab-last-prompt")).not.toBeInTheDocument();

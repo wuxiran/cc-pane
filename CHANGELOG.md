@@ -7,7 +7,7 @@
 ## 0.14.1 - Unreleased
 
 ### Added
-- Tabs show the last message you sent in that session in small text under the title, for terminals and Agent chats. At the densest tab size it appears only in the tooltip.
+- Tabs show the last message you sent in that session in small text under the title, for terminals and Agent chats.
 - If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
 - Notifications can be muted: notification cards and the notification panel both have a Mute button, from 15 minutes to 2 hours or any number of minutes you enter. While muted there are no popups or sounds, and alerts still go to the history. It is the same switch as the tray's pause menu.
 - Schedules on a terminal tab or an Agent Chat: right-click the tab and choose "Schedules…" to send its agent a message at set times, or to run a command if it is a plain shell. Run them at an interval, daily, weekly, monthly, once or by cron; choose whether to skip or queue when the tab is busy; pause them or run them now. Tabs with schedules show a clock, and hovering over it shows the next run. Closing such a tab lists its schedules first. They stop when the tab closes and resume if you reopen it. CC-Panes has to be running for them to fire.

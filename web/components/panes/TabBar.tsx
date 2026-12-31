@@ -292,7 +292,7 @@ function SortableTab({
         ) : (
           <span className="flex min-w-0 flex-1 flex-col justify-center">
             <span
-              className={`min-w-0 truncate ${promptText ? "leading-[16px]" : ""}`}
+              className={`min-w-0 truncate ${promptText ? d.promptTitle : ""}`}
               onPointerDown={(e) => {
                 if (e.detail > 1) {
                   e.stopPropagation();
