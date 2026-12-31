@@ -55,9 +55,8 @@ pub(super) fn refresh(
         Ok(state) => state.generation,
         Err(_) => return,
     };
-    let url = match view.url() {
-        Ok(url) => url,
-        Err(_) => return,
+    let Some(url) = super::address::current(&view) else {
+        return;
     };
     tauri::async_runtime::spawn(async move {
         let Ok(raw) = call_devtools_protocol(
@@ -75,7 +74,7 @@ pub(super) fn refresh(
             .lock()
             .map(|state| state.generation != generation)
             .unwrap_or(true)
-            || view.url().ok().as_ref() != Some(&url)
+            || super::address::current(&view).as_ref() != Some(&url)
         {
             return;
         }

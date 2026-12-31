@@ -23,7 +23,10 @@ impl BrowserTabManager {
         })
     }
 
-    fn page_state(&self, tab_id: &str) -> AppResult<std::sync::Arc<Mutex<BrowserPageState>>> {
+    pub(super) fn page_state(
+        &self,
+        tab_id: &str,
+    ) -> AppResult<std::sync::Arc<Mutex<BrowserPageState>>> {
         self.tabs
             .lock()
             .map_err(|_| "browser registry lock is poisoned")?
@@ -105,16 +108,23 @@ impl BrowserTabManager {
             .lock()
             .map_err(|_| "browser registry lock is poisoned")?
             .iter()
-            .map(|(id, entry)| (id.clone(), entry.label.clone(), entry.visibility.visible))
+            .map(|(id, entry)| {
+                (
+                    id.clone(),
+                    entry.label.clone(),
+                    entry.visibility.visible,
+                    entry.page_state.clone(),
+                )
+            })
             .collect::<Vec<_>>();
         let mut tabs = Vec::new();
-        for (tab_id, label, visible) in entries {
+        for (tab_id, label, visible, page) in entries {
             if let Some(view) = app.get_webview(&label) {
-                let url = view.url().map_err(|error| error.to_string())?;
+                let url = super::address::shown(&view, &page);
                 tabs.push(BrowserTabInfo {
                     tab_id,
-                    title: url.host_str().unwrap_or("Browser").into(),
-                    url: url.to_string(),
+                    title: super::address::host(&url),
+                    url,
                     visible,
                 });
             }

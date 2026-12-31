@@ -4,6 +4,7 @@ pub mod binary_identity;
 pub mod claude_path;
 pub mod command;
 pub mod context_size;
+pub mod diagnostic_log;
 pub mod disk_follower;
 pub mod error;
 pub mod error_codes;

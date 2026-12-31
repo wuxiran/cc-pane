@@ -676,17 +676,31 @@ pub struct SessionListItem {
     pub last_prompt: Option<String>,
 }
 
+/// 问终端后端（daemon 模式下是一次同步的 HTTP 往返）：放到阻塞线程上，
+/// daemon 慢的时候不占住本来就只有几条的 I/O 线程，拖慢别的请求。
+async fn with_backend<T: Send + 'static>(
+    state: &AppState,
+    call: impl FnOnce(&dyn TerminalBackend) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    let backend = state.terminal_backend.clone();
+    tokio::task::spawn_blocking(move || call(backend.as_ref()))
+        .await
+        .map_err(|error| AppError::from(error.to_string()))?
+}
+
 /// GET /api/sessions — list all active sessions
 pub async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SessionListItem>>, (StatusCode, String)> {
-    let statuses = state.terminal_backend.get_all_status().map_err(|e| {
-        tracing::error!(error = %e, "Failed to get sessions");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to list sessions".to_string(),
-        )
-    })?;
+    let statuses = with_backend(&state, |backend| backend.get_all_status())
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Failed to get sessions");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to list sessions".to_string(),
+            )
+        })?;
 
     let ids: Vec<String> = statuses.iter().map(|s| s.session_id.clone()).collect();
     let mut prompts = session_last_prompts(&state, ids).await;
@@ -868,9 +882,8 @@ pub async fn get_session_status(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<SessionStatusInfo>, (StatusCode, String)> {
-    let status = state
-        .terminal_backend
-        .get_session_status(&id)
+    let status = with_backend(&state, move |backend| backend.get_session_status(&id))
+        .await
         .map_err(|e| {
             tracing::error!(error = %e, "Failed to get session status");
             (
@@ -940,13 +953,15 @@ pub async fn get_session_output(
     Query(query): Query<OutputQuery>,
 ) -> Result<Json<SessionOutput>, (StatusCode, String)> {
     let lines = query.lines.unwrap_or(0);
-    let output = state
-        .terminal_backend
-        .get_session_output(&id, lines)
-        .map_err(|e| {
-            tracing::error!(session_id = id, error = %e, "Failed to read output");
-            (StatusCode::NOT_FOUND, "Session not found".to_string())
-        })?;
+    let session_id = id.clone();
+    let output = with_backend(&state, move |backend| {
+        backend.get_session_output(&session_id, lines)
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(session_id = id, error = %e, "Failed to read output");
+        (StatusCode::NOT_FOUND, "Session not found".to_string())
+    })?;
 
     Ok(Json(output))
 }

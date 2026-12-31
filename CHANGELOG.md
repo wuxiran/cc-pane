@@ -26,6 +26,7 @@
 - Agent Chat adds find in conversation (⌘F / Ctrl+F), reading replies aloud with offline system voices, and a draft stash (⌘S / Ctrl+S). Pasted text of 32 KiB or more becomes a file attachment; ⌘⇧V / Ctrl+Shift+V pastes it inline.
 
 ### Changed
+- Phone and browser: large responses such as terminal history are sent compressed, so opening a long session needs far less data. Connections that have gone dead are noticed and closed, and a slow terminal service no longer holds up other requests. Connection opens and closes are written to `logs/web.log` in the data folder.
 - Phone alerts now say which workspace and which task they are about, for example "「Fix login」做完了" under the workspace and project name, instead of only "done". Approval, question, error and exit alerts name the task too.
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
 - On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
@@ -36,6 +37,7 @@
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed
+- macOS: the main window no longer crashes when a page in a browser tab never loads (for example, the address cannot be reached).
 - Phone: one slow or failed request no longer marks the computer as offline; it takes three in a row, and coming back to the app no longer flashes "offline". Background sync and quota checks use their own connections and wait when you open a session, so it loads first.
 - Phone: typing in a terminal or an Agent Chat no longer redraws the whole page on every key, which made the keyboard feel slow.
 - Phone: the "/" button in a terminal no longer covers the whole screen with a menu. Commands now open in a small list above the input box with the most used ones first, and typing "/" filters them. Commands that clear, quit or rewrite files ask first.

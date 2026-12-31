@@ -7,6 +7,7 @@ fn native_dispatch_guard_rejects_navigation_after_validation() {
         generation: 1,
         token: Some("seen".into()),
         url: Some("https://fixture.test/".into()),
+        ..Default::default()
     }));
     let guard = BrowserInputGuard {
         page: page.clone(),
