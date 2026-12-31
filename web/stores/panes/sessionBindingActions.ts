@@ -13,7 +13,7 @@ import { useTerminalStatusStore } from "../useTerminalStatusStore";
 import type { PanesDraft, PanesState } from "../panesStoreTypes";
 import { createTab } from "./createTab";
 import { findTabAcrossLayouts } from "./crossLayoutSearch";
-import { eachLayout } from "./layoutTraversal";
+import { eachLayout, findLayout } from "./layoutTraversal";
 import { adoptLiveSavedSessions, claimSessionOwnership, reviveSessionReference } from "./sessionReferences";
 import type { PanesStoreAccess } from "./storeAccess";
 
@@ -39,10 +39,9 @@ function backgroundAdoptTarget(
   state: PanesDraft,
   layoutId: string | undefined,
 ): { rootPane: PanesDraft["rootPane"]; activePaneId: string } | null {
-  const normal = state.layouts.filter(isNormalLayout);
-  const layout = normal.find((item) => item.id === layoutId)
-    ?? normal.find((item) => item.id === state.currentLayoutId)
-    ?? normal[0];
+  const layout = findLayout(state.layouts, (item) => item.id === layoutId && isNormalLayout(item))
+    ?? findLayout(state.layouts, (item) => item.id === state.currentLayoutId && isNormalLayout(item))
+    ?? findLayout(state.layouts, isNormalLayout);
   if (!layout) return null;
   return layout.id === state.currentLayoutId ? state : layout;
 }
