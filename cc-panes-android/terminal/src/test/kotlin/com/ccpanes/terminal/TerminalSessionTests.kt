@@ -1,5 +1,8 @@
 package com.ccpanes.terminal
 
+import com.ccpanes.core.CoreJson
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.ccpanes.core.APIClient
 import com.ccpanes.core.TerminalGeometry
 import java.util.concurrent.CopyOnWriteArrayList
@@ -149,7 +152,12 @@ class TerminalSessionTests {
             session.resizePty(cols = 80, rows = 24)
         }
         await("upstream frames") { fake.received.size >= 2 }
-        assertEquals(listOf("""{"type":"input","data":"x"}""", """{"type":"resize","cols":80,"rows":24}"""), fake.received.toList())
+        val frames = fake.received.map { CoreJson.parseToJsonElement(it).jsonObject }
+        assertEquals(2, frames.size)
+        assertEquals(2, frames.map { java.util.UUID.fromString(it.getValue("requestId").jsonPrimitive.content) }.distinct().size)
+        assertTrue(frames.all { it["version"].toString() == "1" })
+        assertEquals(CoreJson.parseToJsonElement("""{"type":"input","data":"x"}""").jsonObject, frames[0] - "version" - "requestId")
+        assertEquals(CoreJson.parseToJsonElement("""{"type":"resize","cols":80,"rows":24}""").jsonObject, frames[1] - "version" - "requestId")
         assertEquals("resize(80x24)", sink.log.last())
 
         // desync：同一条 WS 上原地重取快照（不重连），重放成全新一屏
@@ -259,7 +267,10 @@ class TerminalSessionTests {
             assertFalse(session.suggestsFitLocal)
         }
         await("resize sent") { fake.received.isNotEmpty() }
-        assertEquals("""{"type":"resize","cols":48,"rows":40}""", fake.received.single())
+        val frame = CoreJson.parseToJsonElement(fake.received.single()).jsonObject
+        assertEquals("1", frame["version"].toString())
+        java.util.UUID.fromString(frame.getValue("requestId").jsonPrimitive.content)
+        assertEquals(CoreJson.parseToJsonElement("""{"type":"resize","cols":48,"rows":40}""").jsonObject, frame - "version" - "requestId")
         assertEquals("resize(48x40)", sink.log.last())
 
         // 回声（服务端把本端发出的尺寸随输出带回）不算收回
