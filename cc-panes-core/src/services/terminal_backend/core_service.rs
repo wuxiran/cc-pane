@@ -71,6 +71,10 @@ impl TerminalBackend for TerminalService {
         TerminalService::write_reply(self, session_id, data).map_err(AppError::from)
     }
 
+    fn paste_text(&self, session_id: &str, text: &str) -> AppResult<()> {
+        TerminalService::paste_text(self, session_id, text)
+    }
+
     fn submit_text_to_session(&self, session_id: &str, text: &str) -> AppResult<()> {
         TerminalService::submit_text_to_session(self, session_id, text)
     }

@@ -34,13 +34,17 @@ pub(crate) fn force_webview_focus(window: &tauri::WebviewWindow) {
         // minimumSystemVersion 声明 10.15；objc2 是运行时消息派发、没有编译期
         // 可用性门禁，老系统直接 unrecognized selector 崩进程——必须运行时探测。
         let app = NSApplication::sharedApplication(mtm);
-        if app.respondsToSelector(objc2::sel!(activate)) {
-            app.activate();
-        } else {
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
+        // 开机自启的头几秒不激活、不置前（见 login_launch）：启动时迟到的焦点事件不能把
+        // 应用抢回最前。用户自己点窗口时系统已经激活了应用，下面的 firstResponder 照设。
+        if !crate::login_launch::settling() {
+            if app.respondsToSelector(objc2::sel!(activate)) {
+                app.activate();
+            } else {
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+            }
+            ns_window.makeKeyAndOrderFront(None);
         }
-        ns_window.makeKeyAndOrderFront(None);
 
         // 设置 firstResponder
         let ok = ns_window.makeFirstResponder(Some(wk_webview));
@@ -88,5 +92,13 @@ pub(crate) fn configure_titlebar_overlay(app: &tauri::App) {
 
         force_webview_focus(&window);
         info!("[boot] macOS: forced WKWebView as firstResponder");
+    }
+}
+
+/// tao 在启动完成时会把应用激活到最前，早于 setup，也没有开关；开机自启时把焦点还回去。
+#[cfg(target_os = "macos")]
+pub(crate) fn give_focus_back() {
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        objc2_app_kit::NSApplication::sharedApplication(mtm).deactivate();
     }
 }

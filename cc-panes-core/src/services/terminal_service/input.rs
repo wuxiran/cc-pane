@@ -100,6 +100,22 @@ impl TerminalService {
         process.cooked_echo_enabled()
     }
 
+    /// 把文字放进输入框，不回车。程序宣告过 bracketed paste 就包上标记；tty 还在回显行缓冲
+    /// （CLI 没起来或已经让出终端）时报错，不把文字写到屏幕上再当成功。
+    pub fn paste_text(&self, session_id: &str, text: &str) -> AppResult<()> {
+        let wrapped = self
+            .is_paste_ready(session_id)?
+            .then(|| wrap_bracketed_paste(text));
+        if self.tty_cooked_echo(session_id) == Some(true) {
+            return Err(AppError::coded(
+                "TERMINAL_INPUT_NOT_READY",
+                "The program in this terminal is not reading input yet",
+            ));
+        }
+        self.write_serialized(session_id, wrapped.as_deref().unwrap_or(text), false)
+            .map_err(AppError::from)
+    }
+
     pub fn write(&self, session_id: &str, data: &str) -> Result<()> {
         self.write_serialized(session_id, data, true)
     }

@@ -232,3 +232,36 @@ fn windows_run_is_idempotent_and_removes_only_a_managed_command() {
     assert!(sync_run_entry(&BACKGROUND, None, Some("bad\"path"), &mut record).is_err());
     assert_eq!(commands, [Some(command.to_owned()), None]);
 }
+
+#[test]
+fn registered_target_round_trips_through_every_entry_format() {
+    for exe in [
+        "/Applications/CC-Panes.app/Contents/MacOS/cc-panes",
+        "/A & B/<用户>/&lt;/CC Panes",
+        "/A B/$x/%f/%%/\"slash\\end`",
+    ] {
+        for entry in [&APP, &BACKGROUND] {
+            let agent = launch_agent(entry, exe);
+            assert_eq!(launch_agent_target(entry, &agent).as_deref(), Some(exe));
+            let desktop = desktop_entry(entry, exe);
+            assert_eq!(desktop_entry_target(entry, &desktop).as_deref(), Some(exe));
+        }
+    }
+    let exe = r"C:\Program Files\用户\cc-panes.exe";
+    let command = format!("\"{exe}\" --login-launch");
+    assert_eq!(run_entry_target(&APP, &command), Some(exe));
+    assert_eq!(run_entry_target(&BACKGROUND, &command), None);
+    assert_eq!(launch_agent_target(&APP, "<plist/>"), None);
+    assert_eq!(desktop_entry_target(&APP, "[Desktop Entry]"), None);
+}
+
+#[test]
+fn boot_refresh_registers_only_when_the_registered_copy_is_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let installed = root.path().join("cc-panes");
+    let target = installed.to_str().unwrap();
+    assert!(needs_registration(None));
+    assert!(needs_registration(Some(target)));
+    fs::write(&installed, "").unwrap();
+    assert!(!needs_registration(Some(target)));
+}

@@ -192,6 +192,12 @@ impl TerminalBackend for DaemonTerminalBackend {
             .write_session_with_source(session_id, data, Some("system"))
     }
 
+    fn paste_text(&self, session_id: &str, text: &str) -> AppResult<()> {
+        // 旧 daemon 不认识 "paste"，按普通输入原样写入：文字照样进输入框，只是不包标记。
+        self.client
+            .write_session_with_source(session_id, text, Some("paste"))
+    }
+
     fn submit_text_to_session(&self, session_id: &str, text: &str) -> AppResult<()> {
         self.client.submit_text_to_session(session_id, text)
     }

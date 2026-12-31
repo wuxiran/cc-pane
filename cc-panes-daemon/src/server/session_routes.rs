@@ -242,16 +242,21 @@ pub(super) async fn write_session(
     );
     config.touch_session(&id);
     drop(_visibility);
+    let paste = req.source.as_deref() == Some("paste");
     terminal_io(move || {
         let backend = config.terminal_backend();
-        if req.source.as_deref() == Some("system") {
-            backend.write_reply(&id, &req.data)
-        } else {
-            backend.write(&id, &req.data)
+        match req.source.as_deref() {
+            Some("system") => backend.write_reply(&id, &req.data),
+            Some("paste") => backend.paste_text(&id, &req.data),
+            _ => backend.write(&id, &req.data),
         }
     })
     .await
-    .map_err(not_found_from_error)?;
+    // 粘贴被拒带错误码，原样回给调用方翻译；其余沿用「会话不存在」。
+    .map_err(|error| match error.code() {
+        Some(_) if paste => app_error(error),
+        _ => not_found_from_error(error),
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 

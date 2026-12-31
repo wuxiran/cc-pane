@@ -11,7 +11,9 @@
 //! merely writing "Do you want to proceed?" in its answer is not an approval
 //! dialog, and misreporting `idle` as `waitingInput` would stall leaders.
 
-use cc_panes_core::services::terminal_service::SessionStatus;
+use super::terminal_service::{SessionStatus, SessionStatusInfo, StatusSource};
+use super::TerminalBackend;
+use crate::utils::{AppError, AppResult};
 
 /// Rendered rows inspected from the bottom of the screen.
 pub const APPROVAL_SCAN_LINES: usize = 40;
@@ -97,6 +99,51 @@ pub fn status_may_hide_approval(status: SessionStatus) -> bool {
         status,
         SessionStatus::WaitingInput | SessionStatus::Exited | SessionStatus::Error
     )
+}
+
+/// 状态本身是否说明会话真的停下来等人。画面弱判据（TUI 底栏的 `>`、问号结尾的回复）不算。
+fn status_blocks_input(info: &SessionStatusInfo) -> bool {
+    info.status == SessionStatus::WaitingInput && info.status_source != Some(StatusSource::PtyWeak)
+}
+
+/// 会话此刻是否停在审批框 / 选择菜单上：先看状态，再看画面（有的 CLI 没有对应 hook）。
+/// 会话不存在返回 `None`。只用状态和画面两个老接口，对旧 daemon 同样有效。
+pub fn session_awaits_answer(
+    backend: &dyn TerminalBackend,
+    session_id: &str,
+) -> AppResult<Option<bool>> {
+    let Some(info) = backend.get_session_status(session_id)? else {
+        return Ok(None);
+    };
+    if status_blocks_input(&info) {
+        return Ok(Some(true));
+    }
+    // 弱判据的「等输入」也要看画面；已退出 / 出错的不会有对话框。
+    if matches!(info.status, SessionStatus::Exited | SessionStatus::Error) {
+        return Ok(Some(false));
+    }
+    let output = backend.get_session_output(session_id, APPROVAL_SCAN_LINES)?;
+    Ok(Some(describe_waiting_prompt(&output.lines).is_some()))
+}
+
+/// 把一段文字放进会话的输入框，不回车。停在审批框 / 菜单上时拒绝：那里每个字符都会被当成
+/// 按键，可能替用户批准或拒绝。
+pub fn paste_into_session(
+    backend: &dyn TerminalBackend,
+    session_id: &str,
+    text: &str,
+) -> AppResult<()> {
+    match session_awaits_answer(backend, session_id)? {
+        None => Err(AppError::coded(
+            "TERMINAL_NOT_FOUND",
+            "Terminal session not found",
+        )),
+        Some(true) => Err(AppError::coded(
+            "TERMINAL_AWAITING_ANSWER",
+            "The session is waiting for an answer; nothing was inserted",
+        )),
+        Some(false) => backend.paste_text(session_id, text),
+    }
 }
 
 #[cfg(test)]

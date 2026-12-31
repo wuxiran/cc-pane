@@ -5,13 +5,17 @@ use super::notify_popup_service::{
 use super::notify_popup_window;
 use crate::services::{SettingsService, TaskBindingService, TurnNotifyRegistry};
 use cc_panes_core::models::settings::{NotificationCompleteAction, NotificationSettings};
-use cc_panes_orchestrator::pending_approval;
+use cc_panes_core::services::pending_approval;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tracing::{info, warn};
+
+/// 静音结束后给仍在等人的会话补一次提醒。
+#[path = "notification_resurface.rs"]
+mod resurface;
 
 // DTO 在 cc-panes-orchestrator（docs/123 S6：`OrchestratorNotifier` 端口宿主无关）。
 pub use cc_panes_orchestrator::notification::{NotificationRequest, NotificationTriggerResult};
@@ -552,6 +556,7 @@ impl NotificationService {
             }
             payload["popupDelivered"] = true.into();
         }
+        self.hold_if_muted(app, &outgoing, &payload);
         self.emit_notification_payload(app, event.session_id, payload);
         Ok(())
     }

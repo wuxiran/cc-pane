@@ -834,6 +834,15 @@ fn force_claim_unsupported_maps_to_not_implemented() {
     assert!(error.1.contains(FORCE_CLAIM_UNSUPPORTED));
 }
 
+#[test]
+fn refused_paste_maps_to_conflict_and_keeps_its_code() {
+    for code in ["TERMINAL_AWAITING_ANSWER", "TERMINAL_INPUT_NOT_READY"] {
+        let error = terminal_operation_error(AppError::coded(code, "refused"));
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert!(error.1.contains(code));
+    }
+}
+
 #[tokio::test]
 async fn adopt_session_releases_claim_when_snapshot_fails() {
     let backend = Arc::new(MockTerminalBackend {

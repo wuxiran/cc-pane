@@ -19,9 +19,8 @@ import { usePaneEdgeDropStore } from "@/stores/usePaneEdgeDropStore";
 import type { Tab } from "@/types";
 import { devDebugLog } from "@/utils/devLogger";
 import { requestPaneContentFocus } from "@/lib/paneContentFocus";
-import { translateError } from "@/utils/errorTranslation";
 import { resolveDndDrop } from "./paneDndRouting";
-import { insertTerminalReference } from "./terminalReference";
+import { insertTerminalReference, terminalReferenceError } from "./terminalReference";
 import { detectPaneDropCollisions } from "./layoutDropVisibility";
 import { dropOnLayoutStrip, layoutDropHintFor } from "@/components/layoutbar/layoutGroupCommands";
 import {
@@ -233,7 +232,7 @@ export default function DndPaneProvider({ children }: DndPaneProviderProps) {
           }
           usePanesStore.getState().setActivePane(action.toPaneId);
           requestPaneContentFocus(action.toPaneId);
-        }).catch((error) => toast.error(translateError(error)));
+        }).catch((error) => toast.error(terminalReferenceError(error)));
         break;
       }
       case "layout-strip-drop": {

@@ -13,6 +13,7 @@ import { listenIfTauri } from "@/services/runtime";
 import type { NotificationPreferences } from "@/services/notificationPreferencesService";
 import { checkForAppUpdates } from "@/services/updaterService";
 import { useDialogStore, useSettingsStore, useWorkspacesStore } from "@/stores";
+import { useExplorerSectionsStore } from "@/stores/useExplorerSectionsStore";
 import { applyNotificationPreferencesEvent } from "@/stores/useNotificationPreferencesStore";
 
 export const TRAY_ACTION_EVENT = "tray-action";
@@ -50,6 +51,8 @@ export function handleTrayAction(payload: TrayActionPayload): void {
       return;
     // 托盘「切换工作区」：与侧栏点击同一动作——展开目标工作区（主窗口 Rust 已唤起）。
     case "switch-workspace":
+      // 列的是本机工作空间；侧栏停在别的设备上时本机树是隐藏的，先切回来。
+      useExplorerSectionsStore.getState().selectWorkspaceDevice(null);
       useWorkspacesStore.getState().expandWorkspace(payload.workspaceId);
       return;
     // 托盘「检查更新」：用户主动触发（可见反馈），与设置页入口同一链路。

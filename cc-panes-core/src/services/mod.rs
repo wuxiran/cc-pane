@@ -1,6 +1,7 @@
 pub mod acp_chat_service;
 mod acp_client_ops;
 pub mod acp_engine;
+pub mod pending_approval;
 pub mod process_guard;
 pub mod web_companion;
 pub use acp_chat_service::edits::UndoAcpFileEdit;

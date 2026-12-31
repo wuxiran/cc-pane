@@ -16,6 +16,7 @@ use cc_panes_core::{
         live_resume_session::{
             find_live_session_for_resume, resume_dedupe_key, resume_launch_lock,
         },
+        pending_approval::paste_into_session,
         resolve_terminal_path_link as resolve_core_terminal_path_link,
         session_provenance_persist::persist_created_session_or_cleanup,
         terminal_service::{KillReason, SessionOutput},
@@ -53,6 +54,10 @@ fn terminal_operation_error(error: impl ToString) -> (StatusCode, String) {
     } else if message.contains(FORCE_CLAIM_UNSUPPORTED) {
         // 运行中的 daemon 过旧、不认识强制抢占：能力缺失而非服务端故障。
         StatusCode::NOT_IMPLEMENTED
+    } else if message.contains("TERMINAL_AWAITING_ANSWER")
+        || message.contains("TERMINAL_INPUT_NOT_READY")
+    {
+        StatusCode::CONFLICT
     } else if message.contains("not found") || message.contains("Not found") {
         StatusCode::NOT_FOUND
     } else {
@@ -244,7 +249,8 @@ pub struct ResizeRequest {
 #[serde(rename_all = "camelCase")]
 pub struct WriteRequest {
     pub data: String,
-    /// `"system"` = 前端代答的终端查询回复（CPR / DA / OSC 颜色）。缺省视为用户输入。
+    /// `"system"` = 前端代答的终端查询回复（CPR / DA / OSC 颜色）；`"paste"` = 放进输入框、
+    /// 不回车。缺省视为用户输入。
     /// 两者待遇相反：回显开着时按键**应该**回显，代答回复必须抑制。
     #[serde(default)]
     pub source: Option<String>,
@@ -922,10 +928,10 @@ pub async fn write_session(
         input = %summarize_terminal_input(&req.data),
         "terminal-input.trace web.write_session"
     );
-    let write = if req.source.as_deref() == Some("system") {
-        state.terminal_backend.write_reply(&id, &req.data)
-    } else {
-        state.terminal_backend.write(&id, &req.data)
+    let write = match req.source.as_deref() {
+        Some("system") => state.terminal_backend.write_reply(&id, &req.data),
+        Some("paste") => paste_into_session(state.terminal_backend.as_ref(), &id, &req.data),
+        _ => state.terminal_backend.write(&id, &req.data),
     };
     write.map_err(terminal_operation_error)?;
 

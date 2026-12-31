@@ -1,7 +1,7 @@
 use crate::services::notification_preferences::{
     LayoutSound, NotificationPreferenceService, NotificationPreferences,
 };
-use crate::services::{notify_popup_window, tray_menu::TrayMenuController};
+use crate::services::{notify_popup_window, tray_menu::TrayMenuController, NotificationService};
 use crate::utils::{AppError, AppResult};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -31,7 +31,17 @@ pub async fn set_notification_snooze(
         tauri::async_runtime::spawn_blocking(move || service.set_snooze(&session_id, until))
             .await
             .map_err(|e| AppError::from(e.to_string()))??;
+    if until.is_none() {
+        resurface_waiting(&app);
+    }
     publish(&app, result)
+}
+
+/// 恢复提醒：静音期间来的、还没处理的审批立刻补一次，不等定时检查。
+fn resurface_waiting(app: &AppHandle) {
+    let service = app.state::<Arc<NotificationService>>().inner().clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || service.resurface_waiting(&app));
 }
 
 /// 全局静音到 `until`（ms 时间戳），None = 恢复提醒。与托盘「暂停所有提醒」是同一个状态。
@@ -47,6 +57,8 @@ pub async fn set_notification_mute(
         .map_err(|e| AppError::from(e.to_string()))??;
     if until.is_some() {
         notify_popup_window::clear_cards(&app);
+    } else {
+        resurface_waiting(&app);
     }
     if let Some(tray) = app.try_state::<Arc<TrayMenuController>>() {
         tray.inner().refresh();

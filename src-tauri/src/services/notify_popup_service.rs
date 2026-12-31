@@ -180,6 +180,24 @@ struct PopupState {
     work_area: Option<WorkArea>,
     /// 「完成时直接弹出终端」已请求、等主窗口回执的卡片；失败时回退成卡片。
     pending_pop_outs: Vec<PopupCard>,
+    /// 静音期间没能显示的「等你回答」卡片（每个会话一张），静音结束时核对后再出一次。
+    muted_waiting: Vec<PopupCard>,
+}
+
+impl PopupState {
+    fn hold_muted(&mut self, card: PopupCard) {
+        if card.category != PopupCategory::Waiting {
+            return;
+        }
+        self.forget_muted(&card.session_id);
+        self.muted_waiting.insert(0, card);
+        self.muted_waiting.truncate(MAX_CARDS);
+    }
+
+    fn forget_muted(&mut self, session_id: &str) {
+        self.muted_waiting
+            .retain(|card| card.session_id != session_id);
+    }
 }
 
 #[derive(Default)]
@@ -235,8 +253,28 @@ impl NotifyPopupService {
     /// 不返回 id——它们没被看过，在通知历史里要保持未读。
     pub fn clear(&self) {
         let mut state = self.lock();
-        state.cards.clear();
+        let cards = std::mem::take(&mut state.cards);
         state.pending_pop_outs.clear();
+        // 队列是新的在前，倒着放回去保持顺序
+        for card in cards.into_iter().rev() {
+            state.hold_muted(card);
+        }
+    }
+
+    /// 静音中来了一张卡：等人回答的记下来，其余只留在通知历史里。
+    pub fn hold_muted(&self, card: PopupCard) {
+        self.lock().hold_muted(card);
+    }
+
+    /// 取走已经不在静音中的卡片（取走即不会再出第二次）。旧的在前。
+    pub fn take_unmuted(&self, muted: impl Fn(&str) -> bool) -> Vec<PopupCard> {
+        let mut state = self.lock();
+        let (keep, mut ready): (Vec<_>, Vec<_>) = std::mem::take(&mut state.muted_waiting)
+            .into_iter()
+            .partition(|card| muted(&card.session_id));
+        state.muted_waiting = keep;
+        ready.reverse();
+        ready
     }
 
     /// 收起这些会话的卡片，返回被收起的卡片 id。
@@ -297,7 +335,12 @@ impl NotifyPopupService {
     }
 
     pub fn note_transition(&self, session_id: &str, from_continues_turn: bool, to_busy: bool) {
-        self.lock()
+        let mut state = self.lock();
+        if to_busy && !from_continues_turn {
+            // 开始了新的一轮 = 已经回答过。同一轮里继续干活不算：提问可能就是这轮中途发的。
+            state.forget_muted(session_id);
+        }
+        state
             .clock
             .on_transition(session_id, from_continues_turn, to_busy, Instant::now());
     }
@@ -312,6 +355,7 @@ impl NotifyPopupService {
     pub fn forget_session(&self, session_id: &str) {
         let mut state = self.lock();
         state.clock.started.remove(session_id);
+        state.forget_muted(session_id);
         state.watch.retain(|entry| entry.session_id != session_id);
     }
 
