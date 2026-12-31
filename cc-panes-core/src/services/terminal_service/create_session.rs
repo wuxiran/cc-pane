@@ -451,6 +451,12 @@ impl TerminalService {
             &command_for_log,
             &cwd_for_log,
         )?;
+        if cli_tool != CliTool::None {
+            if let Some(launch) = launch_id {
+                let snapshot = launch_snapshot::capture(&inputs, &command_for_log);
+                launch_snapshot::record(&self.app_paths, launch, &session_id, snapshot);
+            }
+        }
         let mut pending_wsl_pi_state_cleanup =
             PendingWslManagedPiStateCleanup::new(managed_wsl_pi_state_cleanup.clone());
         if let Err(error) = self.ensure_launch_active(launch_id, "launch.pty.spawned") {

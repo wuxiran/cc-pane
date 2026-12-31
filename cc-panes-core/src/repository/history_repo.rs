@@ -1,3 +1,4 @@
+mod snapshot;
 use crate::repository::{Database, TxOutcome};
 use crate::services::{should_replace_source, should_retain_incoming};
 use crate::utils::simplify_opt_path_str;
