@@ -136,6 +136,25 @@ describe("usePanesStore", () => {
       expect(leaf?.type === "leaf" ? leaf.sessionId : "x").toBeNull();
     });
 
+    it("后台接管落进指定布局，不改当前布局和选中", () => {
+      const store = usePanesStore.getState();
+      const first = store.currentLayoutId;
+      const other = store.createLayout("其他");
+      usePanesStore.getState().switchLayout(first);
+      usePanesStore.getState().addTab(rootPanel().id, { projectId: "p", projectPath: "/tmp/p", sessionId: "mine" });
+      const active = rootPanel().activeTabId;
+      const meta = { projectPath: "/tmp/p", cliTool: "claude" as const };
+
+      const here = usePanesStore.getState().adoptSession("phone-1", meta, { background: true, layoutId: first });
+      const there = usePanesStore.getState().adoptSession("phone-2", meta, { background: true, layoutId: other });
+
+      const state = usePanesStore.getState();
+      expect(state.currentLayoutId).toBe(first);
+      expect(rootPanel().activeTabId).toBe(active);
+      expect(rootPanel().tabs.some((tab) => tab.id === here)).toBe(true);
+      expect(state.findTabAcrossLayouts(there!)?.layoutId).toBe(other);
+    });
+
     it("会话已被 tab 引用时不重复建 tab，返回既有 tabId", () => {
       const paneId = usePanesStore.getState().rootPane.id;
       usePanesStore.getState().addTab(paneId, {

@@ -8,6 +8,7 @@ import { sessionRestoreService } from "@/services/sessionRestoreService";
 import { terminalService } from "@/services/terminalService";
 import { usePanesStore, useTerminalStatusStore } from "@/stores";
 import { asTabId } from "@/types/ids";
+import { resolveWorkspaceLaunchLayout } from "@/utils/layoutWorkspace";
 import type {
   CliTool,
   SavedSession,
@@ -129,16 +130,18 @@ export type AttachOutcome =
 /**
  * 把一个活会话放到桌面上：已有标签就聚焦；没有就接管成当前布局的新标签（reattach，不新建 PTY）。
  * `record` 可预先传入（列表里已经查过），否则按需查启动记录。
+ * `background`：落进会话所属工作空间的布局，不切布局、不改选中、不抢焦点。
  */
 export async function attachLiveSession(
   sessionId: string,
-  hint?: { record?: LaunchRecord },
+  hint?: { record?: LaunchRecord; background?: boolean },
 ): Promise<AttachOutcome> {
+  const background = hint?.background === true;
   // 未激活布局里等待 reattach 的格子（只有 savedSessionId）也算已有标签：
   // 聚焦它（切过去就会自行 reattach），绝不再接管出第二个标签。
   const location = usePanesStore.getState().findTabReferencingSessionAcrossLayouts(sessionId);
   if (location) {
-    focusTab(asTabId(location.tab.id), { switchAppView: true, focusContent: true });
+    if (!background) focusTab(asTabId(location.tab.id), { switchAppView: true, focusContent: true });
     return { kind: "focused", tabId: location.tab.id };
   }
 
@@ -168,14 +171,23 @@ export async function attachLiveSession(
   if (!granted) return { kind: "claimed" };
 
   useTerminalStatusStore.getState().markSessionLive(sessionId);
-  const tabId = usePanesStore.getState().adoptSession(sessionId, { ...meta, ssh: runtime.ssh, wsl: runtime.wsl });
+  const panes = usePanesStore.getState();
+  const adoptMeta = { ...meta, ssh: runtime.ssh, wsl: runtime.wsl };
+  const tabId = background
+    ? panes.adoptSession(sessionId, adoptMeta, {
+        background: true,
+        layoutId: resolveWorkspaceLaunchLayout(
+          panes.listLayouts(), panes.currentLayoutId, meta.workspaceName ?? "",
+        )?.id,
+      })
+    : panes.adoptSession(sessionId, adoptMeta);
   if (!tabId) {
     await terminalService.releaseSession(sessionId).catch(() => undefined);
     return { kind: "failed" };
   }
   usePanesStore.getState().setSessionLeaseReadOnly(sessionId, false);
   // adoptSession 可能复活的是别的布局里已有的格子（归属规则不新建第二份）：显式聚焦。
-  focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
+  if (!background) focusTab(asTabId(tabId), { switchAppView: true, focusContent: true });
   return { kind: "adopted", tabId };
 }
 

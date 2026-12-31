@@ -26,6 +26,7 @@
 - Agent Chat adds find in conversation (⌘F / Ctrl+F), reading replies aloud with offline system voices, and a draft stash (⌘S / Ctrl+S). Pasted text of 32 KiB or more becomes a file attachment; ⌘⇧V / Ctrl+Shift+V pastes it inline.
 
 ### Changed
+- Sessions you start or resume on the phone now open as tabs on the computer, in the layout of their workspace. Your current view stays put; a notice lets you jump to the new tab. Sessions started while the window was closed are added when you next open it.
 - Phone and browser: large responses such as terminal history are sent compressed, so opening a long session needs far less data. Connections that have gone dead are noticed and closed, and a slow terminal service no longer holds up other requests. Connection opens and closes are written to `logs/web.log` in the data folder.
 - Phone alerts now say which workspace and which task they are about, for example "「Fix login」做完了" under the workspace and project name, instead of only "done". Approval, question, error and exit alerts name the task too.
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.

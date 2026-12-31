@@ -81,6 +81,13 @@ export interface AdoptSessionMeta {
   wsl?: WslLaunchInfo;
 }
 
+/** 接管落位：默认进当前布局并激活；background 时放进指定布局，不改动任何选中。 */
+export interface AdoptSessionPlacement {
+  background?: boolean;
+  /** 仅 background 时生效；缺省或已不存在时用第一个普通布局。 */
+  layoutId?: string;
+}
+
 export interface SessionAnchor {
   sessionId: string;
   layoutId?: string;
@@ -452,7 +459,7 @@ export interface PanesState extends BrowserTabActions, ReviewTabActions {
     expectedSavedSessionId?: string,
     allowLiveExpectedSession?: boolean,
   ) => boolean;
-  adoptSession: (sessionId: string, meta: AdoptSessionMeta) => string | null;
+  adoptSession: (sessionId: string, meta: AdoptSessionMeta, placement?: AdoptSessionPlacement) => string | null;
   attachSessionToAnchor: (anchor: SessionAnchor) => boolean;
   collectReferencedSessionIds: () => Set<string>;
 }

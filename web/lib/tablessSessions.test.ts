@@ -6,6 +6,11 @@ const panes = {
   findTabReferencingSessionAcrossLayouts: vi.fn(),
   adoptSession: vi.fn(),
   setSessionLeaseReadOnly: vi.fn(),
+  currentLayoutId: "l1",
+  listLayouts: () => [
+    { id: "l1", name: "1", workspaceName: "other", rootPane: { type: "panel", id: "p1", tabs: [] }, activePaneId: "p1" },
+    { id: "l2", name: "2", workspaceName: "sub2api", rootPane: { type: "panel", id: "p2", tabs: [] }, activePaneId: "p2" },
+  ],
 };
 const markSessionLive = vi.fn();
 
@@ -103,6 +108,14 @@ describe("attachLiveSession", () => {
     expect(panes.setSessionLeaseReadOnly).toHaveBeenCalledWith("pty-phone", false);
     // adoptSession 可能返回别的布局里已有的格子：必须显式聚焦返回的 tab。
     expect(focusTab).toHaveBeenCalledWith("tab-new", expect.objectContaining({ switchAppView: true }));
+  });
+
+  it("adopts in the background into the workspace's layout without taking focus", async () => {
+    await expect(attachLiveSession("pty-phone", { background: true })).resolves.toEqual({ kind: "adopted", tabId: "tab-new" });
+    expect(panes.adoptSession).toHaveBeenCalledWith(
+      "pty-phone", expect.objectContaining({ workspaceName: "sub2api" }), { background: true, layoutId: "l2" },
+    );
+    expect(focusTab).not.toHaveBeenCalled();
   });
 
   it("does not adopt a session another instance holds", async () => {
