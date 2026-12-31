@@ -243,7 +243,7 @@ iPhone App 默认带推送权限（`CCPANES_PUSH_ENTITLEMENTS: Push/CCPanesPush.
 
 ## 上架 App Store（iPhone App）
 
-- 版本：`MARKETING_VERSION`（project.yml，当前 1.0.0）；构建号 `CURRENT_PROJECT_VERSION` 由归档脚本按时间戳 `yyyyMMddHHmm` 覆盖。
+- 版本：`MARKETING_VERSION`（project.yml，当前 1.1.0）；构建号 `CURRENT_PROJECT_VERSION` 由归档脚本按时间戳 `yyyyMMddHHmm` 覆盖。
 - 归档 + 导出：`TEAM=<Team ID> scripts/archive-appstore.sh`（`DESTINATION=export` 默认只导出 .ipa 到 `build/appstore/export/`，
   `DESTINATION=upload` 直接上传）。可选 App Store Connect API 密钥：`ASC_KEY_PATH` / `ASC_KEY_ID` / `ASC_ISSUER_ID`
   （→ `-authenticationKeyPath/-authenticationKeyID/-authenticationKeyIssuerID`）。云签名创建 Apple Distribution 证书需要

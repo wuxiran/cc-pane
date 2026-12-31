@@ -4,7 +4,9 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
-## 0.14.1 - Unreleased
+## 0.14.1 - 2026-12-31
+
+The phone app's home is rebuilt as one Sessions list, and sessions started on the phone show up on the computer by themselves. The Claude on this computer can open a project on another computer. Agent Chat gains queued and mid-turn messages, edit from here, `/goal` and side chats. Terminal tabs can carry scheduled tasks and switch run profile. Plus a batch of stability fixes.
 
 ### Added
 - Tabs show the last message you sent in that session in small text under the title, for terminals and Agent chats.
@@ -29,7 +31,6 @@
 - Team work: `report_to_leader`, `ask_leader` and `send_to_worker` accept `intent: "inform"` to leave a note in the receiver's inbox without typing into its terminal. `delivery_queue` lists the inbox and paused deliveries; retry and discard are done by you with `cc-panes-ctl call delivery_queue`.
 - Code review you can act on: a reviewer worker records approve or reject against an exact commit and tree (`cc-panes-ctl review-tree <worktree>` prints them). `cc-panes-ctl merge-reviewed` merges an approved worktree only if nothing changed since the review, and `cc-panes-ctl undo-reviewed` reverts that merge with a new commit. See docs/120.
 - `list_launch_history` returns a `snapshot` for new launches: the profile, provider, account and model IDs plus hashes of the profile, account settings, launch command and MCP setup. No keys, secret values or paths are stored.
-
 - A finished turn now stays marked "Done · unread" until you mark it viewed, including turns that finished in a tab you were looking at, and the mark survives an app restart. Use the "Mark viewed" button next to the card in the Tasks view, or "Mark viewed" in the right-click menu of the tab or of the session row in the Spaces sidebar. Switching to the tab no longer clears it; closing the tab does. Marking a session viewed only records that you read it and changes nothing about the task. Error and waiting-for-input marks still clear when the tab becomes visible.
 - Agent Chats now raise the same marks as terminals: a finished turn is marked for review, and a failure, an approval request or a question in a chat you are not looking at marks its tab. Starting a chat, replaying history, cancelling a turn and switching engines do not create a done mark.
 - The Tasks view lists a tab whose session restore was blocked under "Needs you", even when no live terminal is attached. Hover the card for the reason; clicking it selects the blocked split pane, where the existing recovery controls are.
