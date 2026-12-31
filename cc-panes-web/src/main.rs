@@ -596,6 +596,10 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         launch_history_service.clone(),
         device_tokens.clone(),
         task_binding_service.clone(),
+        push::NameSources {
+            session_index: session_index_service.clone(),
+            workspaces: workspace_service.clone(),
+        },
     );
     // 文件传输：推送新的 toPhone（桌面 app 建的也算）+ 过期清理（docs/119）
     routes::transfers::spawn_background(transfer_service, device_tokens.clone());

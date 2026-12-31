@@ -87,6 +87,8 @@ struct SessionAlertContext: Equatable, Sendable {
     var resumeOf: [String: String] = [:]
     /// 会话 → 通知标题（worker 冒泡时用 master 的）。
     var titles: [String: String] = [:]
+    /// 会话 id → 任务名。
+    var tasks: [String: String] = [:]
 
     var masters: Set<String> { Set(masterOfWorker.values) }
 }
@@ -144,6 +146,7 @@ struct LocalAlertPolicy: Sendable {
         if let master = context.masterOfWorker[alert.sessionId] {
             bubbled.sessionId = master
             bubbled.title = context.titles[master] ?? alert.title
+            bubbled.task = context.tasks[master]
         }
         bubbled.kind = failed ? .exited : .waiting
         bubbled.exitCode = nil

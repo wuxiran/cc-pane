@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 
 use super::policy::{Candidate, CandidateKind, ChatRef};
 use super::watcher::{PushEventKind, MAX_GAP, MIN_TURN, REPEAT_WINDOW};
-use super::{notification_title, PushHub, POLL_INTERVAL};
+use super::{PushHub, POLL_INTERVAL};
 use crate::routes::acp::AcpHost;
 
 /// 要比 daemon 合并桌面列表时的 2 秒等待长，否则桌面一慢就整轮拿不到。
@@ -132,21 +132,15 @@ impl ChatTracker {
 
 /// 对话事件 → 候选推送（不经 `policy::route`：对话不是编排 worker 的 PTY）。
 pub fn candidate(row: &ChatRow, kind: PushEventKind, engine_label: &str) -> Candidate {
-    let title = row.title.as_deref().map(str::trim).unwrap_or_default();
-    // cwd 可能是另一种系统上的路径（SSH / WSL），两种分隔符都认
-    let folder = row
-        .cwd
-        .rsplit(['/', '\\'])
-        .find(|part| !part.is_empty())
-        .unwrap_or_default();
-    let name = if title.is_empty() { folder } else { title };
     Candidate {
         session_id: row.chat_id.clone(),
         kind: CandidateKind::Own(kind),
         chat: Some(ChatRef {
             engine_id: row.engine_id.clone(),
             acp_session_id: row.acp_session_id.clone(),
-            title: notification_title(Some(name), Some(engine_label)),
+            engine_label: engine_label.to_string(),
+            cwd: row.cwd.clone(),
+            title: row.title.clone(),
         }),
     }
 }

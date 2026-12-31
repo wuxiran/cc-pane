@@ -11,6 +11,8 @@ final class TranscriptPagerTests: XCTestCase {
     func testRenderingByRole() {
         XCTAssertEqual(TranscriptRender.text(message("user", "  修一下登录  "))?.string, "› 修一下登录")
         XCTAssertEqual(TranscriptRender.text(message("assistant", "好的"))?.string, "好的")
+        let summary = "This session is being continued from a previous conversation that ran out of context. The summary below…"
+        XCTAssertEqual(TranscriptRender.text(message("user", summary))?.string, "────── 上下文已压缩 ──────", "压缩摘要不当成用户说的话")
         XCTAssertNil(TranscriptRender.text(message("reasoning", "想一想")), "推理不显示")
         XCTAssertNil(TranscriptRender.text(message("assistant", "   ")), "空回复不占行")
         let long = String(repeating: "x", count: 300) + "\n第二行"
