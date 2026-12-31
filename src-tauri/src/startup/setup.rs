@@ -59,6 +59,8 @@ pub(crate) fn setup_app(
         acp_turns,
     } = context;
     watch_transfers(app);
+    app.state::<Arc<NotificationService>>()
+        .start_mute_watcher(app.handle());
     install_ui_plugins(app, legacy_plugins);
 
     // Automations 调度循环（30s tick，cron 到期派 headless ACP 会话）。
