@@ -48,6 +48,7 @@ import { collectLayoutAgentChatTabs, collectLayoutResumeIds, collectTerminalRows
 import { toTaskItem, type TaskItem, type TaskKind } from "./taskBoardGroups";
 import { nestTaskItems, workerSummary, type TaskEntry } from "./taskBoardNesting";
 import { useRecentTaskBindings } from "./useRecentTaskBindings";
+import TaskResourceSummary from "./TaskResourceSummary";
 import TaskCompletionButton from "./TaskCompletionButton";
 
 const TICK_MS = 30_000;
@@ -151,11 +152,13 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
   const [workersOpen, setWorkersOpen] = useState<Record<string, boolean>>({});
   const bindings = useRecentTaskBindings(active);
 
-  const groups = useMemo(() => {
+  const taskRows = useMemo(() => {
     if (!layoutSlice || !statusMap) return null;
-    const rows = collectTerminalRows(layoutSlice, workspaces, statusMap, firstPrompts, agentChats);
-    return nestTaskItems(rows.map((row) => toTaskItem(row, attention, since)), bindings);
-  }, [layoutSlice, workspaces, statusMap, firstPrompts, agentChats, attention, since, bindings]);
+    return collectTerminalRows(layoutSlice, workspaces, statusMap, firstPrompts, agentChats);
+  }, [layoutSlice, workspaces, statusMap, firstPrompts, agentChats]);
+  const groups = useMemo(() => taskRows
+    ? nestTaskItems(taskRows.map((row) => toTaskItem(row, attention, since)), bindings)
+    : null, [taskRows, attention, since, bindings]);
 
   if (!groups) return null;
 
@@ -322,6 +325,7 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
   return (
     <div className="flex flex-col gap-3 px-3 pb-3 pt-1" onKeyDown={moveCardFocus}>
       <NewTaskButton records={records} />
+      {taskRows && statusMap && <TaskResourceSummary rows={taskRows} statuses={statusMap} />}
 
       {total === 0 ? (
         <div className="px-2 py-1.5 text-xs" style={{ color: "var(--app-text-tertiary)" }}>
