@@ -738,7 +738,8 @@ pub async fn resolve_dispatcher_tab(
     )
 }
 
-const QUEUED_DELIVERY_NOTE: &str = "queued 只表示已入队、不保证送达：目标会话终止时会按 tabId 转投该标签的新会话，仍投不了会给发送方标签回投一条「未送达」说明";
+const QUEUED_DELIVERY_NOTE: &str =
+    "queued 只表示已持久化、不保证送达。目标终止时会暂停，可用 delivery_queue 查看、重试或丢弃";
 
 pub async fn message_tab(
     state: &AppState,

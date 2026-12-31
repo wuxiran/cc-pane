@@ -64,8 +64,28 @@
     {
       "description": "worker 向自己的 leader 提问（代替 AskUserQuestion）。leader 能推出答案就直接用\nsend_to_worker 回答，推不出再问用户。调用后结束本轮等回复，不要轮询。",
       "inputSchema": {
+        "$defs": {
+          "DeliveryIntent": {
+            "enum": [
+              "question",
+              "inform"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "intent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DeliveryIntent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。"
+          },
           "options": {
             "default": [],
             "description": "可选项",
@@ -2522,8 +2542,28 @@
     {
       "description": "worker 主动向 leader 上报状态 / 摘要（自动上报没触发时用）。",
       "inputSchema": {
+        "$defs": {
+          "DeliveryIntent": {
+            "enum": [
+              "question",
+              "inform"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "intent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DeliveryIntent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。"
+          },
           "result": {
             "default": null,
             "description": "结构化结果（JSON）；有 resultSchema 时先校验，通过后存入并随汇报附上"
@@ -2653,8 +2693,28 @@
     {
       "description": "leader 给一个或全部 worker 下发独立指令；worker 忙时按接收顺序排队补投。",
       "inputSchema": {
+        "$defs": {
+          "DeliveryIntent": {
+            "enum": [
+              "question",
+              "inform"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "intent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DeliveryIntent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。"
+          },
           "message": {
             "description": "leader 下发的单行或多行指令",
             "type": "string"
@@ -3450,8 +3510,28 @@
     {
       "description": "worker 向自己的 leader 提问（代替 AskUserQuestion）。leader 能推出答案就直接用\nsend_to_worker 回答，推不出再问用户。调用后结束本轮等回复，不要轮询。",
       "inputSchema": {
+        "$defs": {
+          "DeliveryIntent": {
+            "enum": [
+              "question",
+              "inform"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "intent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DeliveryIntent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。"
+          },
           "options": {
             "default": [],
             "description": "可选项",
@@ -4971,6 +5051,31 @@
         "type": "object"
       },
       "name": "delete_task_binding"
+    },
+    {
+      "description": "管理暂停投递和静默收件箱。重投和丢弃只供用户通过 ctl 操作。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "description": "list 查看暂停项，inbox 查看静默通知，retry 重投，discard 丢弃，ack 确认通知。",
+            "type": "string"
+          },
+          "id": {
+            "description": "retry、discard、ack 必填。",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "DeliveryParams",
+        "type": "object"
+      },
+      "name": "delivery_queue"
     },
     {
       "description": "派任务给任意已注册 CLI：新建会话（prompt）、恢复（resumeId）或分叉（forkSessionId），总是建 TaskBinding 便于跟踪；\n传 parentBindingId / parentSessionId 则成为子任务，worker 可 report_to_leader。",
@@ -7332,8 +7437,28 @@
     {
       "description": "worker 主动向 leader 上报状态 / 摘要（自动上报没触发时用）。",
       "inputSchema": {
+        "$defs": {
+          "DeliveryIntent": {
+            "enum": [
+              "question",
+              "inform"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "intent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DeliveryIntent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。"
+          },
           "result": {
             "default": null,
             "description": "结构化结果（JSON）；有 resultSchema 时先校验，通过后存入并随汇报附上"
@@ -7499,8 +7624,28 @@
     {
       "description": "leader 给一个或全部 worker 下发独立指令；worker 忙时按接收顺序排队补投。",
       "inputSchema": {
+        "$defs": {
+          "DeliveryIntent": {
+            "enum": [
+              "question",
+              "inform"
+            ],
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "intent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DeliveryIntent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "question 提交并唤醒；inform 仅进入收件箱。省略沿用原行为。"
+          },
           "message": {
             "description": "leader 下发的单行或多行指令",
             "type": "string"

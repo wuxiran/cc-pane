@@ -466,7 +466,7 @@ fn tab_messages_cannot_evict_leader_directives_on_overflow() {
 }
 
 #[tokio::test]
-async fn queued_tab_message_reroutes_to_the_tabs_new_session_when_target_terminates() {
+async fn queued_tab_message_reroutes_to_the_tabs_new_session_on_explicit_retry() {
     let backend = Arc::new(DirectiveTestBackend::default());
     backend.set_status("pty-old", SessionStatus::Thinking);
     let runtime = directive_test_runtime(backend.clone(), directive_test_service());
@@ -482,6 +482,12 @@ async fn queued_tab_message_reroutes_to_the_tabs_new_session_when_target_termina
     backend.set_status("pty-new", SessionStatus::Idle);
     backend.set_provenance(tab_provenance_with("pty-new", "tab-target", "leaf-1", "claude", 5));
     discard_target_directives(&runtime, "pty-old", "worker session terminated");
+    let mut rows = runtime.task_binding_service.deliveries().list("paused").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, directive_id);
+    assert!(backend.submits().is_empty());
+    cc_panes_orchestrator::service::delivery::retry(runtime.clone(), rows.remove(0)).await.unwrap();
+    assert!(runtime.task_binding_service.deliveries().list("paused").unwrap().is_empty());
 
     let submits = wait_for_submits(&backend, 1).await;
     assert_eq!(

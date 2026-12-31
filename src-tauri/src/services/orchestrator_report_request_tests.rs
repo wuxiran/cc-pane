@@ -72,6 +72,7 @@ fn complete_request_worker(fixture: &ReportRequestFixture) -> TaskBinding {
 
 fn explicit_completion_request(fixture: &ReportRequestFixture) -> McpReportToLeaderParams {
     McpReportToLeaderParams {
+        intent: None,
         worker_id: fixture.worker_id.clone(),
         status: Some("completed".into()),
         summary: Some("Codex 执行完成,改动 3 文件,详见 PTY".into()),
@@ -291,6 +292,7 @@ async fn r10_failed_delivery_retries_and_later_result_versions_have_distinct_lif
     let retry = worker_report_requests::report(
         fixture.runtime.clone(),
         McpReportToLeaderParams {
+            intent: None,
             worker_id: fixture.worker_id.clone(),
             status: None,
             summary: Some("retry failed outcome report".into()),
@@ -507,6 +509,7 @@ async fn structured_result_is_validated_stored_and_reported() {
     let rejected = worker_report_requests::report(
         fixture.runtime.clone(),
         McpReportToLeaderParams {
+            intent: None,
             worker_id: fixture.worker_id.clone(),
             status: Some("completed".into()),
             summary: Some("done".into()),
@@ -520,6 +523,7 @@ async fn structured_result_is_validated_stored_and_reported() {
     let accepted = worker_report_requests::report(
         fixture.runtime.clone(),
         McpReportToLeaderParams {
+            intent: None,
             worker_id: fixture.worker_id.clone(),
             status: Some("completed".into()),
             summary: Some("done".into()),

@@ -77,6 +77,7 @@ pub fn unreported_exit_summary(binding: &TaskBinding, attempts: usize, retryable
 
 /// 注册「未上报退出」回调并启动卡住巡检；返回的任务在 orchestrator 停止时 abort。
 pub fn install(collab: CollabCtx) -> Vec<tokio::task::JoinHandle<()>> {
+    delivery::restore(&collab);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskBinding>();
     // 回调在 spawn_blocking 线程里同步执行，只做投递；重活在本 runtime 的任务里。
     collab.task_binding_service.set_unreported_exit_observer(

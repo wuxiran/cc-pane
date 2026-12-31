@@ -34,12 +34,13 @@ pub const PENDING_REPORT_MAX_PER_LEADER: usize = 32;
 ///     report.queued_at = std::time::Instant::now();
 /// }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingWorkerReport {
     pub(crate) worker: TaskBinding,
     pub(crate) correlation_id: String,
     pub(crate) workspace_id: String,
     pub(crate) attempt: u32,
+    #[serde(with = "super::queue_time")]
     pub(crate) queued_at: std::time::Instant,
 }
 

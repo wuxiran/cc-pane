@@ -50,6 +50,7 @@ pub(super) struct Migration {
 /// V55 = workbench_task_links（画布任务卡之间的流程 / 关联连线）
 /// V56 = workbench_schedules / workbench_schedule_runs（工作台卡片定时）
 /// V57 = tab_schedules / tab_schedule_runs（标签定时任务，docs/127）
+/// V58 = orchestration_deliveries（指令、汇报和静默通知）
 pub(super) const MIGRATIONS: &[Migration] = &concat_groups();
 
 /// 各版本段，按版本升序；新迁移追加到最后一段的末尾。
