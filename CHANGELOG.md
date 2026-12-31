@@ -4,6 +4,15 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.14.2 - Unreleased
+
+### Added
+- Phone: the filter at the top left of Sessions can narrow the list to one workspace. The choice is remembered until you pick "All workspaces" again, and the menu shows how many sessions in each workspace are waiting for you or running.
+- Phone: inside a workspace, the switch button at the top right takes you straight to another workspace without going back to the list.
+
+### Changed
+- Phone: the workspace page has a new layout. Session rows carry the CLI icon like the home list, with a blue dot on the icon for finished-but-unread sessions and a faded icon for ended ones. "All history" is now a regular row, and the path sits above the "New session" button.
+
 ## 0.14.1 - 2026-12-31
 
 The phone app's home is rebuilt as one Sessions list, and sessions started on the phone show up on the computer by themselves. The Claude on this computer can open a project on another computer. Agent Chat gains queued and mid-turn messages, edit from here, `/goal` and side chats. Terminal tabs can carry scheduled tasks and switch run profile. Plus a batch of stability fixes.

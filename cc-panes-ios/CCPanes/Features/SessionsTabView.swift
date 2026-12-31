@@ -26,6 +26,8 @@ struct SessionsTabView: View {
     @State private var showFinished: Set<String> = []
     /// 只看某个桌面布局（`MirrorGroup.id`，已带电脑前缀）；nil = 全部。
     @State private var layoutId: String?
+    /// 只看某个工作空间（`WorkspaceScope.raw`）；空 = 全部。记在手机上。
+    @AppStorage(WorkspaceScope.storageKey) private var scopeRaw = ""
     @State private var showNew = false
     @State private var showHidden = false
     @State private var resuming: String?
@@ -50,7 +52,7 @@ struct SessionsTabView: View {
                     await hub.refreshAll()
                     await orchestration.refresh(hub.links, force: true)
                 }
-                .navigationTitle(selectedLayout?.title ?? "会话")
+                .navigationTitle(scopedWorkspace?.displayName ?? selectedLayout?.title ?? "会话")
                 .homeTabChrome()
                 .toolbar { toolbar }
                 .navigationDestination(for: Route.self) { destination($0) }
@@ -129,11 +131,19 @@ struct SessionsTabView: View {
         orchestration.index(for: link.id, cards: orchestrationCards(cards(link).flatMap(\.cards), chats: link.chats?.chats ?? []))
     }
 
+    private var scope: WorkspaceScope? { WorkspaceScope(raw: scopeRaw) }
+
+    /// 选中的工作空间；它所在的电脑还没连上、或它已经不在了时为 nil（先照常显示全部，选择留着）。
+    private var scopedWorkspace: Workspace? { scope.flatMap { hub.workspace($0) } }
+
     private var home: SessionHome {
-        let sources = hub.links.map { link in
-            hub.homeSource(link, cards: cards(link).flatMap(\.cards), orchestration: index(link))
+        let scoped = scope.flatMap { scope in scopedWorkspace.map { (scope.computerId, $0) } }
+        let sources = hub.links.compactMap { link -> SessionHome.Source? in
+            let source = hub.homeSource(link, cards: cards(link).flatMap(\.cards), orchestration: index(link))
+            guard let (computerId, workspace) = scoped else { return source }
+            return link.id == computerId ? source.scoped(to: workspace) : nil
         }
-        return SessionHome.build(sources, local: local.chats.listItems, book: marks.book,
+        return SessionHome.build(sources, local: scoped == nil ? local.chats.listItems : [], book: marks.book,
                                  only: selectedLayout.map { Set($0.cards.map(\.sessionId)) })
     }
 
@@ -401,7 +411,8 @@ struct SessionsTabView: View {
                 ProgressView()
             }
         case .history:
-            SessionHistoryView(hub: hub, items: historyItems, workspaces: historyScopes, initialWorkspace: nil,
+            SessionHistoryView(hub: hub, items: historyItems, workspaces: historyScopes,
+                               initialWorkspace: scopedWorkspace == nil ? nil : scope?.workspaceId,
                                resuming: resuming, onOpen: openHistory)
         }
     }
@@ -467,19 +478,38 @@ struct SessionsTabView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             let layouts = groups.filter { $0.layoutId != nil }
-            if !layouts.isEmpty {
+            let choices = hub.workspaceChoiceGroups
+            if !layouts.isEmpty || !choices.isEmpty {
                 Menu {
-                    Picker("按桌面布局筛选", selection: $layoutId) {
-                        Text("全部会话").tag(String?.none)
-                        ForEach(layouts) { group in
-                            Text([multi ? hub.name(group.computerId) : nil, group.title].compactMap { $0 }
-                                .joined(separator: " · ")).tag(Optional(group.id))
+                    if !choices.isEmpty {
+                        Section("工作空间") {
+                            Button { scopeRaw = "" } label: {
+                                if scopedWorkspace == nil {
+                                    Label("全部工作空间", systemImage: "checkmark")
+                                } else {
+                                    Text("全部工作空间")
+                                }
+                            }
+                            WorkspaceMenuItems(groups: choices, selected: scopedWorkspace == nil ? nil : scope) {
+                                scopeRaw = $0.raw
+                            }
+                        }
+                    }
+                    if !layouts.isEmpty {
+                        Picker("桌面布局", selection: $layoutId) {
+                            Text("全部布局").tag(String?.none)
+                            ForEach(layouts) { group in
+                                Text([multi ? hub.name(group.computerId) : nil, group.title].compactMap { $0 }
+                                    .joined(separator: " · ")).tag(Optional(group.id))
+                            }
                         }
                     }
                 } label: {
-                    Image(systemName: selectedLayout == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                    Image(systemName: selectedLayout == nil && scopedWorkspace == nil
+                          ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
                 }
-                .accessibilityLabel("按桌面布局筛选")
+                .accessibilityLabel("按工作空间或桌面布局筛选")
+                .accessibilityIdentifier("home-filter")
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
@@ -500,6 +530,12 @@ struct SessionsTabView: View {
                 ProgressView()
             } else if selectedLayout != nil {
                 ContentUnavailableView("这个布局里没有在跑的会话", systemImage: "rectangle.split.2x2")
+            } else if let workspace = scopedWorkspace {
+                ContentUnavailableView {
+                    Label("「\(workspace.displayName)」里还没有会话", systemImage: "folder")
+                } actions: {
+                    Button("看全部工作空间") { scopeRaw = "" }
+                }
             } else if !hub.links.isEmpty, !hub.links.contains(where: \.status.isOnline) {
                 ContentUnavailableView("电脑不在线", systemImage: "wifi.slash", description: Text("连上后会话会自动出现"))
             } else {
