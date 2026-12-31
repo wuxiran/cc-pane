@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 首页外壳（iOS 26 Liquid Glass）：tab 栏下滑收起、底部状态条（tabViewBottomAccessory）、
+// 首页外壳（iOS 26 Liquid Glass）：底部状态条（tabViewBottomAccessory）、
 // 各 tab 右上角统一的「电脑」按钮。iOS 18 回落：状态条以 safeAreaInset 落在各 tab 底部，其余照常。
 
 extension ComputerSheetPage: Identifiable {
@@ -19,7 +19,7 @@ extension EnvironmentValues {
     @Entry var closePage: (@MainActor @Sendable () -> Void)?
 }
 
-/// TabView 级：iOS 26 下滑收起 tab 栏 + 底部状态条。
+/// TabView 级：iOS 26 底部状态条；tab 栏一直完整显示。
 struct HomeGlassChrome: ViewModifier {
     let context: HomeStatusContext
     /// 全屏终端时隐藏状态条（iOS 26.1+ 才有 isEnabled；26.0 上状态条留着，tab 栏照常隐藏）。
@@ -28,11 +28,11 @@ struct HomeGlassChrome: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.1, *) {
             content
-                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabBarMinimizeBehavior(.never)
                 .tabViewBottomAccessory(isEnabled: !hidden) { HomeStatusBar(context: context) }
         } else if #available(iOS 26, *) {
             content
-                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabBarMinimizeBehavior(.never)
                 .tabViewBottomAccessory { HomeStatusBar(context: context) }
         } else {
             content
