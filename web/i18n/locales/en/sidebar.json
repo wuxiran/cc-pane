@@ -1120,6 +1120,8 @@
   "remoteSessions.autoOpened": "Session from your phone is now a tab here: {{title}}",
   "remoteSessions.autoOpenedMany": "{{count}} sessions from your phone are now tabs here",
   "remoteSessions.goTo": "Go to it",
+  "sessionsActive": "Active ({{total}})",
+  "sessionsActiveInLayout": "In layout: {{layout}}",
   "sessionFilterAll": "All",
   "sessionTagCli": "Terminal",
   "sessionTagChat": "Chat",

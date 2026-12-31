@@ -7,6 +7,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LIVE_BINDING_STATUSES,
+  collectDisplayedSessionIdsAcrossSources,
   collectReferencedSessionIdsAcrossSources,
   isSweepUnsafeForMultiClient,
 } from "./sessionReferenceCollector";
@@ -282,5 +283,27 @@ describe("分页守卫（四条错误路径）", () => {
     ]);
     const referenced = await collectReferencedSessionIdsAcrossSources();
     expect([...referenced].sort()).toEqual(["s2", "tree-1"]);
+  });
+});
+
+describe("collectDisplayedSessionIdsAcrossSources（「桌面上有地方显示」口径）", () => {
+  it("只含树引用 + SelfChat + runner；只被活跃 binding 指着的会话不算显示，也不去查 binding", async () => {
+    vi.mocked(useSelfChatStore.getState).mockReturnValue({
+      activeSession: { ptySessionId: "self-1" },
+    } as never);
+    vi.mocked(runnerService.listActiveInstances).mockResolvedValue([{ sessionId: "runner-1" }] as never);
+    stubBindings({ running: [binding("b1", "bound-no-tab")] });
+
+    const displayed = await collectDisplayedSessionIdsAcrossSources();
+
+    expect([...displayed].sort()).toEqual(["runner-1", "self-1", "tree-1"]);
+    expect(taskBindingService.query).not.toHaveBeenCalled();
+  });
+
+  it("保护集仍然保住只被 binding 指着的会话（孤儿对账不得因为显示口径变窄而误杀）", async () => {
+    stubBindings({ running: [binding("b1", "bound-no-tab")] });
+    const referenced = await collectReferencedSessionIdsAcrossSources();
+    expect(referenced.has("bound-no-tab")).toBe(true);
+    expect(referenced.has("tree-1")).toBe(true);
   });
 });

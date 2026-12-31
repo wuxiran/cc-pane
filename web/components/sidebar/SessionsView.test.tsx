@@ -73,6 +73,7 @@ describe("SessionsView", () => {
     useWorkspacesStore.setState({ workspaces: [] });
     useSshMachinesStore.setState({ machines: [] });
     useTerminalStatusStore.setState({ statusMap: new Map() });
+    usePanesStore.setState(usePanesStore.getInitialState(), true);
     usePanesStore.setState({ rootPane: createPanel([]) });
     mockTauriInvoke({
       list_launch_history: [],
@@ -88,7 +89,7 @@ describe("SessionsView", () => {
     expect(screen.getByText(/^Sessions$|^会话$/)).toBeVisible();
     expect(screen.getAllByRole("radio")).toHaveLength(3);
     await waitFor(() => expect(screen.getByText(/No resumable sessions|无可恢复/i)).toBeVisible());
-    expect(screen.queryByText(/Active \(/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Active \(|活跃 \(/)).not.toBeInTheDocument();
   });
 
   it("lists active terminal sessions with their titles and count", async () => {
@@ -107,7 +108,7 @@ describe("SessionsView", () => {
 
     render(<SessionsView onOpenTerminal={vi.fn()} />);
 
-    expect(screen.getByText(/Active \(2\)/)).toBeVisible();
+    expect(screen.getByText(/Active \(2\)|活跃 \(2\)/)).toBeVisible();
     expect(screen.getByText("API Server")).toBeVisible();
     expect(screen.getByText("Web Dev")).toBeVisible();
   });
@@ -123,10 +124,44 @@ describe("SessionsView", () => {
 
     render(<SessionsView onOpenTerminal={vi.fn()} />);
 
-    expect(screen.getByText(/Active \(1\)/)).toBeVisible();
+    expect(screen.getByText(/Active \(1\)|活跃 \(1\)/)).toBeVisible();
     expect(screen.getByText("Live Term")).toBeVisible();
     expect(screen.queryByText("No Session")).not.toBeInTheDocument();
     expect(screen.queryByText("Editor Tab")).not.toBeInTheDocument();
+  });
+
+  it("lists live sessions from other layouts too, labelled by layout, and clicking one switches to it", () => {
+    const here = createPanel([createTab({ id: "t-here", title: "Here", sessionId: "sess-here" })]);
+    const there: Panel = {
+      type: "panel",
+      id: "panel-there",
+      tabs: [createTab({ id: "t-there", title: "Elsewhere", sessionId: "sess-there" })],
+      activeTabId: "t-there",
+    };
+    usePanesStore.setState({
+      layouts: [
+        { id: "layout-here", name: "Solo", rootPane: here, activePaneId: here.id },
+        { id: "layout-there", name: "Backend", rootPane: there, activePaneId: there.id },
+      ],
+      currentLayoutId: "layout-here",
+      rootPane: here,
+      activePaneId: here.id,
+    });
+
+    render(<SessionsView onOpenTerminal={vi.fn()} />);
+
+    expect(screen.getByText(/Active \(2\)|活跃 \(2\)/)).toBeVisible();
+    // 当前布局的行不标布局名；别的布局的行标上
+    expect(screen.getAllByTestId("active-session-layout").map((el) => el.textContent)).toEqual(["Backend"]);
+    expect(screen.getByText("Here").closest("button")).toHaveAttribute("data-layout-id", "layout-here");
+
+    fireEvent.click(screen.getByText("Elsewhere"));
+
+    const state = usePanesStore.getState();
+    expect(state.currentLayoutId).toBe("layout-there");
+    expect(state.activePaneId).toBe("panel-there");
+    // 切过去之后它成了当前布局的行，不再带布局名
+    expect(screen.getAllByTestId("active-session-layout").map((el) => el.textContent)).toEqual(["Solo"]);
   });
 
   it("lists agent chats and CLI launches in one list, each row tagged, and filters by kind", async () => {

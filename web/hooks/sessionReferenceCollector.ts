@@ -80,11 +80,14 @@ async function collectBindingSessionIds(status: TaskBindingStatus): Promise<Set<
 }
 
 /**
- * 收集当前仍被引用的 sessionId 全集：
- * 全布局 tab（含星标/非当前布局）+ Self-Chat + Runner 实例 + 活跃编排任务。
- * 任一来源查询失败即抛错，调用方跳过本轮（fail-closed，宁可不杀）。
+ * 桌面上「有地方显示它」的 sessionId：全布局 tab（含星标/非当前布局、未激活的布局 scope）
+ * + Self-Chat + Runner 实例（后两者各有自己的界面）。
+ *
+ * 不含编排任务绑定：TaskBinding 只说明「有任务指着这个会话」，并不代表有标签在渲染它。
+ * 「没有标签的活会话」列表用这个口径——否则手机 / 编排端派出来、带着活绑定的 worker
+ * 在桌面上哪儿都看不到。杀会话的保护集**不要**用它，用下面的全集。
  */
-export async function collectReferencedSessionIdsAcrossSources(): Promise<Set<string>> {
+export async function collectDisplayedSessionIdsAcrossSources(): Promise<Set<string>> {
   const referenced = usePanesStore.getState().collectReferencedSessionIds();
   // 未激活的布局 scope 里的会话同样被引用；只看当前树会把它们全判成孤儿。
   for (const id of collectAllScopeSessionIds()) referenced.add(id);
@@ -96,6 +99,16 @@ export async function collectReferencedSessionIdsAcrossSources(): Promise<Set<st
   for (const runner of runners) {
     if (runner.sessionId) referenced.add(runner.sessionId);
   }
+  return referenced;
+}
+
+/**
+ * 收集当前仍被引用的 sessionId 全集（杀会话的保护集）：
+ * 全布局 tab（含星标/非当前布局）+ Self-Chat + Runner 实例 + 活跃编排任务。
+ * 任一来源查询失败即抛错，调用方跳过本轮（fail-closed，宁可不杀）。
+ */
+export async function collectReferencedSessionIdsAcrossSources(): Promise<Set<string>> {
+  const referenced = await collectDisplayedSessionIdsAcrossSources();
 
   const bindingSessionIds = await Promise.all(
     LIVE_BINDING_STATUSES.map((status) => collectBindingSessionIds(status)),
