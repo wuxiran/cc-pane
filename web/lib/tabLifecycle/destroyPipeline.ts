@@ -16,6 +16,7 @@ import { isTauriRuntime } from "@/services/runtime";
 import { terminalService } from "@/services/terminalService";
 import { useTabAttentionStore } from "@/stores/useTabAttentionStore";
 import { useTabResourceBadgeStore } from "@/stores/useTabResourceBadgeStore";
+import { activeTabSchedules } from "@/stores/useTabSchedulesStore";
 import { useTabViewStateStore } from "@/stores/useTabViewStateStore";
 import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
 import { handleErrorSilent } from "@/utils/errorHandler";
@@ -182,6 +183,7 @@ export function liveGuardContext(): GuardContext {
   return {
     statusOf: (sessionId) => useTerminalStatusStore.getState().getStatus(sessionId),
     isPoppedOut: (tabId) => isTabPoppedOut(tabId),
+    activeSchedulesOf: (tabId) => activeTabSchedules(tabId),
   };
 }
 

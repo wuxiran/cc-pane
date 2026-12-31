@@ -20,6 +20,7 @@ import com.ccpanes.android.mirror.MirrorTabState
 import com.ccpanes.android.mirror.MirrorTabView
 import com.ccpanes.android.search.SearchTabView
 import com.ccpanes.android.settings.dot
+import com.ccpanes.android.tabschedules.availableTabSchedules
 import com.ccpanes.contacts.BotContact
 import com.ccpanes.contacts.ContactsTabView
 import com.ccpanes.core.KeyValueStore
@@ -62,6 +63,7 @@ fun mirrorTabComputer(hub: ConnectionHub, link: ComputerLink): MirrorTabComputer
     mirror = link.mirror,
     canWrite = link.canWrite,
     info = link.info,
+    schedules = link.availableTabSchedules,
 )
 
 /** 「终端」tab：全部「保持连接」电脑的布局镜像。`mockMirror` 时追加两台虚拟电脑（测多电脑密度）。 */

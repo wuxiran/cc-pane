@@ -188,6 +188,7 @@ impl FromTauri for LateServices {
             session_index: Late::from_tauri(app),
             mcp_hub: Late::from_tauri(app),
             workbench: Late::from_tauri(app),
+            tab_schedules: Late::from_tauri(app),
             orchestration_lease: Late::from_tauri(app),
         }
     }

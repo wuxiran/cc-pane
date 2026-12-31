@@ -9,6 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { collectPanels, eachLayoutTreeWithStarred } from "@/lib/paneTree";
 import { usePanesStore } from "@/stores/usePanesStore";
+import { activeTabSchedules } from "@/stores/useTabSchedulesStore";
 import type { PanesState } from "@/stores/panesStoreTypes";
 import type { LayoutEntry, Tab } from "@/types";
 
@@ -20,7 +21,9 @@ export interface CloseTabEvent {
 }
 
 export type CloseTabReply =
-  | { closed: true; tabId: string; title: string; layoutId: string; layoutName: string }
+  | { closed: true; tabId: string; title: string; layoutId: string; layoutName: string;
+      /** 随标签停下的定时；没有就不带这个字段。 */
+      stoppedSchedules?: { id: string; prompt: string }[] }
   | { closed: false; tabId: string; error: string };
 
 interface Found {
@@ -64,6 +67,7 @@ export function closeTabById(rawTabId: string): CloseTabReply {
   if (normal.some(({ tab }) => tab.pinned)) {
     return { closed: false, tabId, error: `tab "${first.tab.title}" is pinned; unpin it first` };
   }
+  const stopped = activeTabSchedules(tabId).map(({ id, prompt }) => ({ id, prompt }));
   store.removeTabsInternal([tabId], "mcp-close");
   if (stillThere(tabId)) {
     return { closed: false, tabId, error: `tab "${first.tab.title}" was not closed` };
@@ -74,6 +78,7 @@ export function closeTabById(rawTabId: string): CloseTabReply {
     title: first.tab.title,
     layoutId: first.layout.id,
     layoutName: first.layout.name,
+    ...(stopped.length > 0 ? { stoppedSchedules: stopped } : {}),
   };
 }
 

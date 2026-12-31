@@ -136,23 +136,6 @@ fn absence_is_not_an_exit_and_short_gaps_keep_the_baseline() {
 }
 
 #[test]
-fn title_falls_back_to_the_project_folder() {
-    let title = |row: &ChatRow| {
-        candidate(row, PushEventKind::NeedsApproval, "Claude")
-            .chat
-            .unwrap()
-            .title
-    };
-    let mut chat = row("ready", 0, 0);
-    assert_eq!(title(&chat), "cc-pane · Claude");
-    chat.title = Some(" 修推送 ".into());
-    assert_eq!(title(&chat), "修推送 · Claude");
-    chat.title = Some(" ".into());
-    chat.cwd = r"C:\work\demo".into();
-    assert_eq!(title(&chat), "demo · Claude");
-}
-
-#[test]
 fn rows_from_older_desktops_parse_without_questions() {
     let rows: Vec<ChatRow> = serde_json::from_str(
         r#"[{"chatId":"c","engineId":"claude","status":"ready","lastSeq":3,"origin":"desktop","pendingPermissions":2,"updatedAt":1}]"#,

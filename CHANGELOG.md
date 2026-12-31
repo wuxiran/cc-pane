@@ -9,6 +9,7 @@
 ### Added
 - If the window freezes for more than 8 seconds, CC-Panes now saves what was running at that moment, with call stacks on macOS, next to the performance records. Terminal output and input are never included. Settings shows when the last freeze was recorded.
 - Notifications can be muted: notification cards and the notification panel both have a Mute button, from 15 minutes to 2 hours or any number of minutes you enter. While muted there are no popups or sounds, and alerts still go to the history. It is the same switch as the tray's pause menu.
+- Schedules on a terminal tab or an Agent Chat: right-click the tab and choose "Schedules…" to send its agent a message at set times, or to run a command if it is a plain shell. Run them at an interval, daily, weekly, monthly, once or by cron; choose whether to skip or queue when the tab is busy; pause them or run them now. Tabs with schedules show a clock, and hovering over it shows the next run. Closing such a tab lists its schedules first. They stop when the tab closes and resume if you reopen it. CC-Panes has to be running for them to fire.
 - When a CLI has more than one launch profile, its Start button on the new tab page and in empty panes shows which one it uses, and the "⋯" on the button changes it. The choice is remembered and leaves the global default alone.
 - Open a project on another computer with the Claude on this one. In the Spaces sidebar, switch to the device, then choose "Open with Claude on this computer" from a project's + or right-click menu and pick a launch profile, or a provider and account. Claude keeps this computer's login; file changes and commands happen on the other computer over SSH, which does not need Claude installed. If CC-Panes is not running there, type the folder instead. Requires a saved SSH host for that computer.
 - Drag a terminal tab onto an Agent Chat or a running CLI to put a reference to that terminal in its input box. Nothing is sent until you do. Add what you want done, and the agent can read that terminal or run commands in it.
@@ -24,13 +25,16 @@
 - Agent Chat adds find in conversation (⌘F / Ctrl+F), reading replies aloud with offline system voices, and a draft stash (⌘S / Ctrl+S). Pasted text of 32 KiB or more becomes a file attachment; ⌘⇧V / Ctrl+Shift+V pastes it inline.
 
 ### Changed
+- Phone alerts now say which workspace and which task they are about, for example "「Fix login」做完了" under the workspace and project name, instead of only "done". Approval, question, error and exit alerts name the task too.
 - Notification cards only appear on the screen that holds the CC-Panes main window, instead of following the mouse. On macOS they also stay off other desktops: they wait while you're elsewhere and appear when you come back. To get the old behavior back, turn on "Cards follow me across desktops" in the notification settings.
 - On the new tab page and in empty panes, Agent Chat now has its own group below the CLI buttons.
 - The Spaces sidebar no longer lists other computers under your local workspaces. Click the section title to switch between this computer and your devices; one computer is shown at a time, and your choice is remembered.
 - Phone: the home screen is now one Sessions list with terminals, Agent Chats and history, grouped into needs you, teams, finished, active and recent. A session that dispatches work (the leader) has a crown and a fixed place under Teams with its workers folded beneath it, and the crown button in a worker's terminal takes you back to the leader. Contacts and settings moved to Me, and desktop layouts became a filter.
+- Phone: "All history" now lists Agent Chats along with terminal sessions, and its filter can show only one or the other. Open sessions have the same swipe and long-press actions as the Sessions page, plus Favorite; swipe left on an ended session to resume it.
 - Phone: the terminal input box grows to 8 lines for long text, and the terminal reading view wraps at word boundaries.
 
 ### Fixed
+- Phone: when a conversation has been compacted, scrolling up in a terminal shows one gray "context compacted" line instead of the whole English summary in blue as if you had sent it.
 - A Claude session that compacts its context while idle no longer shows as running for up to 10 minutes afterwards, on the phone and on the desktop. After a manual `/compact`, the session goes back to idle.
 - The phone can load earlier messages of sessions started by a custom launcher that keeps Claude's data in its own directory. No extra directories need to be set. If an account switch left several copies of a conversation, the newest one is read.
 - "Start on boot" in settings had no effect. It now opens CC-Panes when you log in, and is called "Open at login". If you had turned it on before, it takes effect after you run this version once; turn it off in General settings if you don't want it.

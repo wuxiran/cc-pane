@@ -4,7 +4,12 @@ import { toastOk } from "@/lib/feedback";
 import { usePanesStore } from "@/stores";
 import { collectSessionsReferencedOutsideLayout } from "@/stores/panes/sessionReferences";
 import { getPoppedTabs } from "@/services";
+import StoppedScheduleList, { type StoppedSchedule } from "@/components/tabSchedules/StoppedScheduleList";
+import { eachLayoutTreeWithStarred } from "@/lib/paneTree";
+import { activeTabSchedules, useTabSchedulesStore } from "@/stores/useTabSchedulesStore";
+import type { TabSchedule } from "@/types/tabSchedule";
 import {
+  collectTabs,
   collectTerminalLeaves,
   collectTerminalSessionIdsWithSavedFromTree,
   collectTerminalTabs,
@@ -80,6 +85,18 @@ export function summarizeLayoutDelete(layout: LayoutEntry): DeleteSummary {
 }
 
 
+/** 删掉这套布局会停下的定时；别的布局里还有同一个标签（星标镜像）的不算。 */
+function schedulesStoppedByLayoutDelete(layout: LayoutEntry, schedules: readonly TabSchedule[]): StoppedSchedule[] {
+  if (layout.kind === "starred") return [];
+  const survivors = new Set<string>();
+  eachLayoutTreeWithStarred(usePanesStore.getState(), (tree, entry) => {
+    if (entry.id !== layout.id) for (const tab of collectTabs(tree)) survivors.add(tab.id);
+  });
+  return collectTabs(liveLayoutTree(layout))
+    .filter((tab) => !survivors.has(tab.id))
+    .flatMap((tab) => activeTabSchedules(tab.id, schedules).map((schedule) => ({ tabTitle: tab.title, schedule })));
+}
+
 export default function LayoutDeleteDialog({
   summary,
   onClose,
@@ -102,6 +119,12 @@ export default function LayoutDeleteDialog({
       }),
     ];
   }, [summary, t]);
+
+  const schedules = useTabSchedulesStore((s) => s.schedules);
+  const stoppedSchedules = useMemo(
+    () => summary ? schedulesStoppedByLayoutDelete(summary.layout, schedules) : [],
+    [summary, schedules],
+  );
 
   async function confirmDelete() {
     if (!summary) return;
@@ -143,6 +166,7 @@ export default function LayoutDeleteDialog({
               <li key={item}>{item}</li>
             ))}
           </ul>
+          <StoppedScheduleList entries={stoppedSchedules} hint={t("layoutHint", { ns: "tabSchedules" })} />
         </div>
         <DialogFooter>
           <Button variant="secondary" onClick={onClose}>

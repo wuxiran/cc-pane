@@ -155,6 +155,12 @@ pub(super) fn inject_emitters(
         .clone();
     workbench.set_emitter(tauri_emitter.clone());
     crate::services::workbench_scheduler::start(workbench);
+    let tab_schedules = app
+        .state::<Arc<cc_panes_core::services::TabScheduleService>>()
+        .inner()
+        .clone();
+    tab_schedules.set_emitter(tauri_emitter.clone());
+    crate::services::tab_scheduler::start(tab_schedules);
     app.manage(Arc::new(PiRpcEventBridge::new(
         app_handle.clone(),
         app.state::<Arc<PiRpcService>>().inner().clone(),

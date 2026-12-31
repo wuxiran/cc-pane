@@ -14,6 +14,25 @@ import type { Tab } from "@/types";
  */
 export const CLOSE_ACTIVE_TAB_EVENT = "cc-panes:close-active-tab";
 
+/** 关闭窗格前要先确认（detail: paneId）；目标面板接手后 preventDefault。 */
+const CONFIRM_CLOSE_PANE_EVENT = "cc-panes:confirm-close-pane";
+
+/**
+ * 关闭整个窗格。窗格里有挂着定时的标签时先走确认框，其余维持原样直接关。
+ * 确认框由目标面板弹；面板不在（没挂载）时没有地方可问，直接关。
+ */
+export function requestClosePane(paneId: string): void {
+  const store = usePanesStore.getState();
+  const pane = store.findPaneById(paneId);
+  if (pane?.type !== "panel") return;
+  const { guards } = planTabDestroy(pane.tabs, "close-pane", liveGuardContext());
+  if (guards.some((guard) => guard.kind === "scheduled")) {
+    const event = new CustomEvent(CONFIRM_CLOSE_PANE_EVENT, { detail: paneId, cancelable: true });
+    if (!window.dispatchEvent(event)) return;
+  }
+  store.closePane(paneId);
+}
+
 /** 待确认的销毁请求：确认框打开期间只存 tabId，不存 Tab 引用（树随时可能变）。 */
 interface PendingClose {
   tabIds: string[];
@@ -82,6 +101,17 @@ export function useTabClosing(paneId: string, tabs: Tab[], activeTabId?: string)
     return () => window.removeEventListener(CLOSE_ACTIVE_TAB_EVENT, onCloseActiveTab);
   }, [paneId, activeTabId, handleCloseTab]);
 
+  useEffect(() => {
+    function onConfirmClosePane(event: Event) {
+      if ((event as CustomEvent<string>).detail !== paneId) return;
+      const { tabs: targets, guards } = planTabDestroy(tabs, "close-pane", liveGuardContext());
+      event.preventDefault();
+      setPending({ tabIds: targets.map((tab) => tab.id), guards, reason: "close-pane" });
+    }
+    window.addEventListener(CONFIRM_CLOSE_PANE_EVENT, onConfirmClosePane);
+    return () => window.removeEventListener(CONFIRM_CLOSE_PANE_EVENT, onConfirmClosePane);
+  }, [paneId, tabs]);
+
   const handleCloseTabsToLeft = useCallback(
     (tabId: string) => {
       const targetIdx = tabs.findIndex((t) => t.id === tabId);
@@ -111,9 +141,10 @@ export function useTabClosing(paneId: string, tabs: Tab[], activeTabId?: string)
     if (!pending) return;
     // 只传 tabId：确认框打开期间树可能已变（后端 kill / 跨端快照同步），
     // removeTabsInternal 会按当前树重新定位重新收集。
-    removeTabsInternal(pending.tabIds, pending.reason);
+    if (pending.reason === "close-pane") usePanesStore.getState().closePane(paneId);
+    else removeTabsInternal(pending.tabIds, pending.reason);
     setPending(null);
-  }, [pending, removeTabsInternal]);
+  }, [pending, paneId, removeTabsInternal]);
 
   const cancelPendingClose = useCallback(() => setPending(null), []);
 

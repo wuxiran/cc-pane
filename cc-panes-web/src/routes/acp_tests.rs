@@ -81,6 +81,15 @@ async fn spawn_upstream() -> (String, Seen) {
             ),
         )
         .route(
+            "/acp/chats/{id}",
+            axum::routing::delete(|UrlPath(id): UrlPath<String>| async move {
+                match id.as_str() {
+                    "stuck" => StatusCode::CONFLICT.into_response(),
+                    _ => Json(serde_json::json!({"ok": true})).into_response(),
+                }
+            }),
+        )
+        .route(
             "/acp/chats/{id}/prompt",
             post(
                 move |headers: HeaderMap, UrlPath(id): UrlPath<String>, body: String| {
@@ -520,4 +529,30 @@ async fn get_json_reads_upstream_and_reports_every_failure() {
         .get_json::<serde_json::Value>("/acp/chats", std::time::Duration::from_millis(100))
         .await
         .is_err());
+}
+
+/// 手机结束对话 = 关掉它的标签：定时停下；上游没停成就不动。
+#[tokio::test]
+async fn ending_a_chat_stops_its_schedules() {
+    let (base, _seen) = spawn_upstream().await;
+    let state = state_with_host("acp-end-schedules", AcpHost::fixed(base, TOKEN));
+    let schedules = state.tab_schedule_service.clone();
+    let app = super::super::build_router(state);
+    for (chat, stops) in [("mobile-1", true), ("stuck", false)] {
+        let request = serde_json::from_value(serde_json::json!({
+            "tabId": chat, "tabKind": "agentChat", "prompt": "hi",
+            "rule": {"kind": "daily", "times": ["09:00"]},
+        }))
+        .unwrap();
+        let id = schedules.create(request, "phone").unwrap().schedule.id;
+        app.clone()
+            .oneshot(local(
+                Request::delete(format!("/api/acp/chats/{chat}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(!schedules.get(&id).unwrap().active, stops, "{chat}");
+    }
 }

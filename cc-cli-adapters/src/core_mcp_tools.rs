@@ -34,6 +34,8 @@ pub const CORE_MCP_TOOLS: &[&str] = &[
     "workbench_get_task",
     "workbench_create_task",
     "workbench_set_schedule",
+    // 标签定时（docs/127）
+    "tab_schedule",
     // 工作台画布（右侧 AI 面板等）：读 / 改画布
     "canvas_get",
     "canvas_edit",

@@ -518,6 +518,9 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         app_paths.launch_profiles_path(),
         external_skill_registry.clone(),
     ));
+    let tab_schedule_service = Arc::new(cc_panes_core::services::TabScheduleService::new(
+        cc_panes_core::repository::TabScheduleRepository::new(database.clone()),
+    ));
     let quick_command_service = Arc::new(QuickCommandService::new(app_paths.quick_commands_path()));
     let memory_db_path =
         app_paths.memory_db_path(loaded_settings.general.memory_db_path.as_deref());
@@ -596,6 +599,10 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         launch_history_service.clone(),
         device_tokens.clone(),
         task_binding_service.clone(),
+        push::NameSources {
+            session_index: session_index_service.clone(),
+            workspaces: workspace_service.clone(),
+        },
     );
     // 文件传输：推送新的 toPhone（桌面 app 建的也算）+ 过期清理（docs/119）
     routes::transfers::spawn_background(transfer_service, device_tokens.clone());
@@ -616,6 +623,7 @@ async fn async_main(args: Args) -> anyhow::Result<()> {
         layout_snapshot_service,
         launch_profile_service,
         quick_command_service,
+        tab_schedule_service,
         memory_service,
         ssh_machine_service,
         session_restore_service,

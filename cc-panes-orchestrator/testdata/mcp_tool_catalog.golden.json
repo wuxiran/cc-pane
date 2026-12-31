@@ -2737,6 +2737,73 @@
       "name": "submit_to_session"
     },
     {
+      "description": "给终端标签或 Agent 对话标签挂定时：到点把 prompt 发进这个标签。不传 tabId = 你自己的标签，可用来定时叫醒自己。\naction=set|list|pause|resume|delete|run；规则支持每隔 N 分/时、每天、每周几、每月第 N 天、一次、cron。标签关闭时定时停下，重开恢复。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "set（默认：建或改）| list | pause | resume | delete | run（马上跑一次）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": null,
+            "description": "set 时是否启用（默认启用 / 保持原样）",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "description": "可选名字",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "default": null,
+            "description": "可选：window{start,end} / startDate / endDate / maxRuns / missed(catch_up|skip) / overlap(skip|queue)"
+          },
+          "prompt": {
+            "default": null,
+            "description": "set 必填：到点发进标签的话；纯 shell 标签里会当命令执行",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rule": {
+            "default": null,
+            "description": "set 必填，同 workbench_set_schedule 的 rule：{\"kind\":\"interval\",\"every\":30,\"unit\":\"minutes\"} |\n{\"kind\":\"daily\",\"times\":[\"09:00\"]} | {\"kind\":\"weekly\",\"days\":[1,3],\"times\":[\"10:00\"]}（0=周日）|\n{\"kind\":\"monthly\",\"day\":1,\"times\":[\"09:00\"]} | {\"kind\":\"once\",\"at\":\"2026-12-20T10:30\"} |\n{\"kind\":\"cron\",\"expr\":\"*/15 9-18 * * 1-5\"}"
+          },
+          "scheduleId": {
+            "default": null,
+            "description": "要改 / 暂停 / 恢复 / 删 / 跑的定时 id（set 不传 = 新建）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tabId": {
+            "default": null,
+            "description": "目标标签（list_panes 的 tabs[].id）；不传 = 你自己的标签。list 传 \"*\" = 全部",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpTabScheduleParams",
+        "type": "object"
+      },
+      "name": "tab_schedule"
+    },
+    {
       "description": "发桌面通知 + 右下角卡片。requiresInput=true 时卡片带输入框，回复写回 sessionId 会话。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7660,6 +7727,73 @@
         "type": "object"
       },
       "name": "submit_to_session"
+    },
+    {
+      "description": "给终端标签或 Agent 对话标签挂定时：到点把 prompt 发进这个标签。不传 tabId = 你自己的标签，可用来定时叫醒自己。\naction=set|list|pause|resume|delete|run；规则支持每隔 N 分/时、每天、每周几、每月第 N 天、一次、cron。标签关闭时定时停下，重开恢复。",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "set（默认：建或改）| list | pause | resume | delete | run（马上跑一次）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "default": null,
+            "description": "set 时是否启用（默认启用 / 保持原样）",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "description": "可选名字",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "default": null,
+            "description": "可选：window{start,end} / startDate / endDate / maxRuns / missed(catch_up|skip) / overlap(skip|queue)"
+          },
+          "prompt": {
+            "default": null,
+            "description": "set 必填：到点发进标签的话；纯 shell 标签里会当命令执行",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rule": {
+            "default": null,
+            "description": "set 必填，同 workbench_set_schedule 的 rule：{\"kind\":\"interval\",\"every\":30,\"unit\":\"minutes\"} |\n{\"kind\":\"daily\",\"times\":[\"09:00\"]} | {\"kind\":\"weekly\",\"days\":[1,3],\"times\":[\"10:00\"]}（0=周日）|\n{\"kind\":\"monthly\",\"day\":1,\"times\":[\"09:00\"]} | {\"kind\":\"once\",\"at\":\"2026-12-20T10:30\"} |\n{\"kind\":\"cron\",\"expr\":\"*/15 9-18 * * 1-5\"}"
+          },
+          "scheduleId": {
+            "default": null,
+            "description": "要改 / 暂停 / 恢复 / 删 / 跑的定时 id（set 不传 = 新建）",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tabId": {
+            "default": null,
+            "description": "目标标签（list_panes 的 tabs[].id）；不传 = 你自己的标签。list 传 \"*\" = 全部",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "McpTabScheduleParams",
+        "type": "object"
+      },
+      "name": "tab_schedule"
     },
     {
       "description": "发桌面通知 + 右下角卡片。requiresInput=true 时卡片带输入框，回复写回 sessionId 会话。",

@@ -9,6 +9,7 @@ import { setPendingResume } from "@/components/agentchat/pendingResume";
 import { agentChatService } from "@/services/agentChatService";
 import { isTauriRuntime } from "@/services/runtime";
 import { dropAgentChatState } from "@/stores/agentChatEvents";
+import { noteTabsClosed } from "@/lib/tabLifecycle/tabScheduleLifecycle";
 import { useAgentChatStore } from "@/stores/useAgentChatStore";
 import type { AcpChatHistoryEntry } from "@/types/agentChat";
 import { handleErrorSilent } from "@/utils/errorHandler";
@@ -68,6 +69,7 @@ function newId(): string {
 
 /** 与窗格 agent-chat 标签关闭时同口径：回收渲染态并停掉后端进程（后端幂等）。 */
 function stopChat(id: string): void {
+  noteTabsClosed([id]);
   dropAgentChatState(id);
   if (!isTauriRuntime()) return;
   void Promise.resolve(agentChatService.stop(id)).catch((error) => {

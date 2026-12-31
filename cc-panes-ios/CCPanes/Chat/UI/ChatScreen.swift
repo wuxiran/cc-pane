@@ -16,6 +16,8 @@ struct ChatScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(HomeRouter.self) private var router: HomeRouter?
     @Environment(\.deckOpener) private var opener
+    @Environment(ConnectionHub.self) private var hub: ConnectionHub?
+    @State private var scheduling: TabScheduleTarget?
 
     init(route: ChatRoute, service: any AcpService, canWrite: Bool, desktopTabExists: Bool = false) {
         self.route = route
@@ -66,10 +68,29 @@ struct ChatScreen: View {
                 Text(session.actionError ?? "")
             }
             .confirmationDialog("结束此对话？", isPresented: $confirmStop, titleVisibility: .visible) {
-                Button("结束对话", role: .destructive) { Task { await session.stop() } }
+                Button("结束对话", role: .destructive) {
+                    Task {
+                        await session.stop()
+                        await link?.tabSchedules?.reload()
+                    }
+                }
             } message: {
-                Text("将停止 agent 进程；电脑端同一对话也会结束。")
+                let base = "将停止 agent 进程；电脑端同一对话也会结束。"
+                Text(link?.endWarning(base, for: scheduleTarget) ?? base)
             }
+            .tabSchedulesSheet($scheduling, hub: hub)
+    }
+
+    // MARK: - 定时任务
+
+    private var link: ComputerLink? { hub?.link(route.computerId) }
+
+    /// 对话标签 id = chatId。Bot 对话没有标签，挂不了定时。
+    private var scheduleTarget: TabScheduleTarget? {
+        guard !route.chatId.hasPrefix("bot-") else { return nil }
+        return TabScheduleTarget(computerId: route.computerId, tabId: route.chatId, sessionId: nil, title: title,
+                                 kind: .agentChat, projectPath: nonEmpty(session.state.snapshot?.cwd),
+                                 cliTool: nonEmpty(engineId))
     }
 
     // MARK: - 正文
@@ -250,9 +271,17 @@ struct ChatScreen: View {
                 moreOpen = false
                 UIPasteboard.general.string = session.state.snapshot?.acpSessionId
             }
+            if let link, link.schedulesSupported, let target = scheduleTarget {
+                let count = link.activeSchedules(target)
+                ChatPopoverRow(symbol: "clock.arrow.2.circlepath", title: count > 0 ? "定时任务（\(count)）" : "定时任务…") {
+                    moreOpen = false
+                    scheduling = target
+                }
+            }
             ChatPopoverRow(symbol: "stop.circle", title: "结束对话", tint: CT.danger,
                            disabled: session.readOnly || session.state.phase.isTerminal) {
                 moreOpen = false
+                link?.tabSchedules?.refreshIfDue()
                 confirmStop = true
             }
         }

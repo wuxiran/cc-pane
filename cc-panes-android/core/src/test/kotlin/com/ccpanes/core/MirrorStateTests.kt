@@ -258,4 +258,19 @@ class MirrorStateTests {
         assertEquals(listOf(Presence, null), ws.projects.map { it.ssh })
         assertEquals("app", ws.projects[0].displayName)
     }
+
+    /** 分屏标签的每张卡带上自己那一格的 id（定时任务要发到指定的格）；没分屏的不带。 */
+    @Test
+    fun testSplitPaneIdOnlyForSplitTabs() {
+        val snapshot = LayoutSnapshot.parse(
+            """{"payload":{"currentLayoutId":"l","layouts":[{"id":"l","name":"L","rootPane":{"type":"panel","id":"p","tabs":[
+                {"id":"t1","title":"a","contentType":"terminal","projectPath":"/a","terminalRootPane":{"type":"leaf","id":"x","sessionId":"s1"}},
+                {"id":"t2","title":"b","contentType":"terminal","projectPath":"/b","terminalRootPane":{"type":"split","children":[
+                    {"type":"leaf","id":"y","sessionId":"s2"},{"type":"leaf","id":"z","sessionId":"s3"}]}}]}}]}}""",
+        )
+        assertEquals(
+            listOf("s1" to null, "s2" to "y", "s3" to "z"),
+            collectSessionCards(snapshot).map { it.sessionId to it.tab?.splitPaneId },
+        )
+    }
 }

@@ -74,6 +74,12 @@ import com.ccpanes.android.ConnectionHub
 import com.ccpanes.android.HomeDestination
 import com.ccpanes.android.HomeRouter
 import com.ccpanes.android.HomeTab
+import com.ccpanes.android.tabschedules.availableTabSchedules
+import com.ccpanes.android.tabschedules.TabSchedule
+import com.ccpanes.android.tabschedules.TabScheduleMark
+import com.ccpanes.android.tabschedules.TabScheduleMenuItem
+import com.ccpanes.android.tabschedules.TabSchedulesSheet
+import com.ccpanes.android.tabschedules.TabScheduleTarget
 import com.ccpanes.android.TerminalRoute
 import com.ccpanes.android.home.HomeTopBar
 import com.ccpanes.android.home.issue
@@ -182,6 +188,7 @@ fun WorkspaceTabView(
 ) {
     val scope = rememberCoroutineScope()
     var quickError by remember { mutableStateOf<String?>(null) }
+    var scheduling by remember { mutableStateOf<SessionRow?>(null) }
     var sort by remember { mutableStateOf(WorkspaceSort.of(store.string(SORT_KEY))) }
 
     fun openCard(card: MirrorCard, computerId: String) {
@@ -256,6 +263,10 @@ fun WorkspaceTabView(
         onQuick = ::quickLaunch,
         onOpen = ::open,
         onPush = { state.path += it },
+        schedulesOf = { row ->
+            row.live?.let { card -> hub.link(row.computerId)?.availableTabSchedules?.active(TabScheduleTarget.of(card)) }
+        },
+        onSchedules = { scheduling = it },
     )
 
     // 统一搜索点了一个项目：进它所在的工作空间并打开启动 sheet
@@ -343,6 +354,16 @@ fun WorkspaceTabView(
         }
     }
 
+    scheduling?.let { row ->
+        val link = hub.link(row.computerId)
+        val card = row.live
+        if (link == null || card == null) {
+            scheduling = null
+        } else {
+            TabSchedulesSheet(link, TabScheduleTarget.of(card), onDismiss = { scheduling = null })
+        }
+    }
+
     quickError?.let { message ->
         AlertDialog(
             onDismissRequest = { quickError = null },
@@ -358,6 +379,9 @@ private class WorkspaceActions(
     val onQuick: (LaunchTarget, CliTool) -> Unit,
     val onOpen: (SessionRow) -> Unit,
     val onPush: (WorkspaceRoute) -> Unit,
+    /** 这条会话还会触发的定时；null = 会话没在跑或电脑端不支持（不出入口）。 */
+    val schedulesOf: (SessionRow) -> List<TabSchedule>?,
+    val onSchedules: (SessionRow) -> Unit,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -422,7 +446,7 @@ private fun HomePage(
                         SessionRowView(
                             row, computer = if (multi) hub.name(row.computerId) else null,
                             busy = state.resuming == row.id, enabled = state.resuming == null,
-                            onClick = { actions.onOpen(row) },
+                            actions = actions,
                         )
                     }
                 }
@@ -583,7 +607,7 @@ private fun DetailPage(
                     grouped(mine.take(CONTINUE_LIMIT), key = { "s|${it.id}" }) { row ->
                         SessionRowView(
                             row, showPlace = false, busy = state.resuming == row.id, enabled = state.resuming == null,
-                            onClick = { actions.onOpen(row) },
+                            actions = actions,
                         )
                     }
                     if (mine.size > CONTINUE_LIMIT) {
@@ -708,7 +732,7 @@ private fun HistoryPage(
                     grouped(group.rows, key = { "h|${it.id}" }) { row ->
                         SessionRowView(
                             row, showPlace = scope == null, busy = state.resuming == row.id, enabled = state.resuming == null,
-                            onClick = { actions.onOpen(row) },
+                            actions = actions,
                         )
                     }
                 }
@@ -797,7 +821,8 @@ private fun Footer(text: String) {
     )
 }
 
-/** 一条会话：状态点 + 标题 + 状态词；第二行最近进展；第三行位置 · CLI · 时间。 */
+/** 一条会话：状态点 + 标题 + 状态词；第二行最近进展；第三行位置 · CLI · 时间。还在跑的长按出菜单（定时任务）。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionRowView(
     row: SessionRow,
@@ -805,13 +830,27 @@ private fun SessionRowView(
     computer: String? = null,
     busy: Boolean = false,
     enabled: Boolean = true,
-    onClick: () -> Unit,
+    actions: WorkspaceActions,
 ) {
     val phase = row.phase
+    val schedules = actions.schedulesOf(row)
+    var menu by remember { mutableStateOf(false) }
+    if (schedules != null) {
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            TabScheduleMenuItem {
+                menu = false
+                actions.onSchedules(row)
+            }
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
+            .combinedClickable(
+                enabled = enabled, onClick = { actions.onOpen(row) },
+                onLongClick = if (schedules != null) ({ menu = true }) else null,
+                onLongClickLabel = if (schedules != null) "更多操作" else null,
+            )
             .alpha(if (enabled || busy) 1f else 0.6f)
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .semantics(mergeDescendants = true) {},
@@ -823,6 +862,7 @@ private fun SessionRowView(
                 row.title, style = IosText.body.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (!schedules.isNullOrEmpty()) TabScheduleMark()
             if (busy) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             } else {

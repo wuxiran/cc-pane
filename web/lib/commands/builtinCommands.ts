@@ -40,7 +40,7 @@ import {
 } from "@/stores";
 import { LAYOUT_BAR_TOGGLE_EVENT } from "@/components/LayoutBar";
 import { COMMAND_PALETTE_TOGGLE_EVENT } from "@/components/CommandPalette";
-import { CLOSE_ACTIVE_TAB_EVENT } from "@/components/panes/useTabClosing";
+import { CLOSE_ACTIVE_TAB_EVENT, requestClosePane } from "@/components/panes/useTabClosing";
 import { requestTerminalRebuildDisplay } from "@/components/panes/terminalFitEvents";
 import { findPaneFocusTarget, readPaneFocusRects, type PaneFocusDirection } from "@/utils/paneFocus";
 import { buildDeepFeatureCommands } from "./deepFeatureCommands";
@@ -223,7 +223,7 @@ export function buildBuiltinCommands(): CommandDescriptor[] {
       run: (ctx) => {
         const s = usePanesStore.getState();
         const target = ctx.paneId ?? s.activePaneId;
-        if (target) s.closePane(target);
+        if (target) requestClosePane(target);
       },
     },
     {

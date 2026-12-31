@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -92,6 +94,21 @@ fun rememberAcpChatSession(chatId: String, service: AcpService, canWrite: Boolea
     return remember(chatId, service) { AcpChatSession(chatId, service, canWrite, scope) }
 }
 
+/** 外壳加进「更多」菜单的一项。 */
+data class ChatMenuAction(val title: String, val icon: ImageVector, val onClick: () -> Unit)
+
+/**
+ * 外壳给对话页补充的内容（定时任务）。
+ *
+ * @param stopWarning 「结束对话」确认框里追加的一段。
+ * @param onConfirmStop 确认框弹出时回调：外壳据此刷新 [stopWarning] 的来源。
+ */
+data class ChatScreenExtras(
+    val menu: ChatMenuAction? = null,
+    val stopWarning: String? = null,
+    val onConfirmStop: () -> Unit = {},
+)
+
 /**
  * 对话页（对齐桌面 Agent Chat 标签）：顶部紧凑会话栏（返回 · 引擎 · 工作目录 · 状态；右侧工具卡折叠 / 更多）、
  * 阅读列（用户气泡 / 助手正文 / 思考 / 工具卡）、底部停靠卡 + 输入区。切后台断开、回前台按最后 seq 续传。
@@ -111,9 +128,10 @@ fun ChatScreen(
     onBack: (() -> Unit)? = null,
     onOpen: (ChatRoute) -> Unit = {},
     startLogo: (@Composable () -> Unit)? = null,
+    extras: ChatScreenExtras = ChatScreenExtras(),
 ) {
     val session = rememberAcpChatSession(route.chatId, service, canWrite)
-    ChatScreen(route, session, modifier, desktopTabExists, onBack, onOpen, startLogo)
+    ChatScreen(route, session, modifier, desktopTabExists, onBack, onOpen, startLogo, extras = extras)
 }
 
 /** 同上，会话由调用方持有（生命周期内本页负责 attach / detach / 前后台暂停恢复）。 */
@@ -127,6 +145,7 @@ fun ChatScreen(
     onOpen: (ChatRoute) -> Unit = {},
     startLogo: (@Composable () -> Unit)? = null,
     speechBackend: SpeechBackend = rememberSystemSpeechBackend(),
+    extras: ChatScreenExtras = ChatScreenExtras(),
 ) {
     val scope = rememberCoroutineScope()
     var draft by rememberSaveable(route.chatId) { mutableStateOf("") }
@@ -158,7 +177,11 @@ fun ChatScreen(
                     session = session, title = route.title, engineId = engineId, status = status, narrow = metrics.narrow,
                     toolFold = toolFold, onBack = onBack,
                     onToggleFold = { toolFold = ChatToolFold(seq = toolFold.seq + 1, expanded = !toolFold.expanded) },
-                    onStop = { confirmStop = true },
+                    menu = extras.menu,
+                    onStop = {
+                        confirmStop = true
+                        extras.onConfirmStop()
+                    },
                     onSwitched = { result ->
                         // 换引擎后打开新对话（原对话保持不动）
                         result.chatId?.let { onOpen(ChatRoute(it, route.title, result.targetEngineId, route.computerId)) }
@@ -245,7 +268,13 @@ fun ChatScreen(
         AlertDialog(
             onDismissRequest = { confirmStop = false },
             title = { Text("结束此对话？") },
-            text = { Text("将停止 agent 进程；电脑端同一对话也会结束。") },
+            text = {
+                val message = "将停止 agent 进程；电脑端同一对话也会结束。"
+                Text(
+                    listOfNotNull(message, extras.stopWarning).joinToString("\n\n"),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmStop = false
@@ -268,6 +297,7 @@ private fun ChatTopBar(
     toolFold: ChatToolFold,
     onBack: (() -> Unit)?,
     onToggleFold: () -> Unit,
+    menu: ChatMenuAction?,
     onStop: () -> Unit,
     onSwitched: (com.ccpanes.chat.ChatHandoffResult) -> Unit,
 ) {
@@ -306,6 +336,12 @@ private fun ChatTopBar(
                 ChatPopoverRow(title = "复制会话 ID", icon = Icons.Filled.ContentCopy, disabled = sessionId == null) {
                     moreOpen = false
                     sessionId?.let { copyToClipboard(context, it) }
+                }
+                if (menu != null) {
+                    ChatPopoverRow(title = menu.title, icon = menu.icon) {
+                        moreOpen = false
+                        menu.onClick()
+                    }
                 }
                 ChatPopoverRow(
                     title = "结束对话", icon = Icons.Filled.StopCircle, tint = CT.danger,

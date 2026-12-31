@@ -43,6 +43,7 @@ import SwitchLaunchProfileMenu from "./SwitchLaunchProfileMenu";
 import TabQuickCommandsMenu from "./TabQuickCommandsMenu";
 import { handleError } from "@/utils/errorHandler";
 import CodexMenuItems from "@/components/agentchat/CodexMenuItems";
+import TabScheduleMenuItem from "@/components/tabSchedules/TabScheduleMenuItem";
 import { useTabPurityProvider } from "./tabPurity";
 import { findLeaseReadOnlySessionId, requestLeaseReclaim } from "@/hooks/leaseReclaim";
 
@@ -170,6 +171,7 @@ export default function TabContextMenuContent({
         {menuOpen && forkSource?.cliTool === "claude" && forkSource.resumeId && !forkSource.ssh && !forkSource.wsl && tab.sessionId && (
           <SwitchLaunchProfileMenu tab={tab} />
         )}
+        <TabScheduleMenuItem tab={tab} />
         {purityProvider && (
           <ContextMenuItem onClick={() => setPurityOpen(true)}><ShieldCheck /> {t("checkChannelPurity")}</ContextMenuItem>
         )}

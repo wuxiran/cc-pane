@@ -225,8 +225,9 @@ final class SessionNotifier: NSObject {
         var contexts: [String: SessionAlertContext] = [:]
         for link in hub.links where link.status.isOnline && (only == nil || only === link) {
             guard let mirror = link.mirror, mirror.loaded, mirror.lastOutcome == .ok else { continue }
-            var current = SessionObservation.from(mirror.state)
-            if let chats = link.chats, chats.loaded { current += SessionObservation.from(chats.chats, now: now) }
+            let workspaces = link.workspaces?.workspaces ?? []
+            var current = SessionObservation.from(mirror.state, workspaces: workspaces)
+            if let chats = link.chats, chats.loaded { current += SessionObservation.from(chats.chats, workspaces: workspaces, now: now) }
             let found = tracker.observe(computerId: link.id, current, now: now,
                                         viewing: viewingIds, prefs: prefs)
             refreshBindings(link, now: now)
@@ -235,8 +236,14 @@ final class SessionNotifier: NSObject {
             let chatsCovered = covered && link.chats?.chats.contains { $0.pendingQuestions != nil } == true
             let own = found.filter { $0.chat == nil ? !covered : !chatsCovered }
             guard !own.isEmpty else { continue }
-            alerts += own
-            contexts[link.id] = context(for: link.id, hub: hub)
+            let context = context(for: link.id, hub: hub)
+            // 会话标题要翻会话索引，只在真有提醒时查
+            alerts += own.map { alert in
+                var alert = alert
+                alert.task = context.tasks[alert.sessionId] ?? alert.task
+                return alert
+            }
+            contexts[link.id] = context
         }
         syncRegistrations(hub)
         guard prefs.enabled else { return }
@@ -253,14 +260,25 @@ final class SessionNotifier: NSObject {
             && registered[computerId].map { !$0.hasSuffix("|failed") } == true
     }
 
+    /// 在跑的终端会话在做什么（会话 id → 与「会话」首页相同的标题）。
+    private func tasks(_ link: ComputerLink, hub: ConnectionHub) -> [String: String] {
+        Dictionary(hub.sessionRows(link).compactMap { row in
+            row.live.map { ($0.sessionId, SessionHome.title($0, row: row)) }
+        }, uniquingKeysWith: { a, _ in a })
+    }
+
     /// 镜像卡 + 最近任务绑定 → 编排关系 / resume id / 标题。
     func context(for computerId: String, hub: ConnectionHub) -> SessionAlertContext {
-        guard let cards = hub.link(computerId)?.mirror?.state.groups.flatMap(\.cards) else { return SessionAlertContext() }
+        guard let link = hub.link(computerId), let cards = link.mirror?.state.groups.flatMap(\.cards) else {
+            return SessionAlertContext()
+        }
+        let tasks = tasks(link, hub: hub)
         var context = SessionAlertContext()
         for card in cards where !card.isAgentChat {
             if let resume = card.tab?.resumeId { context.resumeOf[card.sessionId] = resume }
-            context.titles[card.sessionId] = SessionObservation.alertTitle(project: card.projectName,
-                                                                            title: card.displayTitle)
+            context.titles[card.sessionId] = SessionObservation.place(card, workspaces: link.workspaces?.workspaces ?? [])
+            context.tasks[card.sessionId] = SessionObservation.alertTask(tasks[card.sessionId] ?? card.displayTitle,
+                                                                        folder: card.projectName)
         }
         for chat in hub.link(computerId)?.chats?.chats ?? [] {
             if let resume = chat.acpSessionId { context.resumeOf[chat.chatId] = resume }

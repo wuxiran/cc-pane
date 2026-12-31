@@ -480,6 +480,11 @@ fn assemble(
             session_index: Late::new(|| None),
             mcp_hub: late(Some(Arc::new(hub))),
             workbench: late(Some(workbench)),
+            tab_schedules: late(Some(Arc::new(
+                cc_panes_core::services::TabScheduleService::new(
+                    cc_panes_core::repository::TabScheduleRepository::new(database.clone()),
+                ),
+            ))),
             orchestration_lease: late(Some(lease)),
         };
 

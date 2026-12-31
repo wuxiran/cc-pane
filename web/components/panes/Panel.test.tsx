@@ -12,7 +12,9 @@ import {
   useWorkspacesStore,
 } from "@/stores";
 import Panel from "./Panel";
-import { CLOSE_ACTIVE_TAB_EVENT } from "./useTabClosing";
+import { CLOSE_ACTIVE_TAB_EVENT, requestClosePane } from "./useTabClosing";
+import { useTabSchedulesStore } from "@/stores/useTabSchedulesStore";
+import { makeTabSchedule } from "@/test/utils/tabSchedule";
 import { useTabViewStateStore } from "@/stores/useTabViewStateStore";
 
 interface TabBarProps {
@@ -210,6 +212,45 @@ describe("Panel", () => {
 
     act(() => usePanesStore.setState({ poppedOutTabs: new Set<string>() } as never));
     expect(tabContentPropsByTab.get("t1")?.isPoppedOut).toBe(false);
+  });
+
+  describe("标签上有定时时先确认", () => {
+    afterEach(() => useTabSchedulesStore.setState({ schedules: [] }));
+
+    it("关窗格、批量关闭都列出定时；取消不关，确认才关", async () => {
+      const pane = makePane([makeTab("t1"), makeTab("t2")]);
+      setPanesState(pane);
+      const closePane = vi.fn();
+      const removeTabs = spyRemoveTabs();
+      usePanesStore.setState({ closePane } as never);
+      useTabSchedulesStore.setState({ schedules: [makeTabSchedule({ tabId: "t2", prompt: "pull" })] });
+      const user = userEvent.setup();
+      render(<Panel pane={pane} />);
+
+      act(() => requestClosePane("pane-1"));
+      expect(screen.getByTestId("stopped-schedules")).toHaveTextContent("pull");
+      expect(closePane).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: i18n.t("cancel", { ns: "common" }) }));
+      expect(closePane).not.toHaveBeenCalled();
+      act(() => requestClosePane("pane-1"));
+      await user.click(screen.getByRole("button", { name: tPanes("closeTabConfirmAction") }));
+      expect(closePane).toHaveBeenCalledWith("pane-1");
+
+      act(() => tabBarProps?.onCloseOtherTabs("t1"));
+      expect(screen.getByTestId("stopped-schedules")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: tPanes("closeTabConfirmAction") }));
+      expect(removeTabs).toHaveBeenCalledWith(["t2"], "batch-close");
+    });
+
+    it("窗格里没有定时：和以前一样直接关", () => {
+      const pane = makePane([makeTab("t1")]);
+      setPanesState(pane);
+      const closePane = vi.fn();
+      usePanesStore.setState({ closePane } as never);
+      render(<Panel pane={pane} />);
+      act(() => requestClosePane("pane-1"));
+      expect(closePane).toHaveBeenCalledWith("pane-1");
+    });
   });
 
   it("requests the add-machine dialog from the new SSH action", () => {

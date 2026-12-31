@@ -69,6 +69,8 @@ xcodebuild -project CCPanes.xcodeproj -scheme CCPanesPad \
 - `-mirrorLayout <布局名>`：「终端」tab 默认选中该布局（仅在未主动选择时生效）；`-launchSheet <项目名>`：「工作区」打开该项目的启动 sheet（只打开不启动）；`-workspaceOpen history|<工作空间名>`：「工作区」直接落在全部历史 / 某个工作空间里
 - 定时任务（docs/95，`Features/Automations/`）：`-openAutomations YES`（iPad）启动即打开定时任务 sheet，`-initialTab automations`（iPhone）打开电脑面板 →「定时任务」；
   `-automationSelect <任务名>` 选中该任务（DEBUG），`-automationEdit YES` 再打开编辑表单（没选中时 = 从第一个模板新建）
+- 标签定时任务（docs/127，`Features/TabSchedules/`，仅 DEBUG，iPhone 首页）：`-openTabSchedules <会话 id>` 打开该会话的定时任务，
+  再加 `-tabScheduleEdit YES` 直接进新建表单；`-confirmKill <会话 id>` 弹出关闭确认（看会停下的定时）
 - `-appearance system|light|dark`：外观（设置页「外观」同一开关，默认跟随系统）
 - `-mockContacts YES`：「通讯录」用内置样例（本机 / Tailscale / 离线三台电脑，覆盖待审批、工作中、未启动与四级远程权限），
   对话落到进程内 ACP mock（建议同时带 `-acpMock YES`）；`-openContact <电脑id/botId>` 直接进 Bot 对话，
@@ -146,6 +148,18 @@ xcrun simctl launch --terminate-running-process <udid> com.ccpanes.ios \
 PgUp / PgDn、⌥← ⌥→ 跳词、⌃← ⌃→、⌦、⌥⌫）、F1–F12、符号。长按（或「编辑」）把键固定到主按键栏（UserDefaults，最多 12 个）。
 UI 测试：`CCPanesUITests/MoreKeysUITests`（演示模式）。
 
+## 标签定时任务（docs/127）
+
+给某个终端标签 / Agent 对话挂定时：到点把一句话发进去，普通 shell 里就是执行这条命令。
+入口：终端页 ⋯ 菜单、对话页「更多操作」、会话行长按（iPad 侧栏同一份菜单）；有会触发的定时的会话行带小钟。
+
+- 数据：`TabSchedulesModel`（每台电脑一份，挂在 `ComputerLink.tabSchedules`），随连接轮询节流刷新（15 秒）。
+  旧版电脑端回 404（没有约定的 `code`）→ `supported == false`，入口全部隐藏、不报错，5 分钟后再问一次。
+- 目标：布局镜像认得就带 `tabId`（对话标签 = chatId；分屏标签另带 `paneId`），否则只给 `sessionId`。Bot / 本机对话没有标签，不提供。
+- 结束会话 / 对话的确认框（首页、终端 tab、iPad 侧栏、对话页）逐条列出还会触发的定时，并说清会不会停：`TabScheduleText.endWarning`
+  （关掉整个标签才停；只结束分屏里的一格不停）。
+- 规则按电脑的本地时间填写（原样发送，不做时区换算）；下次运行 / 预览是绝对时刻，显示成手机的时区。
+
 ## 配对与电脑地址簿（docs/112 §4）
 
 - **配对码**：电脑端「设置 → Web 访问 → 其他设备 → 允许其他设备连接」生成 6 位码；手机连接页选「配对码」，
@@ -213,7 +227,7 @@ iPhone App 默认带推送权限（`CCPANES_PUSH_ENTITLEMENTS: Push/CCPanesPush.
 首页顶部橙色横幅「演示模式」，「退出演示」删掉它回到连接页。完全离线，接缝只在传输层（`CCPanes/Demo/`）：
 
 - REST：按电脑地址建的 URLSession 都经过 `DirectRoute.configure`，演示地址挂上 `DemoURLProtocol` → `DemoServer`
-  （工作空间、布局镜像、会话、继续 / 全部历史、编排 TaskBinding、启动历史、新建 / 关闭会话；附件上传只回假路径）；
+  （工作空间、布局镜像、会话、继续 / 全部历史、编排 TaskBinding、启动历史、新建 / 关闭会话、标签定时任务；附件上传只回假路径）；
 - 终端 WS：`TerminalChannels.open` 对演示地址返回 `DemoTerminalChannel`，回放 `Demo/Recordings/*.ansi`
   （`\e` 写法的 ANSI 录屏，通用示例内容），输入由 `DemoTerminalEcho` 在本机回显，不执行；
 - Agent 对话：`AcpEnvironment.live(api:)` 对演示地址返回 `MockAcpService.demo`（进程内剧本，含一次权限审批）。

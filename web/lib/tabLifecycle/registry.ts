@@ -33,6 +33,7 @@ import { useTerminalInputActivityStore } from "@/stores/useTerminalInputActivity
 import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
 import { handleErrorSilent } from "@/utils/errorHandler";
 import type { Tab, TerminalStatusType } from "@/types";
+import type { TabSchedule } from "@/types/tabSchedule";
 import type { DestroyReason } from "./destroyPipeline";
 import type { TabCreateInput } from "./tabFactory";
 import {
@@ -63,7 +64,9 @@ export type CloseGuard =
       sessionId: string;
       status: TerminalStatusType;
     }
-  | { kind: "editor-dirty"; tabId: string; tabTitle: string };
+  | { kind: "editor-dirty"; tabId: string; tabTitle: string }
+  /** 标签上还会触发的定时：关掉标签它就停（docs/127）。 */
+  | { kind: "scheduled"; tabId: string; tabTitle: string; schedule: TabSchedule };
 
 /**
  * 守卫/资源判定所需的外部状态，注入而不直读 store——planTabDestroy 保持纯函数可测。
@@ -72,6 +75,8 @@ export type CloseGuard =
 export interface GuardContext {
   statusOf(sessionId: string): TerminalStatusType | null;
   isPoppedOut(tabId: string): boolean;
+  /** 标签上还会触发的定时；缺省 = 没有。 */
+  activeSchedulesOf?(tabId: string): readonly TabSchedule[];
 }
 
 /** onClosed 的调用参数。管线阶段 4 传 { detach: false }（阶段 1 已全量 detach）。 */
@@ -142,6 +147,12 @@ function isAgentTab(tab: Tab): boolean {
   return Boolean(tab.cliTool && tab.cliTool !== "none");
 }
 
+/** 定时守卫不分 agent / 纯 shell：纯 shell 上挂的命令同样会随标签停掉。 */
+function scheduledGuards(tab: Tab, ctx: GuardContext): CloseGuard[] {
+  return (ctx.activeSchedulesOf?.(tab.id) ?? [])
+    .map((schedule) => ({ kind: "scheduled", tabId: tab.id, tabTitle: tab.title, schedule }));
+}
+
 const terminalEntry: TabLifecycleEntry = {
   // 无 terminal 入参时退化为「空壳终端标签」（createPanel 的占位形态）：
   // 仍建 leaf，projectPath 为空——没有 projectPath 的标签不会启动 PTY。
@@ -169,7 +180,7 @@ const terminalEntry: TabLifecycleEntry = {
   //    的先例，不去改 BUSY_STATUSES 本体（打扰闸门等多处共用）。
   // 3. 分屏 tab 逐 leaf 判，任一 leaf 忙就挡——确认框会列出具体是哪个会话。
   closeGuards: (tab, ctx) => {
-    const guards: CloseGuard[] = [];
+    const guards = scheduledGuards(tab, ctx);
     // dirty 是跨 contentType 的通用状态（改道前 useTabClosing 对所有 tab 无差别
     // 检查它）。终端 tab 也可能带 dirty——按 contentType 分派后若只在 editor
     // 登记，终端上的未保存确认就会静默消失。
@@ -309,10 +320,12 @@ const agentChatEntry: TabLifecycleEntry = {
   // generating 中关标签要过确认：ACP 会话的忙碌态活在 useAgentChatStore
   // （不是 PTY statusOf 口径），这里直读 store——组件未挂载的销毁路径
   // （快照覆盖/后台布局删除）同样能判。
-  closeGuards: (tab) => {
+  closeGuards: (tab, ctx) => {
+    const guards = scheduledGuards(tab, ctx);
     const phase = useAgentChatStore.getState().chats[tab.id]?.snapshot?.phase;
-    if (phase !== "generating") return [];
+    if (phase !== "generating") return guards;
     return [
+      ...guards,
       {
         kind: "agent-busy",
         tabId: tab.id,

@@ -236,7 +236,11 @@ pub async fn proxy_rest(
         }
     };
     let origin = request_origin(&state, device.as_ref().map(|Extension(auth)| auth));
-    forward(
+    let stopping = (method == Method::DELETE)
+        .then(|| rest.strip_prefix("chats/"))
+        .flatten()
+        .map(str::to_string);
+    let response = forward(
         &state,
         method,
         &format!("/acp/{rest}"),
@@ -245,7 +249,33 @@ pub async fn proxy_rest(
         &headers,
         body,
     )
-    .await
+    .await;
+    if let Some(chat_id) = stopping.filter(|_| response.status().is_success()) {
+        stop_chat_schedules(&state, chat_id).await;
+    }
+    response
+}
+
+/// 手机结束了一个对话：它的标签定时跟着停下（docs/127）。对话已经停了，这里失败只记日志。
+async fn stop_chat_schedules(state: &AppState, chat_id: String) {
+    let permit = match state.db_access.begin_write().await {
+        Ok(permit) => permit,
+        Err(status) => {
+            tracing::warn!(?status, %chat_id, "acp: database is read-only; schedules of a stopped chat stay on");
+            return;
+        }
+    };
+    let service = state.tab_schedule_service.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        service.tabs_closed(&[chat_id])
+    })
+    .await;
+    match result {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "acp: failed to stop schedules of a stopped chat"),
+        Err(error) => tracing::warn!(%error, "acp: stopping schedules panicked"),
+    }
 }
 
 /// 把一次请求原样转给 orchestrator（`upstream_path` 以 `/` 开头）。Bot 组网的

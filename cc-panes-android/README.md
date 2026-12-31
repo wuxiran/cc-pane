@@ -44,6 +44,15 @@ iOS 的 `ConnectionHub` 同时持有对话、通讯录、镜像的列表模型�
 - 代码：`:core` 的 `Transfer.kt`（模型、规则、HTTP），`:app` 的 `transfer/`（`TransferEngine` 纯流程可单测、
   `TransferCenter` Android 外壳、`TransfersView`、`ShareActivity`）。
 
+## 标签定时任务（docs/127，`/api/tab-schedules*`）
+
+- 给某个终端 / 对话挂定时，和「电脑面板 ▸ 定时任务」（Automations，docs/95）是两回事。
+- **入口**：终端页菜单、对话页「更多」、会话行长按菜单；有还会触发的定时时行上带小时钟，关闭会话 / 结束对话的确认框逐条列出
+  （分屏只关一格时说明定时会继续，整个标签关掉才停）。
+- 旧版电脑没有接口（404 且无契约 code）时入口全部隐藏；远程只读时可看不可改。
+- 规则里的时间是电脑的本地时间；接口给的时刻是 UTC，按手机时区显示。
+- 代码：`:app` 的 `tabschedules/`（`TabSchedulesModel` 挂在 `ComputerLink` 上，15 秒一刷）。文案集中在 `TabScheduleText`。
+
 ## 约定
 
 - **状态模型**：iOS 的 `@Observable` 类对应 Kotlin 普通类 + Compose 快照状态（`var x by mutableStateOf(...)`），
