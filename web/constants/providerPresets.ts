@@ -87,6 +87,18 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     accentColor: "#F59E0B",
     order: 22,
   },
+  {
+    id: "martllm_claude",
+    nameKey: "presetMartLLMName",
+    descKey: "presetMartLLMDesc",
+    category: "proxy_intl",
+    providerType: "proxy",
+    defaults: { baseUrl: "https://api.martllm.com" },
+    userFields: ["apiKey"],
+    website: "https://martllm.com/signup",
+    accentColor: "#DC2626",
+    order: 23,
+  },
 
   // --- domestic ---
   {
@@ -142,6 +154,18 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     website: "https://openrouter.ai/keys",
     accentColor: "#6366F1",
     order: 41,
+  },
+  {
+    id: "martllm_codex",
+    nameKey: "presetMartLLMCodexName",
+    descKey: "presetMartLLMCodexDesc",
+    category: "proxy_intl",
+    providerType: "open_ai",
+    defaults: { baseUrl: "https://api.martllm.com/v1" },
+    userFields: ["apiKey"],
+    website: "https://martllm.com/signup",
+    accentColor: "#DC2626",
+    order: 42,
   },
 
   // ========== Gemini Tab ==========
