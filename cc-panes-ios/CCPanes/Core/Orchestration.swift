@@ -405,6 +405,8 @@ enum OrchestrationResolver {
         // 交过活的 worker 又被叫起来干活：以会话此刻的情况为准
         if card?.phase == .waiting { return .waiting }
         if card?.phase == .running { return .running }
+        // 会话这一轮以 API 错误收尾：绑定还标着在跑也算失败，要人处理
+        if card?.phase == .failed { return .failed }
         switch binding.status {
         case "completed": return .done
         case "failed": return .failed
@@ -414,6 +416,7 @@ enum OrchestrationResolver {
         switch card.phase {
         case .waiting: return .waiting
         case .running: return .running
+        case .failed: return .failed
         case .idle: return binding.status == "waiting" ? .waiting : .idle
         case .exited: return .gone
         }

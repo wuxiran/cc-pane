@@ -1,5 +1,6 @@
 /**
- * 手机「切换运行配置」的前端入口：后端发 `orchestrator-switch-launch-profile`（会话 id + 配置 id），
+ * 手机「切换运行配置」/「重启会话」的前端入口：后端发 `orchestrator-switch-launch-profile`
+ * （会话 id + 配置 id；配置 id 为空 = 用当前配置重启），
  * 这里找到会话所在的标签，用新配置原位重开并续接，再经 `respond_orchestrator_query` 回包。
  * 用户已在手机上确认过，这里不再弹框。失败时旧会话保持原样。
  */
@@ -12,7 +13,7 @@ import { profileMatchesCli } from "@/lib/launchProfileDisplay";
 import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
 import { usePanesStore } from "@/stores/usePanesStore";
 import { runBackgroundLayoutRestore } from "./backgroundLayoutRestore";
-import { relaunchWithProfile } from "./relaunchClaudeTerminals";
+import { relaunchWithProfile, restartClaudeSessionTarget } from "./relaunchClaudeTerminals";
 
 export const SWITCH_PROFILE_EVENT = "orchestrator-switch-launch-profile";
 
@@ -89,17 +90,24 @@ export async function switchSessionProfile(
   launchProfileId: string,
   waitMs: number = NEW_SESSION_WAIT_MS,
 ): Promise<SwitchProfileReply> {
-  // 每次重新读：配置可能刚在别处改过。
-  await useLaunchProfilesStore.getState().load();
-  const profile = useLaunchProfilesStore.getState().profiles.find((item) => item.id === launchProfileId);
-  if (!profile || !profileMatchesCli(profile, "claude")) {
-    return refuse("PROFILE_NOT_FOUND");
+  // 空配置 id = 「重启会话」：沿用当前配置原位重开（手机上会话出错后的一键恢复）。
+  const restart = launchProfileId.trim() === "";
+  if (!restart) {
+    // 每次重新读：配置可能刚在别处改过。
+    await useLaunchProfilesStore.getState().load();
+    const profile = useLaunchProfilesStore.getState().profiles.find((item) => item.id === launchProfileId);
+    if (!profile || !profileMatchesCli(profile, "claude")) {
+      return refuse("PROFILE_NOT_FOUND");
+    }
   }
   const target = usePanesStore.getState().collectClaudeRelaunchTargets()
     .find((item) => item.sessionId === sessionId);
   if (!target) return refuse("SESSION_NOT_FOUND");
   if (!target.resumeId) return refuse("NO_CONVERSATION");
-  if (!(await relaunchWithProfile(target, launchProfileId))) {
+  const relaunched = restart
+    ? await restartClaudeSessionTarget(target)
+    : await relaunchWithProfile(target, launchProfileId);
+  if (!relaunched) {
     return refuse("SWITCH_FAILED");
   }
   // 没渲染的布局不会自己重开，在后台只拉起这一格。

@@ -1171,5 +1171,8 @@
     "lastActivity": "Last activity: {{time}}",
     "engines": "Engines used: {{list}}",
     "project": "Project: {{name}}"
-  }
+  },
+  "taskBoard.restartSession": "Restart",
+  "taskBoard.restartSessionFor": "Restart session: {{title}}",
+  "taskBoard.restartSessionHint": "This turn ended with an error. Reopen in place with the current launch profile and resume; if the account is unavailable, use \"Switch launch profile\" from the tab menu"
 }

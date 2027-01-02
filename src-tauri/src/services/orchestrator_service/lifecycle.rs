@@ -394,6 +394,15 @@ impl OrchestratorService {
                 tauri::async_runtime::spawn(task);
             }),
         );
+        // 退出事件丢了的顶层任务（应用 / daemon 当时没在跑）：等会话列表就绪后对账一次。
+        let reconcile_state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            cc_panes_orchestrator::service::binding_outcome::reconcile_top_level_tasks(
+                &reconcile_state,
+            )
+            .await;
+        });
         let app_handle = inputs.app_handle;
 
         // auto（route B S8a）：协调器交来的任期；默认 `desktop` 为 None，下面的守卫全是空操作。

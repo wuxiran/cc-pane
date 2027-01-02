@@ -1171,5 +1171,8 @@
     "lastActivity": "最近活动：{{time}}",
     "engines": "用过的引擎：{{list}}",
     "project": "项目：{{name}}"
-  }
+  },
+  "taskBoard.restartSession": "重启",
+  "taskBoard.restartSessionFor": "重启会话：{{title}}",
+  "taskBoard.restartSessionHint": "这一轮以错误结束：用当前运行配置原位重开并续接；账号不可用时请在标签右键菜单里「切换运行配置」"
 }

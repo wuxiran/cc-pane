@@ -445,6 +445,8 @@ impl McpToolHandler {
             TaskBindingQuery, TaskBindingRole, TaskBindingStatus,
         };
         debug!("mcp::query_task_bindings");
+        // 先把会话早已结束 / 空闲的顶层任务收口，查到的状态才不会一直是 running。
+        binding_outcome::reconcile_top_level_tasks(&self.state).await;
 
         let query = TaskBindingQuery {
             status: params

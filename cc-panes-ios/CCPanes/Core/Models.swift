@@ -25,6 +25,8 @@ struct SessionInfo: Decodable, Identifiable, Sendable, Hashable {
     var runtimeKind: String?
     /// 用户最后发给它的一句话（旧版电脑端没有）。
     var lastPrompt: String?
+    /// AI 最后的回复；`status == "error"` 时是错误原文（如「API Error: 403 …」）。旧版电脑端没有。
+    var lastReply: String?
 
     var id: String { sessionId }
     var exited: Bool { exitCode != nil || status == "exited" }

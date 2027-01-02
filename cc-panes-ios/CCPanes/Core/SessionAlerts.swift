@@ -34,6 +34,8 @@ struct SessionAlert: Equatable, Sendable {
     var summaryCount: Int? = nil
     /// 非 nil = Agent 对话（sessionId 是 chatId，点开进对话页）。
     var chat: SessionAlertChat? = nil
+    /// 这一轮以 API 错误结束（电脑端 `error`），需要重启会话或换运行配置。
+    var errored = false
 
     /// 通知标题（worker 冒泡：「编排 · master」；合并：「N 个会话有更新」）。
     var displayTitle: String {
@@ -53,6 +55,7 @@ struct SessionAlert: Equatable, Sendable {
     var body: String {
         switch kind {
         case .finished: "做完了"
+        case .waiting where errored: "出错了，需要重启或换运行配置"
         case .waiting: chat.map { $0.questionsOnly ? "有问题等你回答" : "需要你审批" } ?? "需要你输入"
         case .exited: exitCode.map { "已退出（\($0)）" } ?? "已退出"
         }
@@ -155,6 +158,7 @@ struct SessionAlertTracker: Sendable {
             tracked.phase = obs.phase
             tracked.runningSince = nil
             let kind: SessionAlertKind
+            var errored = false
             switch obs.phase {
             case .running:
                 tracked.runningSince = now
@@ -165,6 +169,10 @@ struct SessionAlertTracker: Sendable {
                 guard previous == .running, let since = runningSince,
                       now.timeIntervalSince(since) >= Self.minTurn else { continue }
                 kind = .finished
+            case .failed:
+                // 这一轮以 API 错误收尾（账号不可用 / 限流…）：CLI 停在输入框上等人处理
+                kind = .waiting
+                errored = true
             case .waiting:
                 if obs.chat == nil, previous == .idle, let last = tracked.lastAlert, now.timeIntervalSince(last) < Self.flapWindow { continue }
                 kind = .waiting
@@ -178,7 +186,7 @@ struct SessionAlertTracker: Sendable {
             tracked.lastAlert = now
             alerts.append(SessionAlert(computerId: computerId, sessionId: obs.sessionId, title: obs.title,
                                        task: obs.task, kind: kind, exitCode: kind == .exited ? obs.exitCode : nil,
-                                       chat: obs.chat))
+                                       chat: obs.chat, errored: errored))
         }
         sessions = sessions.filter { !$0.key.hasPrefix(prefix) || seen.contains($0.key) }
         return alerts

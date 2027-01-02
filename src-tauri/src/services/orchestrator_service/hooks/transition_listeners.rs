@@ -13,6 +13,21 @@ pub(super) fn install_transition_listeners(
     subscribe_status_notification_listener(state, turn_notify_registry, spawn.clone());
     subscribe_worker_report_flush_listener(state, spawn);
     subscribe_workbench_listener(state);
+    subscribe_binding_outcome_listener(state);
+}
+
+/// 顶层任务（没有 parent 的 `role=task`）跟随会话推进：一轮结束 → completed、
+/// API 错误 → failed、接着干活 → running。没有 leader 会来收口这类绑定。
+pub(super) fn subscribe_binding_outcome_listener(state: &AppState) {
+    let state_for_listener = state.clone();
+    state.session_state_machine.subscribe(Arc::new(
+        move |transition: &cc_panes_core::services::StateTransition| {
+            cc_panes_orchestrator::service::binding_outcome::record_transition(
+                &state_for_listener,
+                transition,
+            );
+        },
+    ));
 }
 
 /// 工作台（docs/118 §5/§6.1）：一轮结束 / 等输入 / 报错 / 退出时更新会话段，并按需刷新

@@ -4,6 +4,17 @@
 > file. Add the entry to both — a missing Chinese entry fails `validate-version` before any build
 > starts.
 
+## 0.14.3 - Unreleased
+
+### Added
+- A session whose turn ended with an API error (for example "403 the account bound to this session is unavailable", a rate limit or an exhausted quota) now shows a banner on its terminal with "Restart session" and "Switch launch profile". Restart reopens the session in place with the same launch profile and resumes the conversation; when the account is unavailable, switching profile is the way out. The same "Restart session" action appears at the top of the tab menu and on the task card in the Tasks view.
+- Phone: the terminal page shows the error text and "Restart session" / "Switch profile and restart" buttons when the session is in this state, and the "⋯" menu has "Restart session". It goes through the same in-place reopen as switching profile.
+
+### Fixed
+- Phone: a session whose turn ended with an API error is no longer shown as "running". It now shows as an error and is listed under "Needs you", and it no longer counts toward a workspace's "running" number. The computer already knew it had failed; the phone treated every status it didn't recognise as running.
+- The error type and message of a failed Claude turn are now kept. Claude Code reports the kind of error in a field CC-Panes did not read, so notifications and the session's last reply lost it.
+- A task dispatched without a parent task (for example a review handed to Codex straight from a terminal) no longer stays "running" forever. It now becomes completed when its turn ends, with the last reply as the summary, failed when the turn ends with an error, and running again when you continue it. Tasks whose session has already gone are closed when CC-Panes starts and when tasks are queried, and "report to leader" with a status now saves that status even when there is no leader.
+
 ## 0.14.2 - Unreleased
 
 ### Added

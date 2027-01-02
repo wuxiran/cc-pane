@@ -24,7 +24,7 @@ private struct StateWord: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(.orange, in: Capsule())
+                .background(state == .failed ? Color.red : Color.orange, in: Capsule())
                 .fixedSize()
         } else {
             Text(state.label).font(.footnote.weight(.medium)).foregroundStyle(state.color).fixedSize()

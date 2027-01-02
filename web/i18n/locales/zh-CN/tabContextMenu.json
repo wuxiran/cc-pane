@@ -29,5 +29,12 @@
   "switchLaunchProfileFailed": "切换失败，原会话保持不变",
   "switchLaunchProfileUnavailable": "这份运行配置不存在，或不能用于 Claude",
   "switchLaunchProfileNoTab": "电脑上没有打开这个会话的标签，或它不是本机的 Claude 会话",
-  "switchLaunchProfileNoSession": "这个会话还没有可续接的对话，先发一条消息再切换"
+  "switchLaunchProfileNoSession": "这个会话还没有可续接的对话，先发一条消息再切换",
+  "restartSession": "重启会话",
+  "restartSessionConfirmBody": "将关闭这个会话，用当前运行配置原位重开并续接原对话。如果出错原因是账号不可用，同一份配置多半还会失败，请改用「切换运行配置」。继续？",
+  "restartSessionDone": "已重启，正在续接原对话",
+  "restartSessionFailed": "重启失败，原会话保持不变",
+  "sessionErrorBannerTitle": "这一轮以错误结束，会话停在输入框上",
+  "sessionErrorBannerHint": "常见原因：账号不可用（403 / 需要 /login）、限流、额度用完。账号不可用时请换一个运行配置。",
+  "sessionErrorDetail": "错误信息：{{detail}}"
 }

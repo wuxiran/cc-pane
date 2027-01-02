@@ -245,6 +245,8 @@ enum WorkspaceHome {
     static func liveSummary(_ phases: [SessionPhase]) -> String {
         let waiting = phases.filter { $0 == .waiting }.count
         if waiting > 0 { return "\(waiting) 等你" }
+        let failed = phases.filter { $0 == .failed }.count
+        if failed > 0 { return "\(failed) 出错" }
         let running = phases.filter { $0 == .running }.count
         if running > 0 { return "\(running) 在跑" }
         let idle = phases.filter { $0 == .idle }.count
@@ -255,6 +257,7 @@ enum WorkspaceHome {
     static func statusText(_ row: SessionRow) -> String {
         switch row.phase {
         case .waiting?: "等你回复"
+        case .failed?: "出错"
         case .running?: "运行中"
         case .idle?: "空闲"
         default: row.resumableTool == nil ? "已结束" : "可续接"

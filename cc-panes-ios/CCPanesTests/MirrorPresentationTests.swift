@@ -63,6 +63,23 @@ final class MirrorPresentationTests: XCTestCase {
         XCTAssertNil(PhaseCounts().top)
     }
 
+    /// 电脑端 `error`（这一轮以 API 错误结束，CLI 停在输入框上）不是「运行中」。
+    func testErrorStatusIsFailedNotRunning() {
+        XCTAssertEqual(SessionPhase(status: "error", exited: false), .failed)
+        XCTAssertEqual(SessionPhase(status: "error", exited: true), .exited)
+        XCTAssertTrue(SessionPhase.failed.needsYou)
+        XCTAssertFalse(SessionPhase.running.needsYou)
+        // 紧急程度：等待 > 出错 > 运行 > 空闲 > 已退出；rawValue 保持旧值（SessionMarks 存过）
+        XCTAssertEqual([SessionPhase.idle, .failed, .running, .waiting, .exited].sorted(),
+                       [.exited, .idle, .running, .failed, .waiting])
+        XCTAssertEqual(SessionPhase.waiting.rawValue, 3)
+        let counts = PhaseCounts([.running, .failed])
+        XCTAssertEqual(counts.top, .failed)
+        XCTAssertEqual(counts.running, 1)
+        XCTAssertEqual(counts.total, 2)
+        XCTAssertEqual(counts.compactSummary, "2 会话 · 1 出错 · 1 运行")
+    }
+
     func testLooseISO8601ParsesMicroseconds() {
         XCTAssertNotNil(parseLooseISO8601("2026-11-27T09:59:00.649625+00:00"))
         XCTAssertNotNil(parseLooseISO8601("2026-11-27T10:38:45.746Z"))

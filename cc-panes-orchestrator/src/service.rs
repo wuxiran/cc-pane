@@ -9,6 +9,8 @@
 
 #[path = "service/ui/ai_panel.rs"]
 pub mod ai_panel;
+#[path = "service/session/binding_outcome.rs"]
+pub mod binding_outcome;
 #[path = "service/collaboration/binding_tools.rs"]
 pub mod binding_tools;
 #[path = "service/desktop_owned/bot_tools.rs"]

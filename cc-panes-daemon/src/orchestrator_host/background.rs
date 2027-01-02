@@ -87,6 +87,7 @@ impl Listeners {
             }
             reports::PendingFlushAction::None => {}
         }
+        cc_panes_orchestrator::service::binding_outcome::record_transition(state, transition);
         if let Some(workbench) = state.late_services.workbench.get() {
             let t = transition.clone();
             self.runtime.spawn_blocking(move || {
@@ -128,6 +129,15 @@ impl Background {
         let mut tasks =
             worker_supervision::install(collab.clone(), state.launch_history_service.clone());
         tasks.push(runtime.spawn(reports::run_pending_report_level_scan(collab.clone())));
+        // 退出事件丢了的顶层任务：会话列表就绪后对账一次。
+        let reconcile_state = state.clone();
+        tasks.push(runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            cc_panes_orchestrator::service::binding_outcome::reconcile_top_level_tasks(
+                &reconcile_state,
+            )
+            .await;
+        }));
         tasks.push(runtime.spawn(directives::run_pending_directive_level_scan(collab.clone())));
         tasks.push(
             runtime.spawn(directives::run_pending_directive_transition_consumer(

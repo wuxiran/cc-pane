@@ -36,7 +36,9 @@ impl HookInfo {
         self.tool_name = text_field(payload, &["tool_name"]);
         self.tool_use_id = text_field(payload, &["tool_use_id"]);
         self.tool_summary = tool_summary(payload);
-        self.error_type = text_field(payload, &["error_type"]);
+        // Claude Code 的 StopFailure 把错误种类放在 `error`（authentication_failed /
+        // rate_limit / billing_error …），不是 `error_type`。
+        self.error_type = text_field(payload, &["error_type", "error"]);
         self
     }
 }

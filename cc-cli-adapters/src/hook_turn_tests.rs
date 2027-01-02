@@ -65,3 +65,22 @@ fn tool_fields_are_decoded_by_the_adapter() {
     );
     assert_eq!(read("gemini", payload), HookInfo::default());
 }
+
+/// Claude Code 的 StopFailure（API 错误收尾）：种类在 `error`，错误原文在 `last_assistant_message`。
+/// 实测 claude 2.1.353 对 403「account bound to this session is unavailable」的载荷。
+#[test]
+fn claude_stop_failure_payload_yields_error_type_and_text() {
+    let info = read(
+        "claude",
+        json!({
+            "hook_event_name": "StopFailure",
+            "error": "authentication_failed",
+            "last_assistant_message": "API Error: 403 the account bound to this session is unavailable",
+        }),
+    );
+    assert_eq!(info.error_type.as_deref(), Some("authentication_failed"));
+    assert_eq!(
+        info.last_reply.as_deref(),
+        Some("API Error: 403 the account bound to this session is unavailable")
+    );
+}
