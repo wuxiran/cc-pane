@@ -53,6 +53,69 @@ final class SessionQuotaTests: XCTestCase {
         XCTAssertEqual(server.handle(method: "POST", path: "/api/sessions/nope/switch-profile", body: body).status, 409)
     }
 
+    /// 假接口：状态按调用次序依次给出，用完停在最后一个。
+    private final class Script: @unchecked Sendable {
+        private let lock = NSLock()
+        private var states: [String?]
+        private(set) var statusCalls = 0
+        init(_ states: [String?]) { self.states = states }
+        func next() -> String? {
+            lock.lock(); defer { lock.unlock() }
+            statusCalls += 1
+            return states.count > 1 ? states.removeFirst() : states.first ?? nil
+        }
+    }
+
+    private func probe(_ accepted: ProfileSwitch.Accepted, script: Script, output: [String] = [],
+                       live: String? = nil) -> ProfileSwitch.Probe {
+        ProfileSwitch.Probe(switchProfile: { accepted }, status: { _ in script.next() },
+                            output: { _ in output }, liveForResume: { _ in live })
+    }
+
+    /// 新会话一启动就退出（截图里的「账号暂时不可用」）：报错并带上输出，不再一直转圈。
+    func testSwitchReportsANewSessionThatExitsRightAway() async {
+        let script = Script(["initializing", "exited"])
+        let accepted = ProfileSwitch.Accepted(tabId: "t", resumeId: "r", sessionId: "s-new")
+        do {
+            _ = try await ProfileSwitch.run(probe(accepted, script: script, output: ["", "rec: 账号暂时不可用。", "  下一步：稍后重试。"]),
+                                            sessionId: "s-old", timeout: .seconds(5), interval: .zero)
+            XCTFail("应当报错")
+        } catch {
+            XCTAssertEqual(error as? ProfileSwitch.Failure, .exited(["rec: 账号暂时不可用。", "下一步：稍后重试。"]))
+            XCTAssertTrue(error.localizedDescription.contains("账号暂时不可用"))
+        }
+    }
+
+    func testSwitchReturnsTheNewSessionOnceItStaysUp() async throws {
+        let script = Script([nil, "initializing", "idle", "idle"])
+        let accepted = ProfileSwitch.Accepted(tabId: "t", resumeId: "r", sessionId: "s-new")
+        let next = try await ProfileSwitch.run(probe(accepted, script: script), sessionId: "s-old",
+                                               timeout: .seconds(5), interval: .zero)
+        XCTAssertEqual(next, "s-new")
+        XCTAssertEqual(script.statusCalls, 1 + ProfileSwitch.settlePolls)
+    }
+
+    func testSwitchReturnsEarlyWhenTheConversationIsBound() async throws {
+        let script = Script(["initializing"])
+        let accepted = ProfileSwitch.Accepted(tabId: "t", resumeId: "r", sessionId: "s-new")
+        let next = try await ProfileSwitch.run(probe(accepted, script: script, live: "s-new"), sessionId: "s-old",
+                                               timeout: .seconds(5), interval: .zero)
+        XCTAssertEqual(next, "s-new")
+        XCTAssertEqual(script.statusCalls, 1)
+    }
+
+    /// 旧版电脑端不给新 id、对话也一直没挂上：到时限就报错，转圈不会挂住。
+    func testSwitchGivesUpAtTheDeadline() async {
+        let accepted = ProfileSwitch.Accepted(tabId: "t", resumeId: "r", sessionId: nil)
+        do {
+            _ = try await ProfileSwitch.run(probe(accepted, script: Script([nil])), sessionId: "s-old",
+                                            timeout: .milliseconds(50), interval: .milliseconds(10))
+            XCTFail("应当报错")
+        } catch {
+            XCTAssertEqual(error as? ProfileSwitch.Failure, .notStarted)
+        }
+    }
+
     func testFailureMessages() {
         XCTAssertTrue(ProfileSwitch.message(APIError.http(404, "x")).contains("版本太旧"))
         XCTAssertTrue(ProfileSwitch.message(APIError.http(503, "x")).contains("没有打开"))

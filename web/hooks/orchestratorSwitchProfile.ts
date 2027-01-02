@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import "@/i18n/tabContextMenuResources";
 import i18n from "@/i18n";
+import { findTerminalPane } from "@/lib/paneTree";
 import { profileMatchesCli } from "@/lib/launchProfileDisplay";
 import { useLaunchProfilesStore } from "@/stores/useLaunchProfilesStore";
 import { usePanesStore } from "@/stores/usePanesStore";
@@ -21,8 +22,12 @@ export interface SwitchProfileEvent {
   launchProfileId: string;
 }
 
+/**
+ * `sessionId`：新 PTY 的会话 id，手机据此直接盯新会话（起没起来、是不是一启动就退了）。
+ * 等不到（窗口慢 / 后台布局还没拉起）就不带，手机退回按 resumeId 找。
+ */
 export type SwitchProfileReply =
-  | { ok: true; tabId: string; resumeId: string }
+  | { ok: true; tabId: string; resumeId: string; sessionId?: string }
   | { ok: false; code: string; message: string };
 
 const REASONS = {
@@ -40,9 +45,49 @@ function isTerminalMounted(leafId: string): boolean {
   return document.querySelector(`[data-flow-leaf-id="${CSS.escape(leafId)}"]`) !== null;
 }
 
+/** 回包前最多等新会话这么久：要落在后端 12s 的回包超时和手机 15s 的请求超时之内。 */
+export const NEW_SESSION_WAIT_MS = 8000;
+
+/**
+ * 等这一格重开出新的 PTY 会话 id。
+ * 续接型的新会话要等 CLI 钩子上报后才会把 resumeId 写进启动记录；启动器一上来就退出
+ * （如账号不可用）时永远不会写，手机按 resumeId 就找不到——所以把新 id 直接带回去。
+ */
+export function waitForRelaunchedSession(
+  tabId: string,
+  terminalPaneId: string,
+  previousSessionId: string,
+  timeoutMs: number,
+): Promise<string | undefined> {
+  const read = (): string | undefined => {
+    const tab = usePanesStore.getState().findTabAcrossLayouts(tabId)?.tab;
+    const root = tab?.terminalRootPane;
+    const leaf = root ? findTerminalPane(root, terminalPaneId) : null;
+    if (leaf?.type !== "leaf" || !leaf.sessionId || leaf.sessionId === previousSessionId) return undefined;
+    return leaf.sessionId;
+  };
+  const now = read();
+  if (now || timeoutMs <= 0) return Promise.resolve(now);
+  return new Promise((resolve) => {
+    let unsubscribe: () => void = () => {};
+    const timer = setTimeout(() => {
+      unsubscribe();
+      resolve(read());
+    }, timeoutMs);
+    unsubscribe = usePanesStore.subscribe(() => {
+      const next = read();
+      if (!next) return;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(next);
+    });
+  });
+}
+
 export async function switchSessionProfile(
   sessionId: string,
   launchProfileId: string,
+  waitMs: number = NEW_SESSION_WAIT_MS,
 ): Promise<SwitchProfileReply> {
   // 每次重新读：配置可能刚在别处改过。
   await useLaunchProfilesStore.getState().load();
@@ -62,7 +107,10 @@ export async function switchSessionProfile(
     void runBackgroundLayoutRestore(target.terminalPaneId)
       .catch((error: unknown) => console.error("[Orchestrator] background relaunch failed:", error));
   }
-  return { ok: true, tabId: target.tabId, resumeId: target.resumeId };
+  const next = await waitForRelaunchedSession(target.tabId, target.terminalPaneId, sessionId, waitMs);
+  return next
+    ? { ok: true, tabId: target.tabId, resumeId: target.resumeId, sessionId: next }
+    : { ok: true, tabId: target.tabId, resumeId: target.resumeId };
 }
 
 export async function answerSwitchProfile(payload: SwitchProfileEvent): Promise<void> {
