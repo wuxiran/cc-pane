@@ -43,6 +43,47 @@ final class ReflowCacheTests: XCTestCase {
         XCTAssertEqual(b.lines.map(\.text.string), ["hello"])
     }
 
+    /// 离线同步换基准时在后台重建一个已缓存、已有同步位置的画面，用户恰好此时点开：
+    /// 重建期间不能报旧位置（会按旧位置要增量），更不能把按旧位置来的增量重放到新画面上。
+    func testPreloadInFlightHidesResumePointAndLiveWritesAbandonIt() async {
+        let b = ReflowBuffer()
+        let old = TerminalResumePoint(seq: 10, epoch: "7")
+        await b.preload(plan("frame-1\r\n"), at: old)
+        XCTAssertEqual(b.resumePoint, old)
+
+        // 后台换基准：新快照已含 frame-2（位置 20）
+        let rebased = Task { await b.preload(plan("frame-1\r\nframe-2\r\n"),
+                                             at: TerminalResumePoint(seq: 20, epoch: "7")) }
+        while !b.isRebasing { await Task.yield() }
+        XCTAssertTrue(b.isRebasing)
+        XCTAssertNil(b.resumePoint, "重建中的画面位置不可信，打开时应走完整快照")
+
+        // 会话已经按旧位置拿到增量并写入（旧版本会在重建完成后把它重放到新画面上：frame-2 出现两次）
+        b.write("frame-2\r\n")
+        b.noteSynced(TerminalResumePoint(seq: 20, epoch: "7"))
+        await rebased.value
+        b.rebuildNow()
+        XCTAssertEqual(b.lines.map(\.text.string), ["frame-1", "frame-2"])
+        XCTAssertEqual(b.resumePoint, TerminalResumePoint(seq: 20, epoch: "7"))
+        XCTAssertFalse(b.isRebasing)
+    }
+
+    /// 预加载被会话自己的快照重建接管：迟到的预加载完成不能把同步位置改回预加载的旧位置。
+    func testSupersededPreloadDoesNotOverwriteResumePoint() async {
+        let b = ReflowBuffer()
+        let preloaded = Task { await b.preload(plan("preloaded\r\n"),
+                                               at: TerminalResumePoint(seq: 5, epoch: "7")) }
+        while !b.isRebasing { await Task.yield() }
+        let done = expectation(description: "session rebase")
+        b.onRebasingChanged = { busy in if !busy { done.fulfill() } }
+        b.rebase(plan("snapshot\r\n"), then: "")
+        b.noteSynced(TerminalResumePoint(seq: 50, epoch: "7"))
+        await preloaded.value
+        await fulfillment(of: [done], timeout: 5)
+        XCTAssertEqual(b.resumePoint, TerminalResumePoint(seq: 50, epoch: "7"))
+        XCTAssertEqual(b.lines.map(\.text.string), ["snapshot"])
+    }
+
     func testCacheKeepsMostRecentlyUsed() {
         let cache = ReflowCache.shared
         let first = cache.buffer(for: "lru-0")
