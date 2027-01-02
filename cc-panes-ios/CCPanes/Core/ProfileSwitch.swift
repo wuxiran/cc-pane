@@ -40,7 +40,8 @@ enum ProfileSwitch {
     static let settlePolls = 3
 
     /// 换配置并等新会话起来，返回新的会话 id。整个等待有总时限，转圈不会一直挂着。
-    static func run(_ api: APIClient, sessionId: String, profileId: String,
+    /// `profileId == nil` = 「重启会话」：电脑端用当前配置原位重开并续接（同一条路径）。
+    static func run(_ api: APIClient, sessionId: String, profileId: String?,
                     timeout: Duration = .seconds(45), interval: Duration = .milliseconds(1500)) async throws -> String {
         let probe = Probe(
             switchProfile: { try await api.switchProfile(sessionId: sessionId, profileId: profileId) },
@@ -91,6 +92,14 @@ enum ProfileSwitch {
         }
     }
 
+    /// 错误原文像不像「这个账号用不了」（403 / 需要 /login / 账号不可用）：这时用同一份配置重启多半
+    /// 还会失败，界面应把「换配置」摆在前面。只用于措辞引导，不参与状态判定。
+    static func looksLikeAccountProblem(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return ["403", "/login", "unavailable", "authentication", "unauthorized", "401"]
+            .contains { lower.contains($0) }
+    }
+
     /// 最后几行非空输出。
     static func tail(_ lines: [String], limit: Int = 4) -> [String] {
         Array(lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.suffix(limit))
@@ -99,6 +108,9 @@ enum ProfileSwitch {
     static func message(_ error: Error) -> String {
         switch error {
         case APIError.http(404, _): "电脑端版本太旧，更新后才能在手机上切换。"
+        // 0.14.3 之前的电脑端要求必须带配置 id：不认「重启会话」。
+        case APIError.http(400, let message) where message.contains("launchProfileId"):
+            "电脑端版本太旧，不支持在手机上重启会话。可以先用「切换配置」换一份配置重开。"
         case APIError.http(503, _): "电脑上的 CC-Panes 窗口没有打开，会话没有改动。"
         case APIError.http(504, _): "电脑没有及时回应，可能还在切换。过一会儿到「会话」里看一眼。"
         case APIError.http(_, let message) where !message.isEmpty: message
@@ -109,8 +121,9 @@ enum ProfileSwitch {
 }
 
 extension APIClient {
-    func switchProfile(sessionId: String, profileId: String) async throws -> ProfileSwitch.Accepted {
-        struct Body: Encodable { var launchProfileId: String }
+    /// `profileId == nil` 时不带该字段：电脑端按「用当前配置重启」处理。
+    func switchProfile(sessionId: String, profileId: String?) async throws -> ProfileSwitch.Accepted {
+        struct Body: Encodable { var launchProfileId: String? }
         return try await send("POST", "/api/sessions/\(sessionId)/switch-profile", body: Body(launchProfileId: profileId))
     }
 

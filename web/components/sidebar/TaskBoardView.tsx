@@ -50,6 +50,7 @@ import { nestTaskItems, workerSummary, type TaskEntry } from "./taskBoardNesting
 import { useRecentTaskBindings } from "./useRecentTaskBindings";
 import TaskResourceSummary from "./TaskResourceSummary";
 import TaskCompletionButton from "./TaskCompletionButton";
+import TaskRestartButton from "./TaskRestartButton";
 
 const TICK_MS = 30_000;
 const HISTORY_FETCH = 60;
@@ -264,6 +265,9 @@ export default function TaskBoardView({ active }: TaskBoardViewProps) {
           />
           {completionAt !== undefined && (
             <TaskCompletionButton tabId={item.tabId} title={name} completedAt={completionAt} />
+          )}
+          {item.status === "error" && item.primarySessionId && item.engines.includes("claude") && (
+            <TaskRestartButton tabId={item.tabId} sessionId={item.primarySessionId} title={name} />
           )}
         </div>
       </WorkspaceTerminalRowMenu>

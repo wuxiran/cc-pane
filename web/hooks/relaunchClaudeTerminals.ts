@@ -162,3 +162,51 @@ export async function switchClaudeLaunchProfile(
     toastWarn(i18n.t("switchLaunchProfileFailed", { ns: "panes" }));
   }
 }
+
+/** 找到要重启的那一格：指定 sessionId 优先，否则标签当前格，再否则标签里第一个 Claude 会话。 */
+export function findRestartTarget(
+  tabId: string,
+  sessionId?: string | null,
+): TerminalRelaunchTarget | undefined {
+  const panes = usePanesStore.getState();
+  const targets = panes.collectClaudeRelaunchTargets({ tabId });
+  if (sessionId) return targets.find((item) => item.sessionId === sessionId);
+  const activePaneId = panes.findTabAcrossLayouts(tabId)?.tab.activeTerminalPaneId;
+  return targets.find((item) => item.terminalPaneId === activePaneId) ?? targets[0];
+}
+
+/**
+ * 用当前运行配置原位重开一个 Claude 会话并续接原对话（不弹框；调用方负责确认）。
+ * 典型场景：这一轮以 API 错误结束（账号不可用 / 限流），CLI 停在输入框上。
+ * 与「切换运行配置」走同一条原位重开路径，只是不换配置。
+ */
+export async function restartClaudeSessionTarget(target: TerminalRelaunchTarget): Promise<boolean> {
+  const summary = await relaunchClaudeTerminals([target]);
+  return summary.relaunched === 1;
+}
+
+/** 桌面入口（错误横幅 / 任务卡片 / 标签菜单）：确认后重启这一格。 */
+export async function confirmAndRestartClaudeSession(
+  tabId: string,
+  sessionId?: string | null,
+): Promise<void> {
+  const target = findRestartTarget(tabId, sessionId);
+  if (!target) {
+    toastInfo(i18n.t("relaunchClaudeNone", { ns: "panes" }));
+    return;
+  }
+  if (!target.resumeId) {
+    toastInfo(i18n.t("switchLaunchProfileNoSession", { ns: "panes" }));
+    return;
+  }
+  const confirmed = await nativeConfirm(
+    i18n.t("restartSessionConfirmBody", { ns: "panes" }),
+    { title: i18n.t("restartSession", { ns: "panes" }), kind: "warning" },
+  );
+  if (!confirmed) return;
+  if (await restartClaudeSessionTarget(target)) {
+    toastOk(i18n.t("restartSessionDone", { ns: "panes" }));
+  } else {
+    toastWarn(i18n.t("restartSessionFailed", { ns: "panes" }));
+  }
+}

@@ -22,6 +22,10 @@ struct TerminalScreen: View {
     private let canWrite: Bool
     private let onReplaced: ((String) -> Void)?
     @State private var switchingProfile = false
+    /// 「重启会话」：确认框 / 进行中 / 失败原因。
+    @State private var confirmingRestart = false
+    @State private var restarting = false
+    @State private var restartProblem: String?
     /// 续接时客户端说没有这段对话：对话 id。
     @State private var missingConversation: String?
     @State private var resumingElsewhere = false
@@ -76,6 +80,7 @@ struct TerminalScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             statusBanner
+            if let info = desktopInfo, SessionPhase(info) == .failed { errorNotice(info) }
             if missingConversation != nil { missingNotice }
             if mode == .reflow {
                 ReflowTerminalView(session: session, buffer: reflow, api: api, cliTool: share.cliTool, selecting: $selecting, share: share)
@@ -123,7 +128,9 @@ struct TerminalScreen: View {
                             selecting = max(0, reflow.lines.count - 40)
                         }
                     }
-                    if canWrite, onReplaced != nil, share.cliTool == "claude" {
+                    if canRestart {
+                        Button("重启会话", systemImage: "arrow.clockwise.circle") { confirmingRestart = true }
+                            .disabled(restarting)
                         Button("切换配置（账号 / 供应商）", systemImage: "arrow.left.arrow.right") { switchingProfile = true }
                     }
                     favoriteButton
@@ -156,6 +163,18 @@ struct TerminalScreen: View {
             SwitchProfileSheet(api: api, computerId: computerId, sessionId: session.sessionId) { next, _ in
                 onReplaced?(next)
             }
+        }
+        .confirmationDialog("重启这个会话？", isPresented: $confirmingRestart, titleVisibility: .visible) {
+            Button("重启并接着聊") { Task { await restart() } }
+            Button("换一份配置…") { switchingProfile = true }
+        } message: {
+            Text(restartMessage)
+        }
+        .alert("没能重启", isPresented: Binding(get: { restartProblem != nil }, set: { if !$0 { restartProblem = nil } })) {
+            Button("换一份配置") { switchingProfile = true }
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(restartProblem ?? "")
         }
         .task(id: session.phase) { await checkMissingConversation() }
         .sheet(isPresented: $resumingElsewhere) {
@@ -332,6 +351,73 @@ struct TerminalScreen: View {
         Task {
             try? await Task.sleep(for: .seconds(1.6))
             withAnimation(.snappy) { if toast == message { toast = nil } }
+        }
+    }
+
+    /// 电脑端对这个会话的最新状态（镜像卡，几秒一刷）；不在镜像里为 nil。
+    private var desktopInfo: SessionInfo? {
+        hub?.link(computerId)?.mirror?.liveCards.first { $0.sessionId == session.sessionId }?.info
+    }
+
+    /// 能在手机上原位重开：可写、能换到新会话页、是 Claude 终端（与「切换配置」同一范围）。
+    private var canRestart: Bool { canWrite && onReplaced != nil && share.cliTool == "claude" }
+
+    /// 账号不可用时同一份配置多半还会失败：确认框里直接点明，引导去换配置。
+    private var restartMessage: String {
+        let base = "会用当前配置在电脑上原位重开，并续接原对话。"
+        guard let reply = desktopInfo?.lastReply, ProfileSwitch.looksLikeAccountProblem(reply) else { return base }
+        return base + "\n出错原因像是账号不可用，同一份配置多半还会失败，建议换一份配置。"
+    }
+
+    /// 这一轮以错误结束（电脑端 `error`：API 403 / 账号不可用、限流…）。CLI 停在输入框上，
+    /// 需要人处理：把错误原文和恢复动作摆在最上面，不只藏在菜单里。
+    private func errorNotice(_ info: SessionInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("这一轮出错结束了，会话停在输入框上", systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.red)
+            if let reply = nonEmpty(info.lastReply) {
+                Text(reply)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("session-error-detail")
+            }
+            if canRestart {
+                HStack(spacing: 10) {
+                    Button {
+                        confirmingRestart = true
+                    } label: {
+                        if restarting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("重启会话", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(restarting)
+                    .accessibilityIdentifier("session-error-restart")
+                    Button("换配置重启") { switchingProfile = true }
+                        .buttonStyle(.bordered)
+                        .disabled(restarting)
+                        .accessibilityIdentifier("session-error-switch-profile")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.red.opacity(0.18))
+    }
+
+    private func restart() async {
+        restarting = true
+        defer { restarting = false }
+        do {
+            let next = try await ProfileSwitch.run(api, sessionId: session.sessionId, profileId: nil)
+            onReplaced?(next)
+        } catch {
+            restartProblem = ProfileSwitch.message(error)
         }
     }
 

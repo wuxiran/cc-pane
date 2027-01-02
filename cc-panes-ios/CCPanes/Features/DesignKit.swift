@@ -16,6 +16,7 @@ extension SessionPhase {
     var color: Color {
         switch self {
         case .waiting: .orange
+        case .failed: .red
         case .running: .blue
         case .idle: .green
         case .exited: .gray
@@ -25,6 +26,7 @@ extension SessionPhase {
     var label: String {
         switch self {
         case .waiting: "等待输入"
+        case .failed: "出错"
         case .running: "运行中"
         case .idle: "空闲"
         case .exited: "已退出"
@@ -34,6 +36,7 @@ extension SessionPhase {
     var symbol: String {
         switch self {
         case .waiting: "exclamationmark.bubble.fill"
+        case .failed: "exclamationmark.triangle.fill"
         case .running: "bolt.fill"
         case .idle: "checkmark.circle.fill"
         case .exited: "stop.circle.fill"

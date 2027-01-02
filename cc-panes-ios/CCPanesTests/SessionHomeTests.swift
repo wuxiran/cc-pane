@@ -39,6 +39,14 @@ final class SessionHomeTests: XCTestCase {
         XCTAssertTrue(home.active.isEmpty, "worker 和 leader 都不再混进普通列表")
     }
 
+    /// 以 API 错误结束的会话（电脑端 `error`）进「需要你」，不算「进行中」。
+    func testErroredSessionNeedsYouInsteadOfRunning() {
+        let home = build(source([card("run"), card("err", status: "error")]))
+        XCTAssertEqual(ids(home.active), ["run"])
+        XCTAssertEqual(ids(home.needsYou), ["err"])
+        XCTAssertEqual(home.needsYou.first?.state, .failed)
+    }
+
     func testOnlyRunningSessionsCountAsInProgress() {
         let home = build(source([card("run"), card("rest", status: "idle")]))
         XCTAssertEqual(ids(home.active), ["run"])

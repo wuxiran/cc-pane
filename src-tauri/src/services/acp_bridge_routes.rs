@@ -41,7 +41,9 @@ pub fn router(state: AcpBridgeState) -> Router {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SwitchProfileBody {
-    launch_profile_id: String,
+    /// 缺省 / 空 = 「重启会话」：用当前运行配置原位重开并续接（0.14.3）。
+    #[serde(default)]
+    launch_profile_id: Option<String>,
 }
 
 fn switch_error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -80,16 +82,14 @@ async fn switch_profile(
         Ok(bytes) => serde_json::from_slice::<SwitchProfileBody>(&bytes).ok(),
         Err(_) => None,
     };
-    let Some(profile) = body
-        .map(|body| body.launch_profile_id.trim().to_string())
-        .filter(|id| !id.is_empty())
-    else {
-        return switch_error(
-            StatusCode::BAD_REQUEST,
-            "BAD_REQUEST",
-            "launchProfileId is required",
-        );
+    let Some(body) = body else {
+        return switch_error(StatusCode::BAD_REQUEST, "BAD_REQUEST", "invalid body");
     };
+    // 空串交给窗口解释为「用当前配置重启」，与换配置走同一条原位重开路径。
+    let profile = body
+        .launch_profile_id
+        .map(|id| id.trim().to_string())
+        .unwrap_or_default();
     let no_window = || {
         switch_error(
             StatusCode::SERVICE_UNAVAILABLE,

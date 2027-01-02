@@ -30,6 +30,10 @@ mod race_tests;
 #[path = "task_binding_publish.rs"]
 mod publish;
 
+#[path = "task_binding_turn_outcome.rs"]
+mod turn_outcome;
+pub use turn_outcome::{LiveSessionState, TurnOutcome, TOP_LEVEL_RECONCILE_GRACE_SECS};
+
 /// TaskBinding 业务逻辑层
 pub struct TaskBindingService {
     repo: Arc<TaskBindingRepository>,

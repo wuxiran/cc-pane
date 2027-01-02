@@ -764,3 +764,44 @@ fn a_busy_guess_from_the_screen_does_not_outlive_an_idle_compaction() {
         SessionStatus::WaitingInput
     );
 }
+
+/// 一轮以 API 错误收尾（Claude Code 的 StopFailure → cc-pane `error`）：离开忙碌进 Error，
+/// 广播带 error_type；之后查询 / 自动提交都不把它当成在跑，下一次提交 prompt 才回到 Thinking。
+#[test]
+fn stop_failure_moves_a_busy_turn_into_error_until_the_next_prompt() {
+    let sm = SessionStateMachine::new();
+    let sid = "pty-api-error";
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    sm.subscribe(Arc::new(move |t: &StateTransition| {
+        sink.lock()
+            .unwrap()
+            .push((t.from, t.to, t.error_type.clone()));
+    }));
+    sm.on_event(sid, &CcPaneEvent::PromptBefore, None, &empty_payload());
+    let info = cc_cli_adapters::HookInfo {
+        error_type: Some("authentication_failed".into()),
+        ..Default::default()
+    };
+    let (from, to) = sm.on_event(sid, &CcPaneEvent::Error, None, &info);
+    assert_eq!((from, to), (SessionStatus::Thinking, SessionStatus::Error));
+    assert_eq!(
+        seen.lock().unwrap().last().cloned(),
+        Some((
+            SessionStatus::Thinking,
+            SessionStatus::Error,
+            Some("authentication_failed".to_string())
+        ))
+    );
+    // 陈旧忙碌的查询降级只针对忙碌态：Error 原样返回，不会被当成「运行中」或洗成空闲。
+    assert_eq!(
+        sm.status_for_query_at(sid, SessionStatus::Error, Instant::now()),
+        SessionStatus::Error
+    );
+    assert_eq!(
+        sm.status_for_automatic_submit_at(sid, SessionStatus::Error, true, Instant::now()),
+        SessionStatus::Error
+    );
+    let (_, next) = sm.on_event(sid, &CcPaneEvent::PromptBefore, None, &empty_payload());
+    assert_eq!(next, SessionStatus::Thinking);
+}

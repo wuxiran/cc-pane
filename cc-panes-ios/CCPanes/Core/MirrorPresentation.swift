@@ -38,14 +38,21 @@ private func layoutShape(_ node: PaneNode?, counter: inout Int) -> LayoutShape? 
     }
 }
 
-/// 会话对用户而言的相位：等待输入 > 运行中 > 空闲 > 已退出（Comparable 即「紧急程度」）。
+/// 会话对用户而言的相位：等待输入 > 出错 > 运行中 > 空闲 > 已退出（Comparable 即「紧急程度」）。
+///
+/// rawValue 会被 `SessionMarks` 存下来（上一次看到的相位），已有取值不能改；新加的相位
+/// 只能追加，排序走 `urgency`。
 enum SessionPhase: Int, Comparable, Sendable, CaseIterable {
     case exited = 0, idle, running, waiting
+    /// 这一轮以 API 错误结束（电脑端 `error`：账号不可用 / 403、限流…）。CLI 停在输入框上，
+    /// 需要人处理（重启会话或换运行配置），不能当成「运行中」。
+    case failed
 
     init(status: String, exited: Bool) {
         if exited { self = .exited; return }
         switch status {
         case "waitingInput": self = .waiting
+        case "error": self = .failed
         case "idle": self = .idle
         case "exited": self = .exited
         default: self = .running // initializing / active / thinking / toolRunning / compacting
@@ -54,17 +61,32 @@ enum SessionPhase: Int, Comparable, Sendable, CaseIterable {
 
     init(_ info: SessionInfo) { self.init(status: info.status, exited: info.exited) }
 
-    static func < (a: SessionPhase, b: SessionPhase) -> Bool { a.rawValue < b.rawValue }
+    /// 紧急程度：等待 > 出错 > 运行 > 空闲 > 已退出。
+    var urgency: Int {
+        switch self {
+        case .exited: 0
+        case .idle: 1
+        case .running: 2
+        case .failed: 3
+        case .waiting: 4
+        }
+    }
+
+    /// 需要人处理（等输入 / 出错）。
+    var needsYou: Bool { self == .waiting || self == .failed }
+
+    static func < (a: SessionPhase, b: SessionPhase) -> Bool { a.urgency < b.urgency }
 }
 
 /// 各相位计数（布局切换卡上的汇总）。
 struct PhaseCounts: Equatable, Sendable {
-    var waiting = 0, running = 0, idle = 0, exited = 0
+    var waiting = 0, failed = 0, running = 0, idle = 0, exited = 0
 
     init(_ phases: [SessionPhase] = []) {
         for phase in phases {
             switch phase {
             case .waiting: waiting += 1
+            case .failed: failed += 1
             case .running: running += 1
             case .idle: idle += 1
             case .exited: exited += 1
@@ -72,11 +94,12 @@ struct PhaseCounts: Equatable, Sendable {
         }
     }
 
-    var total: Int { waiting + running + idle + exited }
+    var total: Int { waiting + failed + running + idle + exited }
     /// 一行紧凑汇总：「4 会话 · 3 运行 · 1 等待」（0 项省略，紧急的在前）。
     var compactSummary: String {
         var parts = ["\(total) 会话"]
         if waiting > 0 { parts.append("\(waiting) 等待") }
+        if failed > 0 { parts.append("\(failed) 出错") }
         if running > 0 { parts.append("\(running) 运行") }
         if idle > 0 { parts.append("\(idle) 空闲") }
         if exited > 0 { parts.append("\(exited) 结束") }
@@ -85,6 +108,7 @@ struct PhaseCounts: Equatable, Sendable {
     /// 最紧急的相位（无会话为 nil）。
     var top: SessionPhase? {
         if waiting > 0 { return .waiting }
+        if failed > 0 { return .failed }
         if running > 0 { return .running }
         if idle > 0 { return .idle }
         return exited > 0 ? .exited : nil

@@ -86,6 +86,15 @@ final class SessionQuotaTests: XCTestCase {
         }
     }
 
+    /// 「重启会话」：只用于措辞引导——账号类错误时提示换配置，其他错误不提示。
+    func testAccountProblemHintOnlyForAccountErrors() {
+        XCTAssertTrue(ProfileSwitch.looksLikeAccountProblem(
+            "Please run /login · API Error: 403 the account bound to this session is unavailable"))
+        XCTAssertFalse(ProfileSwitch.looksLikeAccountProblem("API Error: 529 overloaded"))
+        XCTAssertEqual(ProfileSwitch.message(APIError.http(400, "launchProfileId is required")),
+                       "电脑端版本太旧，不支持在手机上重启会话。可以先用「切换配置」换一份配置重开。")
+    }
+
     func testSwitchReturnsTheNewSessionOnceItStaysUp() async throws {
         let script = Script([nil, "initializing", "idle", "idle"])
         let accepted = ProfileSwitch.Accepted(tabId: "t", resumeId: "r", sessionId: "s-new")

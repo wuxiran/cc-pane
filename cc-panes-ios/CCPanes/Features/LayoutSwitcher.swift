@@ -95,7 +95,7 @@ struct PhaseCountsRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ForEach([SessionPhase.waiting, .running, .idle, .exited], id: \.self) { phase in
+            ForEach([SessionPhase.waiting, .failed, .running, .idle, .exited], id: \.self) { phase in
                 let n = count(phase)
                 if n > 0 {
                     HStack(spacing: 3) {
@@ -114,6 +114,7 @@ struct PhaseCountsRow: View {
     private func count(_ phase: SessionPhase) -> Int {
         switch phase {
         case .waiting: counts.waiting
+        case .failed: counts.failed
         case .running: counts.running
         case .idle: counts.idle
         case .exited: counts.exited

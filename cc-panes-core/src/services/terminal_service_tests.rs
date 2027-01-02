@@ -3602,3 +3602,28 @@ fn provider_launch_command_overrides_the_global_launcher_for_its_cli() {
         Some("global-claude".to_string())
     );
 }
+
+/// StopFailure 落下的 Error 是结构化状态：TUI 重绘 / 用户敲字推断出的忙碌不能把它推回「运行中」，
+/// 哪怕 hook 时间戳早已过期（出错后会话可以一直停在输入框上）。
+#[test]
+fn hook_error_survives_redraw_inferred_busy() {
+    let status = Mutex::new(SessionStatus::Error);
+    let last_hook = Mutex::new(Some(Instant::now() - Duration::from_secs(60 * 60)));
+    let (actual, _) = update_pty_status(
+        &status,
+        &last_hook,
+        false,
+        SessionStatus::Active,
+        Instant::now(),
+    );
+    assert_eq!(actual, SessionStatus::Error);
+    let no_hook = Mutex::new(None);
+    let (actual, _) = update_pty_status(
+        &status,
+        &no_hook,
+        false,
+        SessionStatus::Active,
+        Instant::now(),
+    );
+    assert_eq!(actual, SessionStatus::Error);
+}

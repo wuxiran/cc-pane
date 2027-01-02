@@ -47,6 +47,7 @@ import TabScheduleMenuItem from "@/components/tabSchedules/TabScheduleMenuItem";
 import CompletionMenuItem from "./CompletionMenuItem";
 import { useTabPurityProvider } from "./tabPurity";
 import { findLeaseReadOnlySessionId, requestLeaseReclaim } from "@/hooks/leaseReclaim";
+import { useTerminalStatusStore } from "@/stores/useTerminalStatusStore";
 
 const TerminalForkDialog = lazyWithRetry(() => import("@/components/chatfork/TerminalForkDialog"), "TerminalForkDialog");
 const ForkReviewDialog = lazyWithRetry(() => import("@/components/chatfork/ForkReviewDialog"), "ForkReviewDialog");
@@ -137,6 +138,10 @@ export default function TabContextMenuContent({
   const purityProvider = useTabPurityProvider(tab);
   const forkSource = terminalForkSource(tab);
   const leaseReadOnlySessionId = findLeaseReadOnlySessionId(tab);
+  // 这一轮以 API 错误结束的会话：「重启会话」提到顶层（平时收在「更多 → 重启并续接」里）。
+  const sessionErrored = useTerminalStatusStore(
+    (state) => (tab.sessionId ? state.statusMap.get(tab.sessionId)?.status === "error" : false),
+  );
   const terminalLeafCount =
     tab.contentType === "terminal" && tab.terminalRootPane
       ? countTerminalLeaves(tab.terminalRootPane)
@@ -169,6 +174,14 @@ export default function TabContextMenuContent({
         <CompletionMenuItem tabId={tab.id} />
         {forkSource && !forkSource.ssh && (
           <ContextMenuItem onClick={() => setForkOpen(true)}><GitFork /> {t("forkChat")}</ContextMenuItem>
+        )}
+        {sessionErrored && forkSource?.cliTool === "claude" && forkSource.resumeId && !forkSource.ssh && !forkSource.wsl && tab.sessionId && (
+          <ContextMenuItem
+            data-testid="tab-menu-restart-session"
+            onClick={() => { void import("@/hooks/relaunchClaudeTerminals").then((m) => m.confirmAndRestartClaudeSession(tab.id, tab.sessionId)).catch((error) => handleError(error, "restart session")); }}
+          >
+            <RotateCw /> {t("restartSession")}
+          </ContextMenuItem>
         )}
         {menuOpen && forkSource?.cliTool === "claude" && forkSource.resumeId && !forkSource.ssh && !forkSource.wsl && tab.sessionId && (
           <SwitchLaunchProfileMenu tab={tab} />

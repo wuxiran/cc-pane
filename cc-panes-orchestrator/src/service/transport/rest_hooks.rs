@@ -322,7 +322,13 @@ pub async fn handle_hook_event(
     } else {
         feed_workbench(&state, sid, &event, &turn, &req.payload, received_at);
     }
-    if let (cc_cli_adapters::CcPaneEvent::TurnEnd, Some(reply)) = (&event, &turn.last_reply) {
+    // StopFailure（Error）的 last_assistant_message 是错误原文（如「API Error: 403 …」），
+    // 同样记下：手机 / 任务视图据此告诉用户为什么停了。
+    if let (
+        cc_cli_adapters::CcPaneEvent::TurnEnd | cc_cli_adapters::CcPaneEvent::Error,
+        Some(reply),
+    ) = (&event, &turn.last_reply)
+    {
         state
             .session_state_machine
             .note_last_reply(&req.pty_session_id, reply.clone());

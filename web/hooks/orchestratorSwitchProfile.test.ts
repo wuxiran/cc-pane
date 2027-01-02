@@ -114,4 +114,33 @@ describe("switchSessionProfile", () => {
     expect(reply.requestId).toBe("q");
     expect(JSON.parse(reply.data)).toMatchObject({ ok: false, code: "SWITCH_FAILED" });
   });
+  it("空配置 id = 用当前配置重启：不换配置，原位续接", async () => {
+    const kill = vi.spyOn(terminalService, "killSession").mockResolvedValue(undefined);
+    const prepare = vi.fn(() => ({ accountId: null, results: [{ resumeId: "r-cur", status: "alreadyPresent" }] }));
+    mockTauriInvoke({ prepare_claude_relaunch: prepare });
+    document.body.innerHTML = '<div data-flow-leaf-id="t-cur-leaf"></div>';
+    expect(await switchSessionProfile("s-cur", "", 0)).toEqual({ ok: true, tabId: "t-cur", resumeId: "r-cur" });
+    expect(kill).toHaveBeenCalledWith("s-cur", "relaunch");
+    expect(prepare).toHaveBeenCalled();
+    // 运行配置保持不变
+    expect(leafIn("cur")).toMatchObject({ launchProfileId: "p-old", resumeId: "r-cur", sessionId: null });
+  });
+
+  it("重启时关不掉旧会话就保持原样", async () => {
+    mockTauriInvoke({ prepare_claude_relaunch: () => ({ accountId: null, results: [] }) });
+    vi.spyOn(terminalService, "killSession").mockRejectedValue(new Error("boom"));
+    expect(await switchSessionProfile("s-cur", "  ")).toMatchObject({ ok: false, code: "SWITCH_FAILED" });
+    expect(leafIn("cur")).toMatchObject({ sessionId: "s-cur", launchProfileId: "p-old" });
+  });
+
+  it("重启同样要求有可续接的对话", async () => {
+    const kill = vi.spyOn(terminalService, "killSession").mockResolvedValue(undefined);
+    usePanesStore.setState((state) => {
+      const tab = (state.rootPane as Panel).tabs[0];
+      tab.resumeId = undefined;
+      (tab.terminalRootPane as TerminalPaneLeaf).resumeId = undefined;
+    });
+    expect(await switchSessionProfile("s-cur", "")).toMatchObject({ code: "NO_CONVERSATION" });
+    expect(kill).not.toHaveBeenCalled();
+  });
 });

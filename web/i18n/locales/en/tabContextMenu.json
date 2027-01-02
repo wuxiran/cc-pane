@@ -29,5 +29,12 @@
   "switchLaunchProfileFailed": "Couldn't switch. The original session is unchanged",
   "switchLaunchProfileUnavailable": "This launch profile is gone or cannot run Claude",
   "switchLaunchProfileNoTab": "No open tab on this computer has this session, or it is not a local Claude session",
-  "switchLaunchProfileNoSession": "This session has no conversation to resume yet. Send a message first, then switch"
+  "switchLaunchProfileNoSession": "This session has no conversation to resume yet. Send a message first, then switch",
+  "restartSession": "Restart session",
+  "restartSessionConfirmBody": "This closes the session, then reopens it in place with the current launch profile and resumes the conversation. If the error says the account is unavailable, the same profile will likely fail again; use \"Switch launch profile\" instead. Continue?",
+  "restartSessionDone": "Restarted, resuming the conversation",
+  "restartSessionFailed": "Couldn't restart. The original session is unchanged",
+  "sessionErrorBannerTitle": "This turn ended with an error. The session is idle at its prompt",
+  "sessionErrorBannerHint": "Common causes: account unavailable (403 / needs /login), rate limits, or quota. If the account is unavailable, switch to another launch profile.",
+  "sessionErrorDetail": "Error: {{detail}}"
 }

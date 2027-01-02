@@ -212,6 +212,8 @@ final class WorkspaceHomeTests: XCTestCase {
         XCTAssertEqual(WorkspaceHome.liveSummary([.running, .running, .idle]), "2 在跑")
         XCTAssertEqual(WorkspaceHome.liveSummary([.idle]), "1 空闲")
         XCTAssertEqual(WorkspaceHome.liveSummary([]), "")
+        // 出错的不算「在跑」
+        XCTAssertEqual(WorkspaceHome.liveSummary([.running, .failed]), "1 出错")
     }
 
     // MARK: day groups

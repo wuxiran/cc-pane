@@ -307,7 +307,10 @@ pub use ssh_machine_probe::RemoteCcPanes;
 pub use ssh_machine_service::{SshConnectivityResult, SshMachineService};
 pub use system_stats_service::{DiagnosticProcess, ResourceTreeOptions, SystemStatsService};
 pub use tab_schedule_service::TabScheduleService;
-pub use task_binding_service::{TaskBindingService, TerminalObserver};
+pub use task_binding_service::{
+    LiveSessionState, TaskBindingService, TerminalObserver, TurnOutcome,
+    TOP_LEVEL_RECONCILE_GRACE_SECS,
+};
 pub use task_dispatch_service::{
     dispatch_permission_yolo_mode, resolve_dispatch_cwd, TaskDispatchService,
 };

@@ -42,6 +42,7 @@ pub async fn report(runtime: CollabCtx, mut params: McpReportToLeaderParams) -> 
             return LeaderReportResult::skipped(format!("failed to load worker: {error}"))
         }
     };
+    let explicit_result = params.status.is_some() || params.summary.is_some();
     if let Some(status) = params.status {
         match status.parse::<TaskBindingStatus>() {
             Ok(status) => worker.status = status,
@@ -50,6 +51,20 @@ pub async fn report(runtime: CollabCtx, mut params: McpReportToLeaderParams) -> 
     }
     if let Some(summary) = params.summary {
         worker.completion_summary = Some(summary);
+    }
+    // 没有 parent 的顶层任务：报告发不到任何 leader（投递会以「no parent」跳过），
+    // 状态 / 摘要必须先落库，否则 report_to_leader(status=completed) 之后绑定仍是 running。
+    if worker.parent_id.is_none() && explicit_result {
+        if let Err(error) = runtime.task_binding_service.update(
+            &worker.id,
+            UpdateTaskBindingRequest {
+                status: Some(worker.status.clone()),
+                completion_summary: worker.completion_summary.clone(),
+                ..Default::default()
+            },
+        ) {
+            return LeaderReportResult::skipped(format!("failed to persist report: {error}"));
+        }
     }
     if params.intent == Some(DeliveryIntent::Inform) {
         let text = workflow_tools::worker_report_line(

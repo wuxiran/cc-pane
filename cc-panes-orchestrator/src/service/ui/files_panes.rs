@@ -260,6 +260,7 @@ pub async fn close_tab_in_frontend(ui: &dyn ports::OrchestratorUi, tab_id: Strin
 const SWITCH_PROFILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// 手机「切换运行配置」的前端往返：主窗口结束旧会话、在原标签里用新配置续接，回 JSON 文本。
+/// `launch_profile_id` 为空 = 「重启会话」：沿用当前配置原位重开（0.14.3）。
 /// 只发主窗口：结束会话不能被多个窗口各做一遍。
 pub async fn switch_launch_profile_in_frontend(
     ui: &dyn ports::OrchestratorUi,

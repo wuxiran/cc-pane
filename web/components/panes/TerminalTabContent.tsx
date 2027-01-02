@@ -18,6 +18,7 @@ import { classifyTerminalLaunchPath } from "@/utils";
 import DeviceSessionReconnect from "@/components/devices/DeviceSessionReconnect";
 import AgentChatView, { type TerminalViewMode } from "./AgentChatView";
 import LeaseReadOnlyBanner from "./LeaseReadOnlyBanner";
+import SessionErrorBanner from "./SessionErrorBanner";
 import SplitView from "./SplitView";
 import { BlockedRestorePanel, LaunchErrorPanel, RestoreProgressChip } from "./TerminalLeafPanels";
 import { SessionPointerPanel, useSessionPointers } from "./SessionPointerPanel";
@@ -297,6 +298,19 @@ export default memo(function TerminalTabContent({
           ) : null}
           {leaf.sessionId && leaf.leaseReadOnly ? (
             <LeaseReadOnlyBanner sessionId={leaf.sessionId} />
+          ) : null}
+          {/* 这一轮以 API 错误结束（StopFailure → error）：重启 / 换配置的入口摆在眼前。
+              原位重开只支持本机 Claude 会话（与标签菜单「重启并续接」同一范围）。 */}
+          {leaf.sessionId
+            && !leaf.leaseReadOnly
+            && leafCli?.toLowerCase() === "claude"
+            && !(leaf.ssh ?? tab.ssh)
+            && !(leaf.wsl ?? tab.wsl) ? (
+            <SessionErrorBanner
+              tabId={tab.id}
+              sessionId={leaf.sessionId}
+              currentProfileId={launchProfileIdForLaunch(leaf) ?? launchProfileIdForLaunch(tab)}
+            />
           ) : null}
           {/* 状态栏被关掉时的 Chat 入口兜底（explore gotcha §8.12） */}
           {viewMode === "terminal"

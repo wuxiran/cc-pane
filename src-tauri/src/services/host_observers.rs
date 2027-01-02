@@ -41,7 +41,10 @@ pub(super) fn observe_hook(app: &AppHandle, value: Value) {
             index.inner().learn_transcript_path(path);
         }
     }
-    if let (cc_cli_adapters::CcPaneEvent::TurnEnd, Some(reply)) = (&event, turn.last_reply.clone())
+    if let (
+        cc_cli_adapters::CcPaneEvent::TurnEnd | cc_cli_adapters::CcPaneEvent::Error,
+        Some(reply),
+    ) = (&event, turn.last_reply.clone())
     {
         orch.session_state_machine()
             .note_last_reply(&hook.session_id, reply);

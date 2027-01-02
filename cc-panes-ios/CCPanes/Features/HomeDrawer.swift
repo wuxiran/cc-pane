@@ -227,10 +227,9 @@ struct HomeDrawer: View {
         let source = hub.homeSource(link, cards: link.mirror?.liveCards ?? []).scoped(to: choice.workspace)
         func rank(_ state: HomeSessionState) -> Int {
             switch state {
-            case .approval, .waiting: 0
+            case .approval, .waiting, .failed: 0
             case .running: 1
             case .unread: 2
-            case .failed: 3
             case .idle: 4
             case .offline: 5
             }

@@ -25,7 +25,7 @@ enum HomeSessionState: Equatable, Sendable {
         }
     }
 
-    var needsYou: Bool { self == .approval || self == .waiting }
+    var needsYou: Bool { self == .approval || self == .waiting || self == .failed }
 }
 
 /// 首页的一行（在跑的会话；历史另用 `HomeRecent`）。
@@ -265,6 +265,7 @@ struct SessionHome: Equatable {
                 switch card.phase {
                 case .waiting: card.isAgentChat ? .approval : .waiting
                 case .running: .running
+                case .failed: .failed
                 case .idle, .exited: .idle
                 }
             }()

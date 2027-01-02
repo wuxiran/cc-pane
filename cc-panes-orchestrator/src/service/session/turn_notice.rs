@@ -42,7 +42,7 @@ fn send(state: &AppState, transition: &StateTransition, reply: Option<&str>) {
 }
 
 /// 自报终端状态、且已知会话记录 id 的会话。
-fn transcript_source(state: &AppState, session_id: &str) -> Option<(String, String)> {
+pub(crate) fn transcript_source(state: &AppState, session_id: &str) -> Option<(String, String)> {
     let record = state
         .launch_history_service
         .find_by_pty_session_id(session_id)
@@ -58,7 +58,7 @@ fn transcript_source(state: &AppState, session_id: &str) -> Option<(String, Stri
     Some((record.cli_tool, record.resume_session_id?))
 }
 
-fn read_turn(cli_tool: &str, resume_id: &str) -> HookInfo {
+pub(crate) fn read_turn(cli_tool: &str, resume_id: &str) -> HookInfo {
     let Some(path) = native_transcript_file(cli_tool, resume_id) else {
         return HookInfo::default();
     };
