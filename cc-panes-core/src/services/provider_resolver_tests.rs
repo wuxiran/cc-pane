@@ -224,6 +224,44 @@ fn native_mode_ignores_model_metadata() {
 }
 
 #[test]
+fn native_mode_passes_requested_model_through_to_cli() {
+    let providers = [provider_with_models()];
+    for selection in [
+        LaunchProviderSelection::None,
+        LaunchProviderSelection::Inherit,
+    ] {
+        let plan = resolve_model(selection, None, Some("opus"), None, None, &providers).unwrap();
+        assert_eq!(plan.mode, ProviderMode::Native, "{selection:?}");
+        assert_eq!(plan.model_id.as_deref(), Some("opus"), "{selection:?}");
+        assert_eq!(plan.model_source, ModelSource::Request, "{selection:?}");
+    }
+
+    let plan = resolve_model(
+        LaunchProviderSelection::Inherit,
+        Some(crate::models::provider::SYSTEM_PROVIDER_ID),
+        Some("opus"),
+        None,
+        None,
+        &providers,
+    )
+    .unwrap();
+    assert_eq!(plan.mode, ProviderMode::Native);
+    assert_eq!(plan.model_id.as_deref(), Some("opus"));
+
+    let plan = resolve_model(
+        LaunchProviderSelection::None,
+        None,
+        None,
+        None,
+        None,
+        &providers,
+    )
+    .unwrap();
+    assert_eq!(plan.model_id, None);
+    assert_eq!(plan.model_source, ModelSource::NativeDefault);
+}
+
+#[test]
 fn stale_selected_model_returns_structured_error() {
     let providers = [provider_with_models()];
     let error = resolve_model(
