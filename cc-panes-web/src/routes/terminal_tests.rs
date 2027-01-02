@@ -77,6 +77,7 @@ impl TerminalBackend for MockTerminalBackend {
             resolved_account_id: self.resolved_account_id.lock().unwrap().clone(),
             resolved_provider_id: self.resolved_provider_id.lock().unwrap().clone(),
             issued_resume_id: self.issued_resume_id.lock().unwrap().clone(),
+            launch_warnings: Vec::new(),
         })
     }
 
@@ -1095,6 +1096,7 @@ fn late_cleanup_releases_reused_session_and_kills_fresh_session() {
             resolved_account_id: None,
             resolved_provider_id: None,
             issued_resume_id: None,
+            launch_warnings: Vec::new(),
         },
     )
     .expect("release reused session");
@@ -1114,6 +1116,7 @@ fn late_cleanup_releases_reused_session_and_kills_fresh_session() {
             resolved_account_id: None,
             resolved_provider_id: None,
             issued_resume_id: None,
+            launch_warnings: Vec::new(),
         },
     )
     .expect("kill fresh session");

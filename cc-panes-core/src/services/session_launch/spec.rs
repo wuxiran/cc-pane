@@ -230,12 +230,15 @@ pub struct LaunchOutcome {
     pub notice: Option<String>,
     pub provider_id: Option<String>,
     pub provider_account_id: Option<String>,
+    /// 适配器的非致命启动提示：请求的模型 / 推理强度没有原样生效（降档、冲突、不支持）、
+    /// 这次没注入 MCP 等。启动方据此得知实际跑的不是它要的，不静默回落。
+    pub launch_warnings: Vec<String>,
 }
 
 impl LaunchOutcome {
     /// MCP 回执：带 `launchId`，启动档叫 `profileId`，空的可选字段显式 null。
     pub fn mcp_json(&self) -> String {
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "taskId": self.task_id,
             "sessionId": self.session_id,
             "launchId": self.launch_id,
@@ -247,7 +250,10 @@ impl LaunchOutcome {
             // 实际用的供应商和账号（成对）；dispatch_task 把它们写进派发信封，重派时回到同一对。
             "providerId": self.provider_id,
             "providerAccountId": self.provider_account_id
-        })
-        .to_string()
+        });
+        if !self.launch_warnings.is_empty() {
+            value["launchWarnings"] = serde_json::json!(self.launch_warnings);
+        }
+        value.to_string()
     }
 }

@@ -149,6 +149,8 @@ struct FakeEnv {
     on_step: Option<StepHook>,
     /// 在 create_session 里（阻塞线程上）调用：模拟建会话期间发生的事（S4：租约易主）。
     on_create: Option<CreateHook>,
+    /// 后端报的启动提示（每次 create 都带）。
+    launch_warnings: Mutex<Vec<String>>,
 }
 
 impl FakeEnv {
@@ -165,6 +167,7 @@ impl FakeEnv {
             on_announce: None,
             on_step: None,
             on_create: None,
+            launch_warnings: Mutex::new(Vec::new()),
         }
     }
 
@@ -264,6 +267,7 @@ impl LaunchSessionBackend for FakeEnv {
             resolved_model_id: None,
             resolved_account_id: None,
             resolved_provider_id: None,
+            launch_warnings: self.launch_warnings.lock().unwrap().clone(),
         })
     }
 }
@@ -451,6 +455,31 @@ async fn mcp_launch_goes_through_the_environment_in_order() {
     assert_eq!(
         history.pty_session_id.as_deref(),
         Some(outcome.session_id.as_str())
+    );
+}
+
+/// 后端报的启动提示（请求的模型 / 推理强度没有原样生效等）交回启动方：MCP 回执的
+/// `launchWarnings`；没有提示时回执里不出现这个键。
+#[tokio::test]
+async fn launch_warnings_from_the_backend_reach_the_caller() {
+    let fx = fixture();
+    let env = in_process_env();
+    let outcome = launch(&fx, &env, spec(LaunchSurface::Mcp, &fx.project, "hello"))
+        .await
+        .expect("launch");
+    assert!(outcome.launch_warnings.is_empty());
+    let receipt: serde_json::Value = serde_json::from_str(&outcome.mcp_json()).unwrap();
+    assert!(receipt.get("launchWarnings").is_none());
+
+    *env.launch_warnings.lock().unwrap() = vec!["effort downgraded to high".to_string()];
+    let outcome = launch(&fx, &env, spec(LaunchSurface::Mcp, &fx.project, "again"))
+        .await
+        .expect("launch");
+    assert_eq!(outcome.launch_warnings, vec!["effort downgraded to high"]);
+    let receipt: serde_json::Value = serde_json::from_str(&outcome.mcp_json()).unwrap();
+    assert_eq!(
+        receipt["launchWarnings"],
+        serde_json::json!(["effort downgraded to high"])
     );
 }
 

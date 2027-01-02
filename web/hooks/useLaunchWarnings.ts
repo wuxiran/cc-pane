@@ -39,6 +39,8 @@ export function isResumeTargetMissing(matchedPattern?: string): boolean {
  * - `resumeTranscriptCopied`：Claude 恢复目标的 transcript 在别的配置目录（换过启动器），后端已复制到这次启动会读的目录，resume 能接上原对话。只做提示。
  * - `skillsNotMounted`：CLI 没有按会话的技能参数（Grok 1.0.x 顶层不再认 `--plugin-dir`），只能
  *   把技能链接进启动目录，而这次写不了（启动目录未登记等），本次会话没挂 CC-Panes 技能。
+ * - `launchOptionAdjusted`：请求的模型 / 推理强度没有原样生效（降档、与模型冲突、模型没有档位、
+ *   认不出模型），`message` 说明实际用了什么；同一句也在 dispatch_task 回执的 `launchWarnings` 里。
  */
 export interface LaunchWarningPayload {
   kind: string;
@@ -158,6 +160,15 @@ export function useLaunchWarnings(): void {
                   ns: "panes",
                   cli: payload.cliTool ?? "",
                   defaultValue: "This Grok version can't mount skills per session: CC-Panes skills were not mounted this time ({{cli}}). Launch from a project or workspace root.",
+                }),
+              );
+            } else if (payload.kind === "launchOptionAdjusted") {
+              toastWarn(
+                t("launchOptionAdjusted", {
+                  ns: "panes",
+                  cli: payload.cliTool ?? "",
+                  message: payload.message ?? "",
+                  defaultValue: "Launch option not applied as requested ({{cli}}): {{message}}",
                 }),
               );
             } else if (payload.kind === "nativeCliMissing") {

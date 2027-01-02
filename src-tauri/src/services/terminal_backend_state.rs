@@ -165,6 +165,7 @@ impl TerminalBackendState {
             resolved_model_id: request.model_id.clone(),
             resolved_account_id: request.provider_account_id.clone(),
             resolved_provider_id: request.provider_id.clone(),
+            launch_warnings: Vec::new(),
         }))
     }
 
@@ -196,6 +197,7 @@ impl TerminalBackendState {
                 resolved_model_id: outcome.resolved_model_id,
                 resolved_account_id: outcome.resolved_account_id,
                 resolved_provider_id: outcome.resolved_provider_id,
+                launch_warnings: outcome.launch_warnings,
             }),
             Err(error) if self.kind() != TerminalBackendKind::Daemon => Err(error),
             Err(error) => {
@@ -214,6 +216,7 @@ impl TerminalBackendState {
                     resolved_model_id: outcome.resolved_model_id,
                     resolved_account_id: outcome.resolved_account_id,
                     resolved_provider_id: outcome.resolved_provider_id,
+                    launch_warnings: outcome.launch_warnings,
                 })
             }
         }

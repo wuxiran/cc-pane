@@ -33,11 +33,30 @@ project_hooks、resume、system_prompt、verbose）只在本机运行时生效**
 
 | 模型 | 档位 |
 | --- | --- |
-| Gemini 4 Neon / Hydrogen | low .. xhigh |
+| Gemini 4 Neon / Hydrogen、Gemini Helium | low .. xhigh |
 | Gemini 4 Carbon、Claude Opus / Sonnet 5.5、没选过模型（默认 Carbon） | low .. high |
 | Orchestrator、认不出的模型、设置文件读失败 / 解析失败 | 无（不传 `--effort`） |
 
 extraArgs 里给了 `--model` / `--model=` / `-m` 时按该模型收敛。
+
+### 派发指定模型（0.14.2）
+
+派发 / 启动请求的 `modelId`（`__ccpanesModelId`）原样传 `--model <id>`，`effort` 传 `--effort`，
+都只作用于本次会话（1.5.22 实测不改 `settings.json` 的 `model`）。显式指定了模型时按它校验，不读
+`settings.json`。`agy models` 的 id 多数自带档位后缀（`gemini-4-carbon-medium`），去掉后缀的族名
+（`gemini-4-carbon`）也认。1.5.22 `-p` 实测：
+
+| 组合 | agy |
+| --- | --- |
+| `--model gemini-4-carbon --effort xhigh` | `has no "xhigh" effort` |
+| `--model gemini-4-carbon-medium --effort high` | `conflicts with --effort=high`（同档位可以） |
+| `--model gemini-pro-orchestrator --effort high` | `--effort is not supported` |
+| `--model bogus-model` | `is not recognized as a known model` |
+
+交互模式下这些只在 TUI 里警告并忽略，派发方看不到，所以适配器先按目录校验：超上限降档、后缀
+冲突 / 模型没有档位时不传 `--effort`、认不出的显式模型原样传。每种没有原样生效的情况都推一条
+`launchOptionAdjusted` 启动提示，随创建结果回到 `dispatch_task` / `launch_task` 回执的
+`launchWarnings`（daemon 托管的终端经 `CreateSessionResponse.launchWarnings` 带回）。
 
 请求档位高于模型上限时落到上限（`max` → `xhigh` 或 `high`）。
 

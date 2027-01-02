@@ -138,6 +138,7 @@ impl TaskDispatchService {
                 cwd,
                 permission_mode: clean_optional(request.permission_mode),
                 model_id: clean_optional(request.model_id),
+                effort: clean_optional(request.effort),
                 provider_id: clean_optional(request.provider_id),
                 provider_account_id: clean_optional(request.provider_account_id),
                 provider_selection: clean_optional(request.provider_selection),

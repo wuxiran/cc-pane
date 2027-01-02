@@ -556,6 +556,8 @@ impl McpToolHandler {
             provider_id: None,
             provider_account_id: None,
             model_id: plan.model_id.clone(),
+            // effort 已经写进 adapter_options（见 cursor_adapter_options）
+            effort: None,
             cwd: None,
             permission_mode: None,
             provider_selection: None,

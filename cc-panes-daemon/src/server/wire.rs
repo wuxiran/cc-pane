@@ -135,6 +135,9 @@ pub struct CreateSessionResponse {
     /// 启动时发给 CLI 的对话 id。桌面没开时没人听 control 事件，调用方靠它落库。
     #[serde(default)]
     pub issued_resume_id: Option<String>,
+    /// 适配器的非致命启动提示（请求的模型 / 推理强度没有原样生效等），回给启动方。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_warnings: Vec<String>,
 }
 
 #[derive(Deserialize)]

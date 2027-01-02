@@ -275,6 +275,7 @@ impl TerminalBackend for SlowLaunchTestBackend {
             resolved_account_id: None,
             resolved_provider_id: None,
             issued_resume_id: None,
+            launch_warnings: Vec::new(),
         })
     }
 
@@ -438,6 +439,7 @@ impl SessionCreator for BackendSessionCreator {
                 resolved_model_id: outcome.resolved_model_id,
                 resolved_account_id: outcome.resolved_account_id,
                 resolved_provider_id: outcome.resolved_provider_id,
+                launch_warnings: outcome.launch_warnings,
             },
         )
     }

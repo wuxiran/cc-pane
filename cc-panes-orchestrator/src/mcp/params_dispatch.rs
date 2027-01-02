@@ -19,9 +19,13 @@ pub struct McpLaunchTaskParams {
     /// 供应商账号 ID；resume / fork 省略时沿用源会话的账号
     #[serde(default, rename = "providerAccountId")]
     pub provider_account_id: Option<String>,
-    /// 模型 ID
+    /// 模型 ID（只作用于本次会话，不改 CLI 的全局设置）
     #[serde(rename = "modelId")]
     pub model_id: Option<String>,
+    /// 推理强度 low / medium / high / xhigh / max（只作用于本次会话）。模型或 CLI 做不到时
+    /// 回执的 `launchWarnings` 说明实际用了什么。
+    #[serde(default)]
+    pub effort: Option<String>,
     /// 真实启动目录，省略时使用 projectPath；独立于工作空间配置根。
     pub cwd: Option<String>,
     /// default / bypassPermissions；省略继承 profile，bypass 受 allowMcpYoloProfiles 门控。
@@ -111,6 +115,25 @@ pub struct McpLaunchTaskParams {
     #[serde(skip)]
     #[schemars(skip)]
     pub launch_fence: Option<cc_panes_core::services::session_launch::LaunchFence>,
+}
+
+/// `effort` 参数：空 = 不指定；其余必须是 CLI 通用的五档之一（大小写不敏感），
+/// 不认识的值直接报错，不静默忽略。
+pub fn normalized_effort(effort: Option<&str>) -> std::result::Result<Option<String>, String> {
+    let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let normalized = effort.to_ascii_lowercase();
+    if matches!(
+        normalized.as_str(),
+        "low" | "medium" | "high" | "xhigh" | "max"
+    ) {
+        Ok(Some(normalized))
+    } else {
+        Err(format!(
+            "effort '{effort}' 无效：可选 low / medium / high / xhigh / max"
+        ))
+    }
 }
 
 #[cfg(test)]

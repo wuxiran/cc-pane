@@ -347,6 +347,7 @@ impl TerminalService {
                     distro: resolved_wsl_distro,
                     pi_state_cleanup: managed_wsl_pi_state_cleanup,
                 },
+            launch_warnings,
         } = match (ssh, wsl) {
             (Some(ssh), _) => self.ssh_launch_command(ssh, inputs, &env_vars, &adapter_options)?,
             (None, Some(wsl)) => {
@@ -580,6 +581,9 @@ impl TerminalService {
 
         scope.stage(Some(&session_id), "launch.ready", "ok");
         info!(session_id = %session_id, project = %project_path, launch_claude, "Terminal session created");
-        Ok(create_session_outcome(session_id, false, &provider_plan))
+        Ok(CreateSessionOutcome {
+            launch_warnings,
+            ..create_session_outcome(session_id, false, &provider_plan)
+        })
     }
 }

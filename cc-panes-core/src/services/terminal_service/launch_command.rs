@@ -51,6 +51,9 @@ pub(super) struct LaunchCommand {
     /// 应用内 SSH2 通道要执行的远端命令与带外环境变量；其余情况为空。
     pub(super) ssh_remote_command: Option<(String, Vec<(String, String)>)>,
     pub(super) wsl: WslLaunchOutcome,
+    /// 适配器推的非致命启动提示（`launch_notices`）的文字，随创建结果回给启动方
+    /// （dispatch_task 的 `launchWarnings`）。只有本机启动经适配器。
+    pub(super) launch_warnings: Vec<String>,
 }
 
 /// 只有 WSL 启动才有值。
@@ -481,6 +484,7 @@ impl TerminalService {
             launch_env: None,
             ssh_remote_command: None,
             wsl: outcome,
+            launch_warnings: Vec::new(),
         })
     }
 
@@ -521,6 +525,7 @@ impl TerminalService {
             extra_mcp,
             ..
         } = inputs;
+        let mut launch_warnings = Vec::new();
         let LaunchScope {
             launch_id,
             project_path,
@@ -780,6 +785,7 @@ impl TerminalService {
             scope.stage(Some(session_id), "launch.config.begin", "started");
             let mut result = adapter.build_command(&ctx)?;
             for notice in cc_cli_adapters::launch_notices::take(session_id) {
+                launch_warnings.push(notice.message.clone());
                 warn!(
                     session_id = %session_id,
                     cli_tool = cli_tool.as_id(),
@@ -868,6 +874,7 @@ impl TerminalService {
             args: cmd_args,
             env_remove: cmd_env_remove,
             launch_env,
+            launch_warnings,
             ..Default::default()
         })
     }

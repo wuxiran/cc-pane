@@ -43,6 +43,7 @@ impl McpToolHandler {
         {
             return Err("prompt 不能为空".to_string());
         }
+        crate::mcp::params_dispatch::normalized_effort(launch.effort.as_deref())?;
         Ok(())
     }
 
@@ -136,6 +137,10 @@ impl McpToolHandler {
         // 在写 MCP URL 时附带）。读不到时调用方可能不是 cc-pane 启动的 Claude（外部
         // claude code、REST、测试），此时父信息留空 → 顶层编号。
         let caller_launch_id = caller_launch_id_from_extensions(&extensions);
+        if let Err(error) = crate::mcp::params_dispatch::normalized_effort(params.effort.as_deref())
+        {
+            return format!("错误: {}", error);
+        }
         match desktop_launch_service(&self.state)
             .launch(LaunchSpec::from_mcp(params, caller_launch_id))
             .await

@@ -612,6 +612,7 @@ fn orchestrator_project_profile_rest_response_serializes_effective_profile() {
         notice: None,
         provider_id: None,
         provider_account_id: None,
+        launch_warnings: Vec::new(),
     };
 
     let json = serde_json::to_value(response).expect("serialize launch response");

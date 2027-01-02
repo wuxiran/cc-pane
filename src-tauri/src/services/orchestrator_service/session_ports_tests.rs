@@ -255,6 +255,7 @@ impl SessionCreator for ScriptedCreator {
             resolved_model_id: scripted.resolved_model_id.map(str::to_string),
             resolved_account_id: scripted.resolved_account_id.map(str::to_string),
             resolved_provider_id: scripted.resolved_provider_id.map(str::to_string),
+            launch_warnings: Vec::new(),
         })
     }
 
@@ -342,6 +343,7 @@ async fn created_backend_owns_provenance_and_resolved_provider_falls_back_per_fi
         ResolvedLaunchProvider {
             provider_id: Some("resolved-provider".to_string()),
             account_id: Some("req-account".to_string()),
+            ..Default::default()
         },
         "供应商取后端报的，账号后端没报就退回请求里的"
     );
@@ -413,6 +415,7 @@ async fn reused_session_persists_provenance_without_initial_observation() {
         ResolvedLaunchProvider {
             provider_id: Some("req-provider".to_string()),
             account_id: Some("req-account".to_string()),
+            ..Default::default()
         }
     );
     assert!(
