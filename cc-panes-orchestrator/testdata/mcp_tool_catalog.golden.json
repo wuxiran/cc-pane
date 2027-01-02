@@ -833,6 +833,14 @@
               "null"
             ]
           },
+          "effort": {
+            "default": null,
+            "description": "推理强度 low / medium / high / xhigh / max（只作用于本次会话）。模型或 CLI 做不到时\n回执的 `launchWarnings` 说明实际用了什么。",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "forkSessionId": {
             "description": "要分叉的会话 ID：新会话继承它的完整历史、拿到自己的会话 ID，原会话不受影响。\n可同时传 prompt 作为分支的第一条消息；与 resumeId 互斥。仅 claude / codex，不支持 ssh。",
             "type": [
@@ -855,7 +863,7 @@
             ]
           },
           "modelId": {
-            "description": "模型 ID",
+            "description": "模型 ID（只作用于本次会话，不改 CLI 的全局设置）",
             "type": [
               "string",
               "null"
@@ -5097,6 +5105,14 @@
               "null"
             ]
           },
+          "effort": {
+            "default": null,
+            "description": "推理强度 low / medium / high / xhigh / max（只作用于本次会话）。模型或 CLI 做不到时\n回执的 `launchWarnings` 说明实际用了什么。",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "forkSessionId": {
             "description": "要分叉的会话 ID：新会话继承它的完整历史、拿到自己的会话 ID，原会话不受影响。\n可同时传 prompt 作为分支的第一条消息；与 resumeId 互斥。仅 claude / codex，不支持 ssh。",
             "type": [
@@ -5119,7 +5135,7 @@
             ]
           },
           "modelId": {
-            "description": "模型 ID",
+            "description": "模型 ID（只作用于本次会话，不改 CLI 的全局设置）",
             "type": [
               "string",
               "null"
@@ -5755,6 +5771,14 @@
               "null"
             ]
           },
+          "effort": {
+            "default": null,
+            "description": "推理强度 low / medium / high / xhigh / max（只作用于本次会话）。模型或 CLI 做不到时\n回执的 `launchWarnings` 说明实际用了什么。",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "forkSessionId": {
             "description": "要分叉的会话 ID：新会话继承它的完整历史、拿到自己的会话 ID，原会话不受影响。\n可同时传 prompt 作为分支的第一条消息；与 resumeId 互斥。仅 claude / codex，不支持 ssh。",
             "type": [
@@ -5777,7 +5801,7 @@
             ]
           },
           "modelId": {
-            "description": "模型 ID",
+            "description": "模型 ID（只作用于本次会话，不改 CLI 的全局设置）",
             "type": [
               "string",
               "null"

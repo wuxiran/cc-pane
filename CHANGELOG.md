@@ -11,6 +11,7 @@
 - Phone: tap the top-left button to open the side menu. It has all sessions, schedules, contacts and your workspaces. Tap a workspace and the home list shows only its sessions and projects; the choice is remembered. Workspaces with sessions waiting for you or running are listed first, and you can show only the ones with open sessions.
 - Phone: expand a workspace in the side menu to see its open terminals and Agent Chats and tap one to go straight in. The plus button on each workspace starts a terminal or an Agent Chat there.
 - Phone: the terminal page shows the CLI and launch profile under the title, for example "Claude · work account".
+- `dispatch_task` and `launch_task` take an `effort` (low / medium / high / xhigh / max) next to `modelId`. Both apply to that session only. When the model or CLI can't honour one of them, the reply lists what ran instead under `launchWarnings`, and the desktop shows the same note.
 
 ### Changed
 - Phone: the gear at the bottom left of the side menu opens "Me", which now holds computers, usage limits, file transfer, desktop layouts, on-device models, schedules and settings on one page.
@@ -18,6 +19,7 @@
 
 ### Fixed
 
+- A task dispatched to Antigravity with a model now runs on that model. The model was never passed to `agy`, so the session ran on whatever model was selected in Antigravity. The model and effort are passed as `--model` / `--effort` for that session only, and Antigravity's own settings are not changed. An effort the model doesn't support is lowered to the highest it has, or left out if the model id already fixes one or the model has none, and the dispatcher is told in either case.
 - A task dispatched with a model but without a managed provider now runs on that model. The model was dropped on the way to the launch command, so the CLI started on its own default model instead.
 - A session no longer stays "running" after its context is compacted while idle. The screen updates during compaction were read as work, and nothing set the session back to idle afterwards, so it stayed busy on the phone and in the task view and kept the computer awake.
 

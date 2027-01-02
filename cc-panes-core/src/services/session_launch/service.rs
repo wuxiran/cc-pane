@@ -157,6 +157,7 @@ impl LaunchService {
             notice: rest_launch_history::merge_notice(plan.runtime.notice, degraded_notice),
             provider_id: created.resolved_provider.provider_id,
             provider_account_id: created.resolved_provider.account_id,
+            launch_warnings: created.resolved_provider.launch_warnings,
         })
     }
 

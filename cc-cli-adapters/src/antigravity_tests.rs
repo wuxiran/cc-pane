@@ -115,10 +115,8 @@ fn blank_initial_prompt_is_ignored() {
 }
 
 #[test]
-fn unsupported_inputs_are_ignored() {
+fn unknown_effort_values_are_ignored() {
     let mut ctx = context();
-    ctx.adapter_options
-        .insert("__ccpanesModelId".to_string(), json!("some-model"));
     ctx.adapter_options
         .insert("effort".to_string(), json!("default"));
 
@@ -126,6 +124,54 @@ fn unsupported_inputs_are_ignored() {
 
     assert!(result.args.is_empty());
     assert!(!result.env_inject.keys().any(|key| key != "AGY_CLI_OSC7501"));
+}
+
+/// 派发指定的模型与推理强度只作用于本次会话：`--model` / `--effort`，不读也不改 agy 里选中的模型。
+#[test]
+fn requested_model_and_effort_are_passed_for_this_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = login_provider_with_model(dir.path(), "Gemini 4 Carbon (Medium)");
+    let settings = dir.path().join("antigravity-cli").join("settings.json");
+    let before = std::fs::read_to_string(&settings).unwrap();
+    let mut ctx = effort_ctx(provider, "xhigh");
+    ctx.session_id = "agy-model-session".to_string();
+    ctx.adapter_options
+        .insert("__ccpanesModelId".to_string(), json!("gemini-4-neon"));
+
+    let args = AntigravityAdapter::new().build_command(&ctx).unwrap().args;
+
+    assert!(
+        args.windows(4)
+            .any(|w| w == ["--model", "gemini-4-neon", "--effort", "xhigh"]),
+        "{args:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), before);
+    assert!(crate::launch_notices::take("agy-model-session").is_empty());
+}
+
+/// 做不到的推理强度不静默丢：推一条 launchOptionAdjusted 启动提示。
+#[test]
+fn adjusted_effort_is_reported_as_a_launch_notice() {
+    let mut ctx = context();
+    ctx.session_id = "agy-effort-conflict".to_string();
+    ctx.adapter_options.insert(
+        "__ccpanesModelId".to_string(),
+        json!("gemini-4-carbon-medium"),
+    );
+    ctx.adapter_options
+        .insert("effort".to_string(), json!("high"));
+
+    let args = AntigravityAdapter::new().build_command(&ctx).unwrap().args;
+
+    assert_eq!(args, vec!["--model", "gemini-4-carbon-medium"]);
+    let notices = crate::launch_notices::take("agy-effort-conflict");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0].kind,
+        crate::launch_notices::LAUNCH_OPTION_ADJUSTED
+    );
+    assert_eq!(notices[0].reason, "effortConflictsWithModel");
+    assert!(notices[0].message.contains("gemini-4-carbon-medium"));
 }
 
 #[test]
@@ -367,15 +413,22 @@ fn effort_clamps_to_a_model_given_in_extra_args() {
     let dir = tempfile::tempdir().unwrap();
     let provider = login_provider_with_model(dir.path(), "Gemini 4 Carbon (Medium)");
     for extra in [
-        json!(["--model", "gemini-4-neon-high"]),
-        json!(["--model=gemini-4-neon-high"]),
-        json!(["-m", "gemini-4-neon-high"]),
+        json!(["--model", "gemini-4-neon"]),
+        json!(["--model=gemini-4-neon"]),
+        json!(["-m", "gemini-4-neon"]),
     ] {
         let mut ctx = effort_ctx(provider.clone(), "max");
         ctx.adapter_options
             .insert("extraArgs".to_string(), extra.clone());
         assert_eq!(effort_args(&ctx), vec!["--effort", "xhigh"], "{extra}");
     }
+    // 模型 id 自带别的档位：agy 报 conflicts，不传 --effort
+    let mut ctx = effort_ctx(provider.clone(), "max");
+    ctx.adapter_options.insert(
+        "extraArgs".to_string(),
+        json!(["--model", "gemini-4-neon-high"]),
+    );
+    assert!(effort_args(&ctx).is_empty());
     let mut ctx = effort_ctx(provider, "high");
     ctx.adapter_options.insert(
         "extraArgs".to_string(),

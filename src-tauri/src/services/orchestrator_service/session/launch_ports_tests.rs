@@ -32,6 +32,7 @@ impl SessionCreator for RecordingCreator {
             resolved_model_id: None,
             resolved_account_id: None,
             resolved_provider_id: None,
+            launch_warnings: Vec::new(),
         })
     }
 

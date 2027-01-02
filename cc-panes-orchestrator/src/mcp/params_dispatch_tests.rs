@@ -76,3 +76,50 @@ fn wire_names_are_camel_case_only_without_snake_case_aliases() {
     assert!(params.provider_account_id.is_none());
     assert!(params.parent_binding_id.is_none());
 }
+
+#[test]
+fn effort_is_validated_and_normalized() {
+    assert_eq!(normalized_effort(None), Ok(None));
+    assert_eq!(normalized_effort(Some("  ")), Ok(None));
+    assert_eq!(
+        normalized_effort(Some(" XHigh ")),
+        Ok(Some("xhigh".to_string()))
+    );
+    let error = normalized_effort(Some("turbo")).unwrap_err();
+    assert!(
+        error.contains("turbo") && error.contains("xhigh"),
+        "{error}"
+    );
+}
+
+/// 派发的 modelId 与 effort 各自独立：effort 落到 adapter option `effort`（请求覆盖启动档），
+/// modelId 仍走 spec.model_id → provider resolver → `__ccpanesModelId`。
+#[test]
+fn dispatch_effort_becomes_a_session_adapter_option() {
+    use crate::launch_spec::DesktopLaunchSpec;
+    use cc_panes_core::services::session_launch::spec::LaunchSpec;
+
+    let params = parse(serde_json::json!({
+        "projectPath": "/p",
+        "prompt": "go",
+        "cliTool": "antigravity",
+        "modelId": "gemini-4-neon",
+        "effort": "High",
+    }))
+    .unwrap();
+    assert_eq!(params.effort.as_deref(), Some("High"));
+    let spec = LaunchSpec::from_mcp(params, None);
+    assert_eq!(spec.model_id.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(
+        spec.adapter_options
+            .as_ref()
+            .and_then(|options| options.get("effort")),
+        Some(&serde_json::json!("high"))
+    );
+
+    let spec = LaunchSpec::from_mcp(
+        parse(serde_json::json!({ "projectPath": "/p", "prompt": "go" })).unwrap(),
+        None,
+    );
+    assert!(spec.adapter_options.is_none());
+}

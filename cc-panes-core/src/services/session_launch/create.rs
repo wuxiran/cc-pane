@@ -189,10 +189,14 @@ pub async fn launch_session_fenced(
 /// 一次启动实际用的供应商和账号。两者是一对：账号 id 只在它所属的供应商里有意义
 /// （各家都有个叫 `default` 的密钥账号），落库 / 恢复 / 重派都必须成对带着。
 /// 后端没报（旧 daemon、原生启动）时各自退回请求里点名的值。
+///
+/// 顺带捎上后端报的非致命启动提示（请求的模型 / 推理强度没有原样生效等），启动管线把它们
+/// 交回启动方（`launchWarnings`）；不参与落库 / 恢复。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedLaunchProvider {
     pub provider_id: Option<String>,
     pub account_id: Option<String>,
+    pub launch_warnings: Vec<String>,
 }
 
 /// 所有 orchestrator 侧的会话创建都汇到这里（launch_task 两次创建路径 + runner），
@@ -226,6 +230,7 @@ pub async fn create_session_with_deadline(
                     ResolvedLaunchProvider {
                         provider_id: created.resolved_provider_id,
                         account_id: created.resolved_account_id,
+                        launch_warnings: created.launch_warnings,
                     },
                 )
             })
@@ -246,6 +251,7 @@ pub async fn create_session_with_deadline(
                 account_id: resolved
                     .account_id
                     .or_else(|| observation_request.provider_account_id.clone()),
+                launch_warnings: resolved.launch_warnings,
             };
             observation_request.provider_id = resolved_provider.provider_id.clone();
             observation_request.provider_account_id = resolved_provider.account_id.clone();

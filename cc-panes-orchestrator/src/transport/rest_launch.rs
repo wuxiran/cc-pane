@@ -57,6 +57,9 @@ pub struct LaunchTaskResponse {
     pub provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_account_id: Option<String>,
+    /// 非致命启动提示：请求的模型 / 推理强度没有原样生效等（见 `LaunchOutcome`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_warnings: Vec<String>,
 }
 
 /// 项目信息

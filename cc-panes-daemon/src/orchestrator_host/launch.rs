@@ -222,6 +222,7 @@ impl LaunchSessionBackend for DaemonSessionBackend {
             resolved_model_id: outcome.resolved_model_id,
             resolved_account_id: outcome.resolved_account_id,
             resolved_provider_id: outcome.resolved_provider_id,
+            launch_warnings: outcome.launch_warnings,
         })
     }
 }

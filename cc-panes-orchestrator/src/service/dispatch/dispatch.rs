@@ -238,6 +238,7 @@ impl McpToolHandler {
             cwd: launch.cwd.clone(),
             permission_mode: launch.permission_mode.clone(),
             model_id: launch.model_id.clone(),
+            effort: launch.effort.clone(),
             provider_id: launch.provider_id.clone(),
             provider_account_id: launch.provider_account_id.clone(),
             provider_selection: launch.provider_selection.clone(),
@@ -694,6 +695,10 @@ impl McpToolHandler {
         });
         if let Some(error) = persistence_warning {
             response["persistenceWarning"] = serde_json::Value::String(error);
+        }
+        // 请求的模型 / 推理强度没有原样生效等：交回派发方，不静默回落
+        if !launch_response.launch_warnings.is_empty() {
+            response["launchWarnings"] = serde_json::json!(launch_response.launch_warnings);
         }
         response.to_string()
     }

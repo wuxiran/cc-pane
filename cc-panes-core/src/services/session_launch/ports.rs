@@ -107,6 +107,8 @@ pub struct CreatedTerminalSession {
     pub resolved_account_id: Option<String>,
     /// 实际用的供应商，和 `resolved_account_id` 成对；原生启动为 None。
     pub resolved_provider_id: Option<String>,
+    /// 适配器的非致命启动提示（见 `CreateSessionOutcome::launch_warnings`）。
+    pub launch_warnings: Vec<String>,
 }
 
 /// `run_launch_history_backfill` 除 `AppHandle` / `LaunchHistoryService` 以外的参数。

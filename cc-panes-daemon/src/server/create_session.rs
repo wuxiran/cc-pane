@@ -388,6 +388,7 @@ pub(super) async fn create_session(
                     resolved_account_id: None,
                     resolved_provider_id: None,
                     issued_resume_id: None,
+                    launch_warnings: Vec::new(),
                 }),
             ));
         }
@@ -439,6 +440,7 @@ pub(super) async fn create_session(
     let resolved_model_id = outcome.resolved_model_id;
     let resolved_account_id = outcome.resolved_account_id;
     let resolved_provider_id = outcome.resolved_provider_id;
+    let launch_warnings = outcome.launch_warnings;
     let issued_resume_id = config.ws_emitter().issued_resume_id(&session_id);
     Ok((
         StatusCode::CREATED,
@@ -449,6 +451,7 @@ pub(super) async fn create_session(
             resolved_account_id,
             resolved_provider_id,
             issued_resume_id,
+            launch_warnings,
         }),
     ))
 }

@@ -86,6 +86,9 @@ pub struct TaskDispatchEnvelope {
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// Reasoning effort requested for this dispatch (session-only, like `model_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,6 +154,7 @@ pub struct TaskDispatchRequest {
     pub cwd: Option<String>,
     pub permission_mode: Option<String>,
     pub model_id: Option<String>,
+    pub effort: Option<String>,
     pub provider_id: Option<String>,
     pub provider_account_id: Option<String>,
     pub provider_selection: Option<String>,

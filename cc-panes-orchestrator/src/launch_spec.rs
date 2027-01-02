@@ -51,6 +51,16 @@ impl DesktopLaunchSpec for LaunchSpec {
     /// 父字段、结果 schema、绑定元数据、继承归属与派发来源只给持久化派发用，
     /// 走到这里时已由 `launch_task` / `run_durable_dispatch` 处理掉。
     fn from_mcp(params: McpLaunchTaskParams, caller_launch_id: Option<String>) -> Self {
+        // 派发指定的推理强度走 adapter option `effort`（同启动档的键，请求覆盖启动档），
+        // 只作用于这一次会话。无效值已在入口报错。
+        let mut adapter_options = params.adapter_options;
+        if let Ok(Some(effort)) =
+            crate::mcp::params_dispatch::normalized_effort(params.effort.as_deref())
+        {
+            adapter_options
+                .get_or_insert_with(Default::default)
+                .insert("effort".to_string(), serde_json::Value::String(effort));
+        }
         Self {
             surface: LaunchSurface::Mcp,
             project_path: params.project_path,
@@ -74,7 +84,7 @@ impl DesktopLaunchSpec for LaunchSpec {
             workspace_path: None,
             fork_session_id: params.fork_session_id,
             allow_resume_with_prompt: params.allow_resume_with_prompt,
-            adapter_options: params.adapter_options,
+            adapter_options,
             dispatch_binding_id: params.dispatch_binding_id,
             dispatch_task_id: params.dispatch_task_id,
             caller_launch_id,
@@ -101,6 +111,7 @@ impl RestLaunchOutcome for LaunchOutcome {
             notice: self.notice,
             provider_id: self.provider_id,
             provider_account_id: self.provider_account_id,
+            launch_warnings: self.launch_warnings,
         }
     }
 }

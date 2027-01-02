@@ -33,18 +33,14 @@
 //! 多目录（workspace）：工作空间启动时 cwd 是工作空间根，项目路径经 `--add-dir` 加进工作区
 //! （与 Claude 同口径；1.5.22 实测 `--add-dir` 可重复，hook 输入的 `workspacePaths` 列出全部目录）。
 //!
-//! 推理强度（`--effort low|medium|high|xhigh|max`）：档位**按模型而定**，传了当前模型没有的档位
-//! agy 直接退出（1.5.22 实测 `--effort xhigh` + Gemini 4 Carbon →
-//! `gemini-4-carbon has no "xhigh" effort (available: low, medium, high)`，exit 1）。
-//! `--effort` 不带 `--model` 时作用于用户在 agy 里选中的模型（CHANGELOG），选中的模型记在
-//! `<gemini 目录>/antigravity-cli/settings.json` 的 `model`（显示名，如 `Gemini 4 Carbon (Medium)`）。
-//! 按 `agy models`（2026-12）的目录把请求档位**向下收敛**到该模型支持的最高档：
-//! Neon / Hydrogen 有 low..xhigh；Carbon、Claude Opus / Sonnet 有 low..high；Orchestrator 没有档位
-//! （不传）。没选过模型（设置文件不存在）按默认模型 Carbon 收敛；认不出的模型、设置文件读失败 /
-//! 解析失败都不传（`-p` 下传错档位直接退出）。extraArgs 里给了 `--model` / `-m` 时按它收敛。
+//! 模型与推理强度（`--model <id>` / `--effort low|medium|high|xhigh|max`）：都只作用于本次会话，
+//! 不改 `<gemini 目录>/antigravity-cli/settings.json`。请求的 modelId（`__ccpanesModelId`）原样传
+//! `--model`；档位**按模型而定**，规则与实测见 [`crate::antigravity_model`]：显式模型按它自己校验，
+//! 没指定模型时按用户在 agy 里选中的模型（设置文件的 `model`，显示名）收敛，没选过按默认模型
+//! Carbon。降档、与模型 id 的档位后缀冲突、模型没有档位、认不出模型都推成
+//! `launchOptionAdjusted` 启动提示（交互模式下 agy 自己只在 TUI 里警告并忽略，派发方看不到）。
 //!
 //! 仍然不接：
-//! - `--model`：模型 id 来自 agy 自己的目录（`agy models`），透传不受支持的值可能让启动直接失败。
 //! - 会话历史索引（`<gemini 目录>/antigravity-cli/conversations/<uuid>.db`）。
 //!
 //! 系统提示词：agy 没有 `--append-system-prompt` 类 flag，改由 staging 里的 SessionStart hook
@@ -60,6 +56,11 @@
 //! - ACP：agy 原生提供 `agy acp`，已在「对 agent 说」引擎表登记（src-tauri
 //!   acp_chat_commands.rs），与本适配器的终端启动面无关。
 
+#[cfg(test)]
+pub(crate) use crate::antigravity_model::antigravity_effort_for_model;
+use crate::antigravity_model::{
+    antigravity_model_selection, effort_level_index, model_from_extra_args,
+};
 use crate::descriptor::{
     AcpDescriptor, AcpProgram, CliDescriptor, EndpointPreference, HomeDescriptor,
     InstallDescriptor, InstallMethod, ProviderEnvDescriptor, SCRIPT, UNIX, WINDOWS,
@@ -151,48 +152,8 @@ fn explicit_launch_cwd(ctx: &CliAdapterContext) -> Option<&str> {
 
 /// 推理强度 flag（`agy --help`：`--effort low|medium|high|xhigh|max`，档位按模型而定）。
 pub const ANTIGRAVITY_EFFORT_FLAG: &str = "--effort";
-
-/// 从低到高的全部档位（`agy --help` 的枚举顺序）。
-const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-
-/// 某个模型支持的档位上限（含）在 [`EFFORT_LEVELS`] 里的下标；None = 不传 `--effort`。
-///
-/// `model` 为 None 表示没有选过模型（agy 用默认模型 Carbon）。依据 `agy models`（1.5.22，
-/// 2026-12）：`gemini-4-neon-*` / `gemini-4-hydrogen-*` 有 low..xhigh，`gemini-4-carbon-*`、
-/// `claude-opus-5-5-*`、`claude-sonnet-5-5-*` 有 low..high，`gemini-pro-orchestrator*` 没有档位
-/// 变体。**认不出的模型不传**：`-p` 下传了模型没有的档位 agy 直接退出（审阅 #4）。
-fn effort_ceiling_for_model(model: Option<&str>) -> Option<usize> {
-    let Some(model) = model else {
-        return Some(2);
-    };
-    let model = model.to_ascii_lowercase();
-    if model.contains("orchestrator") {
-        None
-    } else if model.contains("neon") || model.contains("hydrogen") {
-        Some(3)
-    } else if model.contains("carbon")
-        || (model.contains("claude") && (model.contains("opus") || model.contains("sonnet")))
-    {
-        Some(2)
-    } else {
-        None
-    }
-}
-
-/// 请求档位收敛到模型支持的最高档：`xhigh` / `max` 在只有 low..high 的模型上落成 `high`；
-/// 模型没有档位（Orchestrator）、认不出或请求无效时返回 None（不传 `--effort`）。
-/// `model` 为 None = 没选过模型（agy 默认 Carbon）。
-pub fn antigravity_effort_for_model(requested: &str, model: Option<&str>) -> Option<&'static str> {
-    let requested = effort_level_index(requested)?;
-    let ceiling = effort_ceiling_for_model(model)?;
-    Some(EFFORT_LEVELS[requested.min(ceiling)])
-}
-
-fn effort_level_index(requested: &str) -> Option<usize> {
-    EFFORT_LEVELS
-        .iter()
-        .position(|level| level.eq_ignore_ascii_case(requested.trim()))
-}
+/// 本次会话的模型（`agy --help`："Model for the current CLI session"，不改用户设置）。
+pub const ANTIGRAVITY_MODEL_FLAG: &str = "--model";
 
 /// 用户在 agy 里选中的模型（`<gemini 目录>/antigravity-cli/settings.json` 的 `model`）。
 /// - `Ok(None)`：文件不存在或没有 `model` 键（agy 用默认模型）；
@@ -253,32 +214,17 @@ fn launch_dir_trusted(ctx: &CliAdapterContext) -> bool {
         })
 }
 
-/// extraArgs 里给的模型（`--model X` / `--model=X` / `-m X` / `-m=X`，后出现的胜出）：
-/// agy 以命令行为准，收敛档位要按它算。
-fn model_from_extra_args(args: &[String]) -> Option<String> {
-    let mut model = None;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--model" || arg == "-m" {
-            if let Some(value) = iter.next() {
-                model = Some(value.clone());
-            }
-        } else if let Some(value) = arg
-            .strip_prefix("--model=")
-            .or_else(|| arg.strip_prefix("-m="))
-        {
-            model = Some(value.to_string());
-        }
-    }
-    model.filter(|model| !model.trim().is_empty())
-}
-
-/// 本机启动要按哪个模型收敛推理强度。没请求有效档位、或 extraArgs 已经给了模型时不读设置文件。
+/// 本机启动要按哪个模型收敛推理强度。没请求有效档位、或已经显式指定了模型（modelId /
+/// extraArgs）时不读设置文件：显式模型按它自己校验。
 fn selected_model_for_launch(ctx: &CliAdapterContext) -> SelectedModel {
     let requested = crate::effort_from_options(&ctx.adapter_options);
-    if requested.as_deref().and_then(effort_level_index).is_none()
-        || model_from_extra_args(&extra_args_from_options(&ctx.adapter_options)).is_some()
-    {
+    let explicit_model = ctx
+        .adapter_options
+        .get(crate::MODEL_ID_OPTION)
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|model| !model.trim().is_empty())
+        || model_from_extra_args(&extra_args_from_options(&ctx.adapter_options)).is_some();
+    if requested.as_deref().and_then(effort_level_index).is_none() || explicit_model {
         return SelectedModel::Unknown;
     }
     match selected_model(ctx.provider.as_ref()) {
@@ -295,16 +241,26 @@ fn selected_model_for_launch(ctx: &CliAdapterContext) -> SelectedModel {
     }
 }
 
-/// 要传的 `--effort` 档位；None = 不传（没请求，或模型没有 / 认不出档位）。
-fn effort_for_launch(input: &LaunchArgsInput<'_>, extra_args: &[String]) -> Option<&'static str> {
-    let requested = crate::effort_from_options(input.adapter_options)?;
-    let from_args = model_from_extra_args(extra_args);
-    let model = match (&from_args, &input.selected_model) {
-        (Some(model), _) | (None, SelectedModel::Named(model)) => Some(model.as_str()),
-        (None, SelectedModel::CliDefault) => None,
-        (None, SelectedModel::Unknown) => return None,
-    };
-    antigravity_effort_for_model(&requested, model)
+/// 请求了、但没有原样生效的模型 / 推理强度推成启动提示：前端弹提示，派发方在
+/// dispatch_task 的 `launchWarnings` 里拿到（不静默换成别的模型 / 档位）。
+fn push_model_notices(ctx: &CliAdapterContext, input: &LaunchArgsInput<'_>) {
+    let extra_args = extra_args_from_options(input.adapter_options);
+    for warning in antigravity_model_selection(input, &extra_args).warnings {
+        tracing::warn!(
+            session_id = %ctx.session_id,
+            reason = warning.reason,
+            "antigravity: {}",
+            warning.message
+        );
+        crate::launch_notices::push(
+            &ctx.session_id,
+            crate::launch_notices::LaunchNotice {
+                kind: crate::launch_notices::LAUNCH_OPTION_ADJUSTED,
+                reason: warning.reason,
+                message: format!("Antigravity：{}", warning.message),
+            },
+        );
+    }
 }
 
 /// 详细输出：agy 的 `Verbosity` 设置（`low` / `medium` / `high`，默认 `medium`；`high` 显示每个
@@ -574,6 +530,7 @@ impl AntigravityAdapter {
             .collect();
         input.selected_model = selected_model_for_launch(ctx);
         let args = build_launch_args(self, &ctx.session_id, &input)?.args;
+        push_model_notices(ctx, &input);
 
         // MCP：agy 只读全局 `<gemini 目录>/config/mcp_config.json`（见模块头与 antigravity_mcp）。
         let mcp = crate::antigravity_mcp::sync_for_launch(ctx);
@@ -720,8 +677,7 @@ impl CliToolAdapter for AntigravityAdapter {
     /// staging 与设置读取都在宿主侧（docs/122「运行时」），WSL / SSH 上报为已丢弃。
     fn launch_args(&self, input: &LaunchArgsInput<'_>) -> Result<LaunchArgs> {
         let local = input.runtime == LaunchRuntime::Local;
-        // model 有意不消费：透传不受支持的值可能让启动直接失败（见模块头）
-        let mut unsupported = vec![LaunchOption::Model, LaunchOption::MaxTurns];
+        let mut unsupported = vec![LaunchOption::MaxTurns];
         if !local {
             unsupported.extend([
                 LaunchOption::SystemPrompt,
@@ -750,9 +706,16 @@ impl CliToolAdapter for AntigravityAdapter {
             args.push(ANTIGRAVITY_YOLO_FLAG.to_string());
         }
         let extra_args = extra_args_from_options(input.adapter_options);
-        match effort_for_launch(input, &extra_args).filter(|_| local) {
+        // 模型与推理强度只作用于本次会话（见 antigravity_model）；做不到的由 build_command
+        // 推成启动提示，这里只记 dropped。
+        let selection = antigravity_model_selection(input, &extra_args);
+        if let Some(model) = &selection.model {
+            push_flag(&mut args, ANTIGRAVITY_MODEL_FLAG, model.as_str());
+        }
+        match selection.effort {
             Some(level) => push_flag(&mut args, ANTIGRAVITY_EFFORT_FLAG, level),
-            None => unsupported.push(LaunchOption::Effort),
+            None if !selection.effort_applied => unsupported.push(LaunchOption::Effort),
+            None => {}
         }
         // 多目录：工作空间启动时 cwd 是工作空间根，项目路径加进工作区（同 Claude）。
         if let Some(project_dir) = workspace_project_dir(input).filter(|_| local) {

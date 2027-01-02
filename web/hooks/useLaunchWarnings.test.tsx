@@ -166,6 +166,23 @@ describe("useLaunchWarnings", () => {
     });
   });
 
+  it("launchOptionAdjusted 把后端说明原样带进提示", async () => {
+    const { handler } = await mount();
+    handler({
+      payload: {
+        kind: "launchOptionAdjusted",
+        reason: "effortDowngraded",
+        cliTool: "antigravity",
+        message: "Antigravity：推理强度 max 已降为 high",
+      },
+    });
+    expect(toastWarn).toHaveBeenCalledTimes(1);
+    const msg = vi.mocked(toastWarn).mock.calls[0][0] as string;
+    expect(msg).toContain("launchOptionAdjusted");
+    expect(msg).toContain("antigravity");
+    expect(msg).toContain("推理强度 max 已降为 high");
+  });
+
   it("其他 kind 不触发 toast", async () => {
     const { handler } = await mount();
     handler({ payload: { kind: "somethingElse" } });

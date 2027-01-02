@@ -7,7 +7,7 @@ fn failed_binding() -> TaskBinding {
         "prompt":"original task", "metadata":{"dispatchEnvelope":{
             "version":1,"taskId":"old-task","bindingId":"failed","mode":"prompt","resolvedCliTool":"codex",
             "projectPath":"/repo","workspaceName":"workspace","profileId":"profile","runtimeKind":"wsl",
-            "cwd":"/repo/subdir","permissionMode":"default","modelId":"chosen-model",
+            "cwd":"/repo/subdir","permissionMode":"default","modelId":"chosen-model","effort":"xhigh",
             "providerId":"provider","providerAccountId":"work","providerSelection":"explicit",
             "parentBindingId":"leader","parentSessionId":"old-parent-pty",
             "mcp":{"supported":true,"canControlOrchestration":true,"canReportResult":true}
@@ -23,6 +23,7 @@ fn retry_retains_configuration_and_gets_fresh_dispatch_ids() {
     assert_eq!(retry.profile_id.as_deref(), Some("profile"));
     assert_eq!(retry.cwd.as_deref(), Some("/repo/subdir"));
     assert_eq!(retry.model_id.as_deref(), Some("chosen-model"));
+    assert_eq!(retry.effort.as_deref(), Some("xhigh"));
     assert_eq!(retry.permission_mode.as_deref(), Some("default"));
     assert_eq!(retry.provider_id.as_deref(), Some("provider"));
     assert_eq!(retry.provider_account_id.as_deref(), Some("work"));

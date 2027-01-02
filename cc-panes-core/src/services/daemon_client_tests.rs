@@ -1100,6 +1100,30 @@ fn create_session_parses_resolved_account_and_tolerates_older_daemons() {
     assert_eq!(current.resolved_provider_id.as_deref(), Some("provider-a"));
 }
 
+/// daemon 托管的终端：适配器的启动提示（请求的模型 / 推理强度没有原样生效等）随创建结果回来。
+#[test]
+fn create_session_carries_launch_warnings_and_tolerates_older_daemons() {
+    let request = test_create_request();
+    let response = http_json_response("201 Created", r#"{"sessionId":"legacy"}"#);
+    let (addr, _) = spawn_response_server(response);
+    let legacy = TerminalDaemonClient::new(addr.to_string(), "secret")
+        .with_timeout(Duration::from_secs(1))
+        .create_session_with_outcome(request.clone())
+        .expect("legacy response");
+    assert!(legacy.launch_warnings.is_empty());
+
+    let response = http_json_response(
+        "201 Created",
+        r#"{"sessionId":"current","launchWarnings":["effort downgraded"]}"#,
+    );
+    let (addr, _) = spawn_response_server(response);
+    let current = TerminalDaemonClient::new(addr.to_string(), "secret")
+        .with_timeout(Duration::from_secs(1))
+        .create_session_with_outcome(request)
+        .expect("current response");
+    assert_eq!(current.launch_warnings, vec!["effort downgraded"]);
+}
+
 #[test]
 fn create_session_survives_slow_daemon_response() {
     let response = http_json_response("201 Created", r#"{"sessionId":"session-slow"}"#);

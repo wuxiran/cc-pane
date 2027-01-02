@@ -75,6 +75,9 @@ pub struct CreateSessionOutcome {
     pub resolved_provider_id: Option<String>,
     /// 启动时发给 CLI 的对话 id（`claude --session-id`）；续接、不支持发号或后端不知道时为 None。
     pub issued_resume_id: Option<String>,
+    /// 适配器的非致命启动提示（请求的模型 / 推理强度没有原样生效、这次没注入 MCP 等），
+    /// 原样回给启动方；旧 daemon 不回时为空。
+    pub launch_warnings: Vec<String>,
 }
 
 fn current_epoch_millis() -> u64 {
@@ -110,6 +113,7 @@ pub trait TerminalBackend: Send + Sync {
             resolved_account_id: None,
             resolved_provider_id: None,
             issued_resume_id: None,
+            launch_warnings: Vec::new(),
         })
     }
     fn create_session_published(

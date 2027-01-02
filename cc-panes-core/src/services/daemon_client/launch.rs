@@ -38,6 +38,9 @@ struct CreateSessionResponse {
     /// 旧 daemon 不回 → None（对话 id 只能等 CLI hook 报上来）。
     #[serde(default)]
     issued_resume_id: Option<String>,
+    /// 旧 daemon 不回 → 空。
+    #[serde(default)]
+    launch_warnings: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +84,7 @@ impl TerminalDaemonClient {
             resolved_account_id: parsed.resolved_account_id,
             resolved_provider_id: parsed.resolved_provider_id,
             issued_resume_id: parsed.issued_resume_id,
+            launch_warnings: parsed.launch_warnings,
         })
     }
 

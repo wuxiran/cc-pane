@@ -15,6 +15,7 @@ pub use session_fork::{
 mod antigravity;
 pub mod antigravity_hooks;
 pub mod antigravity_mcp;
+mod antigravity_model;
 mod atomic_file;
 mod claude;
 pub mod claude_rate_limits;
@@ -66,6 +67,10 @@ pub use antigravity::{
     ANTIGRAVITY_EXECUTABLE, ANTIGRAVITY_GEMINI_DIR_FLAG, ANTIGRAVITY_INITIAL_PROMPT_FLAG,
     ANTIGRAVITY_LAUNCH_CWD_ENV, ANTIGRAVITY_RESUME_FLAG, ANTIGRAVITY_SETTINGS_FLAG,
     ANTIGRAVITY_YOLO_FLAG,
+};
+pub use antigravity_model::{
+    antigravity_effort_for_model, antigravity_model_selection, AntigravityModelSelection,
+    LaunchOptionWarning,
 };
 pub use claude::{ClaudeAdapter, CLAUDE_ACP_PACKAGE};
 pub use codex::CodexAdapter;
