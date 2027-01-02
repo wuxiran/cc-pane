@@ -108,12 +108,19 @@ pub fn resolve_provider_plan(
     let requested = normalize_id(input.requested_provider_id);
     let profile = normalize_id(input.profile_provider_id);
     let workspace = normalize_id(input.workspace_provider_id);
+    // 原生模式（不托管 Provider）下，请求里点名的模型原样交给 CLI（`--model` 等），
+    // 不能丢：派工指定了模型却跑成 CLI 默认模型，是实打实的错配。没有 Provider 模型表
+    // 可校验，由 CLI 自己认模型名。请求同时点名了某个托管 Provider 时，这个模型 id
+    // 属于那个 Provider 的模型表（可能是网关专用名），原生启动时不透传。
+    let native_model = normalize_id(input.requested_model_id).filter(|_| {
+        requested.is_none() || requested == Some(crate::models::provider::SYSTEM_PROVIDER_ID)
+    });
 
     if selection == LaunchProviderSelection::None {
-        return Ok(native_plan());
+        return Ok(native_plan(native_model));
     }
     if requested == Some(crate::models::provider::SYSTEM_PROVIDER_ID) {
-        return Ok(native_plan());
+        return Ok(native_plan(native_model));
     }
 
     if input.cli_tool == CliTool::None {
@@ -125,7 +132,7 @@ pub fn resolve_provider_plan(
                 requested,
             ));
         }
-        return Ok(native_plan());
+        return Ok(native_plan(None));
     }
 
     let selected = match selection {
@@ -158,19 +165,12 @@ pub fn resolve_provider_plan(
 
     let Some((provider_id, source)) = selected else {
         return Ok(ResolvedProviderPlan {
-            mode: ProviderMode::Native,
             selection,
-            source: ProviderSource::Native,
-            provider: None,
-            account_id: None,
-            model_id: None,
-            model_label: None,
-            model_default_effort: None,
-            model_source: ModelSource::NativeDefault,
+            ..native_plan(native_model)
         });
     };
     if provider_id == crate::models::provider::SYSTEM_PROVIDER_ID {
-        return Ok(native_plan());
+        return Ok(native_plan(native_model));
     }
 
     let provider = providers
@@ -547,17 +547,21 @@ fn normalize_id(id: Option<&str>) -> Option<&str> {
     id.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn native_plan() -> ResolvedProviderPlan {
+fn native_plan(model_id: Option<&str>) -> ResolvedProviderPlan {
     ResolvedProviderPlan {
         mode: ProviderMode::Native,
         selection: LaunchProviderSelection::None,
         source: ProviderSource::Native,
         provider: None,
         account_id: None,
-        model_id: None,
+        model_id: model_id.map(str::to_string),
         model_label: None,
         model_default_effort: None,
-        model_source: ModelSource::NativeDefault,
+        model_source: if model_id.is_some() {
+            ModelSource::Request
+        } else {
+            ModelSource::NativeDefault
+        },
     }
 }
 

@@ -754,7 +754,10 @@ fn a_busy_guess_from_the_screen_does_not_outlive_an_idle_compaction() {
     assert_eq!(query(SessionStatus::Thinking, now), SessionStatus::Thinking);
     let quiet = now - RECENT_OUTPUT_MS - 1;
     assert_eq!(query(SessionStatus::Thinking, quiet), SessionStatus::Idle);
-    assert_eq!(query(SessionStatus::ToolRunning, quiet), SessionStatus::Idle);
+    assert_eq!(
+        query(SessionStatus::ToolRunning, quiet),
+        SessionStatus::Idle
+    );
     // 等你回复不是「忙碌」，不受影响
     assert_eq!(
         query(SessionStatus::WaitingInput, quiet),

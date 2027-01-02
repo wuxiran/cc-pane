@@ -873,6 +873,8 @@ request.modelId
   > CLI native model default
 ```
 
+没有托管 Provider 时（selection=none、选了系统 Provider，或 inherit 下什么都没配），`request.modelId` 原样写入 `__ccpanesModelId`、交给 CLI 的 `--model`，不做模型表校验；请求同时点名了某个托管 Provider 却以原生方式启动时不透传，因为那个模型 id 属于该 Provider 的模型表。
+
 “仅当 Provider 来源也是该 LaunchProfile”用于避免交叉组合。例如请求显式选择 Provider B 时，不能继续套用 Profile A 为 Provider A 配置的模型。
 
 选中的模型必须存在于该 Provider 的 `models[]`，否则返回 `PROVIDER_MODEL_NOT_FOUND`。resolver 不把未知模型悄悄交给 CLI，因为这会让 UI 显示的模型与实际运行不一致。

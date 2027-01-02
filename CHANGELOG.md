@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- A task dispatched with a model but without a managed provider now runs on that model. The model was dropped on the way to the launch command, so the CLI started on its own default model instead.
 - A session no longer stays "running" after its context is compacted while idle. The screen updates during compaction were read as work, and nothing set the session back to idle afterwards, so it stayed busy on the phone and in the task view and kept the computer awake.
 
 ## 0.14.1 - 2026-12-31
