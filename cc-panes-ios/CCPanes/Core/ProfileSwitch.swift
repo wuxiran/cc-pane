@@ -6,26 +6,94 @@ enum ProfileSwitch {
     struct Accepted: Decodable, Sendable {
         var tabId: String?
         var resumeId: String?
+        /// 新 PTY 的会话 id（新版电脑端回包时已经拉起新会话）。旧版不带，只能按 resumeId 找。
+        var sessionId: String?
     }
 
     enum Failure: LocalizedError, Equatable {
         case notStarted
+        /// 新会话一启动就退出了（账号不可用、启动器报错…），带上电脑上的最后几行输出。
+        case exited([String])
 
-        var errorDescription: String? { "旧会话已关，新会话还没起来。到电脑上看一下这个标签，或稍后从「会话」里打开。" }
-    }
-
-    /// 换配置并等新会话起来，返回新的会话 id。
-    static func run(_ api: APIClient, sessionId: String, profileId: String,
-                    attempts: Int = 40, interval: Duration = .milliseconds(1500)) async throws -> String {
-        let accepted = try await api.switchProfile(sessionId: sessionId, profileId: profileId)
-        guard let resumeId = nonEmpty(accepted.resumeId) else { throw Failure.notStarted }
-        for _ in 0..<attempts {
-            try await Task.sleep(for: interval)
-            if let live = try? await api.liveSessionForResume(cliTool: .claude, resumeId: resumeId), live != sessionId {
-                return live
+        var errorDescription: String? {
+            switch self {
+            case .notStarted:
+                "旧会话已关，新会话还没起来。到电脑上看一下这个标签，或稍后从「会话」里打开。"
+            case .exited(let tail) where tail.isEmpty:
+                "新配置没能启动，新会话一打开就退出了。换一份配置再试，或到电脑上看一下这个标签。"
+            case .exited(let tail):
+                "新配置没能启动，新会话一打开就退出了。电脑上的输出：\n" + tail.joined(separator: "\n")
             }
         }
+    }
+
+    /// 切换用到的几个接口；测试里换成假的。
+    struct Probe: Sendable {
+        var switchProfile: @Sendable () async throws -> Accepted
+        /// 会话状态（`exited` / `idle` / …）；查不到（还没建好 / 已清掉）→ nil。
+        var status: @Sendable (String) async -> String?
+        var output: @Sendable (String) async -> [String]
+        var liveForResume: @Sendable (String) async -> String?
+    }
+
+    /// 新会话活过这么多次轮询才算起来了：启动器报错一般一两秒内就退出。
+    static let settlePolls = 3
+
+    /// 换配置并等新会话起来，返回新的会话 id。整个等待有总时限，转圈不会一直挂着。
+    static func run(_ api: APIClient, sessionId: String, profileId: String,
+                    timeout: Duration = .seconds(45), interval: Duration = .milliseconds(1500)) async throws -> String {
+        let probe = Probe(
+            switchProfile: { try await api.switchProfile(sessionId: sessionId, profileId: profileId) },
+            status: { try? await api.sessionStatus($0) },
+            output: { (try? await api.sessionOutput($0, lines: 12)) ?? [] },
+            liveForResume: { try? await api.liveSessionForResume(cliTool: .claude, resumeId: $0) }
+        )
+        return try await run(probe, sessionId: sessionId, timeout: timeout, interval: interval)
+    }
+
+    static func run(_ probe: Probe, sessionId: String, timeout: Duration, interval: Duration) async throws -> String {
+        let accepted = try await probe.switchProfile()
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        if let next = nonEmpty(accepted.sessionId), next != sessionId {
+            return try await watch(probe, next: next, resumeId: nonEmpty(accepted.resumeId),
+                                   deadline: deadline, interval: interval)
+        }
+        // 旧版电脑端：不知道新 id，只能等 CLI 钩子把 resumeId 记到新会话上。
+        guard let resumeId = nonEmpty(accepted.resumeId) else { throw Failure.notStarted }
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: interval)
+            if let live = await probe.liveForResume(resumeId), live != sessionId { return live }
+        }
         throw Failure.notStarted
+    }
+
+    /// 盯住已知的新会话：一启动就退出 → 把输出带回去报错；活稳了 → 返回。
+    private static func watch(_ probe: Probe, next: String, resumeId: String?,
+                              deadline: ContinuousClock.Instant, interval: Duration) async throws -> String {
+        var alive = 0
+        while true {
+            let state = await probe.status(next)
+            if state == "exited" || (state == nil && alive > 0) {
+                throw Failure.exited(tail(await probe.output(next)))
+            }
+            if state != nil {
+                alive += 1
+                if alive >= settlePolls { return next }
+                // 钩子已把对话记到新会话上：CLI 真的跑起来了，不必再等。
+                if let resumeId, await probe.liveForResume(resumeId) == next { return next }
+            }
+            if ContinuousClock.now >= deadline {
+                // 还活着就交给终端页接着看；一次都没查到才算没起来。
+                if alive > 0 { return next }
+                throw Failure.notStarted
+            }
+            try await Task.sleep(for: interval)
+        }
+    }
+
+    /// 最后几行非空输出。
+    static func tail(_ lines: [String], limit: Int = 4) -> [String] {
+        Array(lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.suffix(limit))
     }
 
     static func message(_ error: Error) -> String {
@@ -44,5 +112,12 @@ extension APIClient {
     func switchProfile(sessionId: String, profileId: String) async throws -> ProfileSwitch.Accepted {
         struct Body: Encodable { var launchProfileId: String }
         return try await send("POST", "/api/sessions/\(sessionId)/switch-profile", body: Body(launchProfileId: profileId))
+    }
+
+    /// 单个会话的状态字符串（`exited` / `idle` / `thinking` …）。
+    func sessionStatus(_ id: String) async throws -> String {
+        struct Status: Decodable { var status: String }
+        let info: Status = try await get("/api/sessions/\(id)/status")
+        return info.status
     }
 }

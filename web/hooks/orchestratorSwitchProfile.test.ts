@@ -61,7 +61,7 @@ describe("switchSessionProfile", () => {
     const kill = vi.spyOn(terminalService, "killSession").mockResolvedValue(undefined);
     // 当前布局的终端已渲染，会自己重开
     document.body.innerHTML = '<div data-flow-leaf-id="t-cur-leaf"></div>';
-    expect(await switchSessionProfile("s-cur", "p-new")).toEqual({ ok: true, tabId: "t-cur", resumeId: "r-cur" });
+    expect(await switchSessionProfile("s-cur", "p-new", 0)).toEqual({ ok: true, tabId: "t-cur", resumeId: "r-cur" });
     expect(kill).toHaveBeenCalledWith("s-cur", "relaunch");
     expect(leafIn("cur")).toMatchObject({ launchProfileId: "p-new", resumeId: "r-cur", sessionId: null });
     expect(restoreMock).not.toHaveBeenCalled();
@@ -69,8 +69,26 @@ describe("switchSessionProfile", () => {
 
   it("没渲染的布局只在后台拉起这一格", async () => {
     vi.spyOn(terminalService, "killSession").mockResolvedValue(undefined);
-    expect(await switchSessionProfile("s-other", "p-new")).toMatchObject({ ok: true, tabId: "t-other" });
+    expect(await switchSessionProfile("s-other", "p-new", 0)).toMatchObject({ ok: true, tabId: "t-other" });
     expect(restoreMock.mock.calls).toEqual([["t-other-leaf"]]);
+  });
+
+  it("新会话起来后把它的 id 带回给手机", async () => {
+    vi.spyOn(terminalService, "killSession").mockResolvedValue(undefined);
+    document.body.innerHTML = '<div data-flow-leaf-id="t-cur-leaf"></div>';
+    const pending = switchSessionProfile("s-cur", "p-new", 5000);
+    // 模拟 TerminalView 重挂载后 createSession 把新 id 写回 leaf
+    await vi.waitFor(() => expect(leafIn("cur").launchProfileId).toBe("p-new"));
+    usePanesStore.setState((state) => {
+      ((state.rootPane as Panel).tabs[0].terminalRootPane as TerminalPaneLeaf).sessionId = "s-new";
+    });
+    expect(await pending).toEqual({ ok: true, tabId: "t-cur", resumeId: "r-cur", sessionId: "s-new" });
+  });
+
+  it("等不到新会话就不带 sessionId，照样回包", async () => {
+    vi.spyOn(terminalService, "killSession").mockResolvedValue(undefined);
+    document.body.innerHTML = '<div data-flow-leaf-id="t-cur-leaf"></div>';
+    expect(await switchSessionProfile("s-cur", "p-new", 20)).toEqual({ ok: true, tabId: "t-cur", resumeId: "r-cur" });
   });
 
   it("换不了时说明原因，不碰会话", async () => {
