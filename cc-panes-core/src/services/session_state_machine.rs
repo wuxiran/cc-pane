@@ -492,8 +492,8 @@ impl SessionStateMachine {
         // 这样连续工具调用会重新启动长工具 timer。
         // 压缩完落在空闲也广播：压缩期间的连续输出会解除终端侧的空闲保护，
         // 这一条让它重新落回空闲，否则屏幕推断出的忙碌没人清。
-        let compacted_to_idle = detail.compact == Some(CompactPhase::Finished)
-            && transition.to == SessionStatus::Idle;
+        let compacted_to_idle =
+            detail.compact == Some(CompactPhase::Finished) && transition.to == SessionStatus::Idle;
         let should_notify = transition.from != transition.to
             || matches!(event, CcPaneEvent::ToolBefore(_))
             || compacted_to_idle;
