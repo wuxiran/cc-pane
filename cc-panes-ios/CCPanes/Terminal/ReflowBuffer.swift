@@ -52,7 +52,12 @@ final class ReflowBuffer: TerminalSink {
     private var terminal: Terminal
     private var delegate = HeadlessDelegate()
     /// 画面已同步到的位置（缓存续接用，见 `TerminalSink.resumePoint`）。
-    private(set) var resumePoint: TerminalResumePoint?
+    /// 预加载在后台重建期间为 nil：那时屏上的旧画面停在旧位置、重建完成后会跳到预加载的位置，
+    /// 两者都不能拿来要增量（按旧位置要的增量会在新画面上重复写一遍，Claude 的差量重绘随之错乱）。
+    var resumePoint: TerminalResumePoint? { preloading == nil ? syncedPoint : nil }
+    private var syncedPoint: TerminalResumePoint?
+    /// 正在进行的预加载：世代 + 建好后生效的同步位置。
+    private var preloading: (generation: Int, point: TerminalResumePoint?)?
     /// 后台重建期间到达的输入：重建完成后在新终端上重放一遍。nil = 没在重建。
     private var rebaseQueue: [Pending]?
     private var rebaseGeneration = 0
@@ -122,26 +127,26 @@ final class ReflowBuffer: TerminalSink {
 
     var loadsProgressively: Bool { true }
 
-    func noteSynced(_ point: TerminalResumePoint?) { resumePoint = point }
+    func noteSynced(_ point: TerminalResumePoint?) { syncedPoint = point }
 
     /// 后台按快照建一个新终端（主线程照常显示 / 接收输出，期间的输入记下来），建好后换上并补齐。
     func rebase(_ plan: TerminalReplayPlan.Input, then tail: String) {
-        rebase(plan, then: tail, completion: nil)
+        rebase(plan, then: tail, isPreload: false, point: nil, completion: nil)
     }
 
     /// 预加载：没打开过的会话在后台建好画面，记下同步位置，打开时只要增量。
+    /// 期间被会话接管（reset / rebase / 实时写入）就作废：建好的画面和 `point` 都不用。
     func preload(_ plan: TerminalReplayPlan.Input, at point: TerminalResumePoint?) async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            rebase(plan, then: "") { [weak self] in
-                if let point { self?.resumePoint = point }
-                done.resume()
-            }
+            rebase(plan, then: "", isPreload: true, point: point) { done.resume() }
         }
     }
 
-    private func rebase(_ plan: TerminalReplayPlan.Input, then tail: String, completion: (() -> Void)?) {
+    private func rebase(_ plan: TerminalReplayPlan.Input, then tail: String, isPreload: Bool,
+                        point: TerminalResumePoint?, completion: (() -> Void)?) {
         rebaseGeneration += 1
         let generation = rebaseGeneration
+        preloading = isPreload ? (generation, point) : nil
         let wasRebasing = rebaseQueue != nil
         rebaseQueue = []
         if !wasRebasing { onRebasingChanged?(true) }
@@ -160,6 +165,10 @@ final class ReflowBuffer: TerminalSink {
 
     private func finishRebase(_ built: HeadlessTerminalBuilder.Built, generation: Int) {
         guard generation == rebaseGeneration, let queued = rebaseQueue else { return }
+        if let preload = preloading, preload.generation == generation {
+            if let point = preload.point { syncedPoint = point }
+            preloading = nil
+        }
         for item in queued {
             switch item {
             case .write(let text): built.terminal.feed(text: text)
@@ -175,6 +184,7 @@ final class ReflowBuffer: TerminalSink {
     }
 
     private func cancelRebase() {
+        preloading = nil
         guard rebaseQueue != nil else { return }
         rebaseGeneration += 1
         rebaseQueue = nil
@@ -191,6 +201,9 @@ final class ReflowBuffer: TerminalSink {
     }
 
     func write(_ text: String) {
+        // 预加载期间的写入接的是屏上旧画面的流位置，而预加载建的是另一个位置的画面：
+        // 不能排队重放到新画面上（会重复 / 错位），作废预加载，留旧画面继续接
+        if preloading != nil { cancelRebase() }
         rebaseQueue?.append(.write(text))
         terminal.feed(text: text)
         scheduleRebuild()
