@@ -425,6 +425,13 @@ struct PendingAttachment: Identifiable, Equatable {
     }
 }
 
+/// 终端输入栏点开的大图：打开那一刻取好的图源 + 起始页。
+private struct TerminalImagePreview: Identifiable {
+    let id = UUID()
+    let sources: [ImagePreviewSource]
+    let start: Int
+}
+
 /// 输入栏上方的发送队列：每条一行（摘要 + 操作菜单），顶上一行说明为什么还没发。
 private struct SendQueueStrip: View {
     let items: [QueuedMessage]
@@ -929,6 +936,8 @@ private struct ReflowInputBar: View {
     @State private var pickingFiles = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var takingPhoto = false
+    /// 正在全屏看的待发送图片。
+    @State private var previewing: TerminalImagePreview?
     /// 语音输入（与对话输入框同一套 `VoiceTranscriber`）：识别中的文字实时显示在输入框里，不自动发送。
     @State private var voice = VoiceTranscriber()
     /// 开始录音时输入框里原有的内容（识别结果接在它后面）；nil = 不在录音。
@@ -1076,6 +1085,9 @@ private struct ReflowInputBar: View {
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraPicker { image in attach([image]) }
                 .ignoresSafeArea()
+        }
+        .fullScreenCover(item: $previewing) { preview in
+            ImagePreviewViewer(sources: preview.sources, start: preview.start)
         }
         .onAppear { canPasteImage = UIPasteboard.general.hasImages }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
@@ -1334,45 +1346,65 @@ private struct ReflowInputBar: View {
         }
     }
 
-    /// 待发送图片：缩略图 + 右上角 ×；上传中盖一层转圈。
+    /// 点缩略图：全屏看待发送的图片（多张可左右翻）。还没传完的用原始数据，传完的读草稿里留的原图，都没有时退回缩略图。
+    private func preview(_ id: UUID) {
+        let images = attachments.filter { $0.fileName == nil }
+        guard let start = images.firstIndex(where: { $0.id == id }) else { return }
+        let store = ComposerDraftStore.shared
+        let sources: [ImagePreviewSource] = images.map { item in
+            if case .image(let data) = item.upload { return .data(data) }
+            if let data = store.blob(draftKey, item.id) { return .data(data) }
+            return .image(item.thumbnail)
+        }
+        previewing = TerminalImagePreview(sources: sources, start: start)
+    }
+
+    /// 待发送图片：缩略图 + 右上角 ×；上传中盖一层转圈；点缩略图看大图。
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { item in
-                    thumbnail(item)
-                        .frame(width: 56, height: 56)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay {
-                            if item.failed {
-                                Button { retry(item.id) } label: {
-                                    ZStack {
-                                        Color.black.opacity(0.55)
-                                        Label("重试", systemImage: "arrow.clockwise")
-                                            .labelStyle(.iconOnly)
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .foregroundStyle(.orange)
-                                    }
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                }
-                                .accessibilityLabel("上传失败，点按重试")
-                            } else if item.path == nil {
+                    Button { preview(item.id) } label: {
+                        thumbnail(item)
+                            .frame(width: 56, height: 56)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    // 文件附件没有大图可看：preview 里只收图片，点了不响应
+                    .accessibilityLabel(item.fileName ?? "图片，点按放大")
+                    .overlay {
+                        if item.failed {
+                            Button { retry(item.id) } label: {
                                 ZStack {
-                                    Color.black.opacity(0.45)
-                                    ProgressView().tint(.white)
+                                    Color.black.opacity(0.55)
+                                    Label("重试", systemImage: "arrow.clockwise")
+                                        .labelStyle(.iconOnly)
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundStyle(.orange)
                                 }
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            Button { remove(item.id) } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 20))
-                                    .symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, .black.opacity(0.7))
+                            .accessibilityLabel("上传失败，点按重试")
+                        } else if item.path == nil {
+                            ZStack {
+                                Color.black.opacity(0.45)
+                                ProgressView().tint(.white)
                             }
-                            .offset(x: 6, y: -6)
-                            .accessibilityLabel(item.fileName == nil ? "去掉这张图片" : "去掉这个文件")
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            // 上传中也能点开看大图
+                            .allowsHitTesting(false)
                         }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        Button { remove(item.id) } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 20))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .black.opacity(0.7))
+                        }
+                        .offset(x: 6, y: -6)
+                        .accessibilityLabel(item.fileName == nil ? "去掉这张图片" : "去掉这个文件")
+                    }
                 }
             }
             .padding(.horizontal, 12)
