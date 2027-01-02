@@ -78,63 +78,13 @@ private struct OmittedImageTile: View {
     }
 }
 
-/// 全屏看图：左右翻页、双指缩放、双击切换放大。
+/// 对话里的全屏看图：只翻有字节的图（交给通用的 `ImagePreviewViewer`）。
 struct ChatImageViewer: View {
     let images: [ChatImage]
-    @State var start: Int
-    @Environment(\.dismiss) private var dismiss
+    let start: Int
 
     var body: some View {
-        NavigationStack {
-            TabView(selection: $start) {
-                ForEach(Array(images.enumerated()), id: \.offset) { index, image in
-                    ZoomableImage(data: image.data).tag(index)
-                }
-            }
-            .tabViewStyle(.page(indexDisplayMode: images.count > 1 ? .automatic : .never))
-            .background(Color.black.ignoresSafeArea())
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                }
-            }
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-        }
-    }
-}
-
-private struct ZoomableImage: View {
-    let data: Data?
-    @State private var image: UIImage?
-    @State private var scale: CGFloat = 1
-    @State private var base: CGFloat = 1
-
-    var body: some View {
-        GeometryReader { proxy in
-            ScrollView([.horizontal, .vertical], showsIndicators: false) {
-                Group {
-                    if let image {
-                        Image(uiImage: image).resizable().scaledToFit()
-                    } else {
-                        ProgressView().tint(.white)
-                    }
-                }
-                .frame(width: proxy.size.width * scale, height: proxy.size.height * scale)
-            }
-            .scrollDisabled(scale <= 1)
-            .gesture(MagnifyGesture()
-                .onChanged { scale = min(6, max(1, base * $0.magnification)) }
-                .onEnded { _ in base = scale })
-            .onTapGesture(count: 2) {
-                withAnimation(.snappy) { scale = scale > 1 ? 1 : 2.5 }
-                base = scale
-            }
-        }
-        .task {
-            guard let data else { return }
-            image = await Task.detached { UIImage(data: data) }.value
-        }
+        ImagePreviewViewer(sources: images.compactMap { $0.data.map(ImagePreviewSource.data) }, start: start)
     }
 }
 
@@ -144,34 +94,42 @@ struct ComposerAttachmentTray: View {
     /// 压缩发送中不允许移除（那一批已经交给编码器）。
     var removable = true
     let onRemove: (UUID) -> Void
+    @State private var previewing: ImagePreviewItem?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(attachments) { attachment in
-                    Image(uiImage: attachment.thumbnail)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 58, height: 58)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(alignment: .topTrailing) {
-                            Button { onRemove(attachment.id) } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 18))
-                                    .symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, .black.opacity(0.6))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!removable)
-                            .opacity(removable ? 1 : 0.4)
-                            .offset(x: 6, y: -6)
-                            .accessibilityLabel("移除这张图片")
+                ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
+                    Button { previewing = ImagePreviewItem(index: index) } label: {
+                        Image(uiImage: attachment.thumbnail)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 58, height: 58)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("图片 \(index + 1)，点按放大")
+                    .overlay(alignment: .topTrailing) {
+                        Button { onRemove(attachment.id) } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 18))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .black.opacity(0.6))
                         }
-                        .padding(.top, 6)
-                        .padding(.trailing, 6)
+                        .buttonStyle(.plain)
+                        .disabled(!removable)
+                        .opacity(removable ? 1 : 0.4)
+                        .offset(x: 6, y: -6)
+                        .accessibilityLabel("移除这张图片")
+                    }
+                    .padding(.top, 6)
+                    .padding(.trailing, 6)
                 }
             }
             .padding(.horizontal, 4)
+        }
+        .fullScreenCover(item: $previewing) { item in
+            ImagePreviewViewer(sources: attachments.map { .image($0.image) }, start: item.index)
         }
     }
 }
